@@ -2,6 +2,7 @@ import {
   createLogger,
   type StructuredLogger,
 } from "@modainteract/moda-interact-shared/logging";
+import { initialOutreachDiagnostic } from "../services/recovery-delivery-retry/error-diagnostic.js";
 import type { CommerceModelInvoker } from "@modainteract/moda-interact-shared/commerce/runner";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import {
@@ -77,6 +78,19 @@ export async function runInitialOutreachOfferAgent(
     const result = await createInitialOutreachOfferGraph({
       context,
       selector,
+      onDiagnostic: (event, sourceError) => {
+        const data = {
+          ...event,
+          recoveryId: context.checkoutRecoveryId,
+          outreachAttemptId: context.outreachAttemptId,
+          ...(sourceError !== undefined
+            ? { sourceError: initialOutreachDiagnostic(sourceError) }
+            : {}),
+        };
+        if (event.reasonCode)
+          logger.warn("outreach.offer_agent.evaluation", data);
+        else logger.info("outreach.offer_agent.evaluation", data);
+      },
       maxMcpCalls,
       ...(executionLimits ? { executionLimits } : {}),
       signal,
@@ -95,6 +109,7 @@ export async function runInitialOutreachOfferAgent(
         recoveryId: context.checkoutRecoveryId,
         outreachAttemptId: context.outreachAttemptId,
         selectedOutcome: result.finalDecision.kind,
+        ...(result.failure ? { failure: result.failure } : {}),
         toolCalls: result.mcpCalls,
         toolCallBudget: maxMcpCalls,
         modelSteps: result.modelSteps,

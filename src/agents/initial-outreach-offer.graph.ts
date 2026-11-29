@@ -36,6 +36,10 @@ export type InitialOutreachOfferGraphDependencies = Readonly<{
   signal: AbortSignal;
   startedAt: number;
   now?: () => Date;
+  onDiagnostic?: (
+    event: Readonly<Record<string, unknown>>,
+    sourceError?: unknown,
+  ) => void;
   onEvent?: (
     event: "model_step" | "tool_called",
     details: Readonly<Record<string, unknown>>,
@@ -140,10 +144,13 @@ export function createInitialOutreachOfferGraph(
             call.signal,
           );
           if (result.status === "ERROR")
-            throw Object.assign(new Error("OUTREACH_PROVIDER_REFUSAL"), {
-              code: result.code,
-              retryable: result.retryable,
-            });
+            throw Object.assign(
+              new Error(result.renderedText ?? "OUTREACH_PROVIDER_REFUSAL"),
+              {
+                code: result.code,
+                retryable: result.retryable,
+              },
+            );
           return result.data;
         },
         modelInvoker: {
@@ -173,7 +180,9 @@ export function createInitialOutreachOfferGraph(
             return model.invoke(trustedRequest, signal);
           },
         },
-        log: () => {},
+        log: (event, sourceError?: unknown) => {
+          deps.onDiagnostic?.(event, sourceError);
+        },
       });
       let finalDecision: InitialOutreachAgentResult;
       if (evaluation.kind === "refused") {
