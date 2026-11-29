@@ -131,17 +131,15 @@ function harness({
     conversation: { update: conversationUpdate },
     usageEvent: {
       deleteMany: usageDeleteMany,
-      findMany: vi
-        .fn()
-        .mockResolvedValue([
-          {
-            id: "usage-1",
-            shopId: "shop-1",
-            sourceId: "message-1",
-            quantity: 1,
-            idempotencyKey: "general",
-          },
-        ]),
+      findMany: vi.fn().mockResolvedValue([
+        {
+          id: "usage-1",
+          shopId: "shop-1",
+          sourceId: "message-1",
+          quantity: 1,
+          idempotencyKey: "general",
+        },
+      ]),
     },
   };
   const database = {
@@ -243,15 +241,13 @@ const wooScope = {
 
 describe("scoped initial template diagnostics", () => {
   const permit = () => ({
-    admitFinalSend: vi
-      .fn()
-      .mockResolvedValue({
-        kind: "admitted",
-        sender: {
-          providerAccountId: "waba-1",
-          providerPhoneNumberId: "phone-1",
-        },
-      }),
+    admitFinalSend: vi.fn().mockResolvedValue({
+      kind: "admitted",
+      sender: {
+        providerAccountId: "waba-1",
+        providerPhoneNumberId: "phone-1",
+      },
+    }),
   });
 
   it.each(
@@ -305,15 +301,13 @@ describe("scoped initial template diagnostics", () => {
         preflight: vi.fn().mockResolvedValue({ kind: "allowed", snapshot: {} }),
       },
       ownership: {
-        readTurnOwnership: vi
-          .fn()
-          .mockResolvedValue({
-            conversationId: "conversation-1",
-            shopId: "shop-1",
-            mode: "AI",
-            recoveryId: "recovery-1",
-            revision: 0,
-          }),
+        readTurnOwnership: vi.fn().mockResolvedValue({
+          conversationId: "conversation-1",
+          shopId: "shop-1",
+          mode: "AI",
+          recoveryId: "recovery-1",
+          revision: 0,
+        }),
       },
     });
     const fail = vi.spyOn(test.service, "failPrepared");

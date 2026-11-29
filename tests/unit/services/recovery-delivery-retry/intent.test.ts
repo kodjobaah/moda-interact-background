@@ -22,20 +22,18 @@ const config = {
 
 function fixture(settings: typeof config | null) {
   const findUnique = vi.fn().mockResolvedValue(settings);
-  const upsert = vi
-    .fn()
-    .mockResolvedValue({
-      id: "intent",
-      failedMessageId: input.messageId,
-      fundingReservationId: input.reservationId,
-      providerFailureCode: input.providerFailureCode,
-      cancelledAt: null,
-      ...decideRecoveryOutreachRetry(
-        input.providerFailureCode,
-        input.failedAt,
-        settings,
-      ),
-    });
+  const upsert = vi.fn().mockResolvedValue({
+    id: "intent",
+    failedMessageId: input.messageId,
+    fundingReservationId: input.reservationId,
+    providerFailureCode: input.providerFailureCode,
+    cancelledAt: null,
+    ...decideRecoveryOutreachRetry(
+      input.providerFailureCode,
+      input.failedAt,
+      settings,
+    ),
+  });
   const updateMany = vi.fn().mockResolvedValue({ count: 1 });
   const tx = {
     backgroundRuntimeConfig: { findUnique },

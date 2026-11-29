@@ -206,12 +206,10 @@ function makeFixture() {
       revalidateExistingInitialOutreach: vi
         .fn()
         .mockResolvedValue({ kind: "held", reason: "lineage-conflict" }),
-      resumePreparedInitialOutreach: vi
-        .fn()
-        .mockResolvedValue({
-          kind: "blocked",
-          reason: "reservation-in-flight",
-        }),
+      resumePreparedInitialOutreach: vi.fn().mockResolvedValue({
+        kind: "blocked",
+        reason: "reservation-in-flight",
+      }),
       admit,
       revalidateBeforeProvider,
       releaseBeforeProvider: release,
