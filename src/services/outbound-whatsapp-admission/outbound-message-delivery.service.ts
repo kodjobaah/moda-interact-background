@@ -1151,12 +1151,22 @@ export class OutboundMessageDeliveryService {
         providerAccountId: dispatchSender.providerAccountId,
         providerPhoneNumberId: dispatchSender.providerPhoneNumberId,
       });
+    const credentialDiagnosticContext = {
+      ...(identity.recoveryId
+        ? { checkoutRecoveryId: identity.recoveryId }
+        : {}),
+      ...(identity.attemptId ? { outreachAttemptId: identity.attemptId } : {}),
+      conversationId: identity.conversationId,
+    };
     let result: { providerMessageId: string; providerStatus?: string };
     try {
       result = prepared
         ? await this.provider.sendWhatsAppTemplate({
             ...prepared.providerInput,
             expectedSender: dispatchSender!,
+            ...(process.env.MODA_WHATSAPP_CREDENTIAL_DIAGNOSTICS_ENABLED === "1"
+              ? { credentialDiagnosticContext }
+              : {}),
           })
         : noticePlan && noticePlan.kind !== "TEXT"
           ? await this.provider.sendWhatsAppImage({
@@ -1164,11 +1174,19 @@ export class OutboundMessageDeliveryService {
               link: noticePlan.image.publicUrl,
               caption: outboundText,
               expectedSender: dispatchSender!,
+              ...(process.env.MODA_WHATSAPP_CREDENTIAL_DIAGNOSTICS_ENABLED ===
+              "1"
+                ? { credentialDiagnosticContext }
+                : {}),
             })
           : await this.provider.sendWhatsAppText({
               to: input.to,
               text: outboundText,
               expectedSender: dispatchSender!,
+              ...(process.env.MODA_WHATSAPP_CREDENTIAL_DIAGNOSTICS_ENABLED ===
+              "1"
+                ? { credentialDiagnosticContext }
+                : {}),
             });
     } catch (error) {
       if (retry)

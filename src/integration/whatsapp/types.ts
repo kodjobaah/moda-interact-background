@@ -13,6 +13,13 @@ export type WhatsAppSenderIdentity = Readonly<{
   providerPhoneNumberId: string;
 }>;
 
+/** Local-only correlation for temporary credential diagnostics. */
+export type WhatsAppCredentialDiagnosticContext = Readonly<{
+  checkoutRecoveryId?: string;
+  outreachAttemptId?: string;
+  conversationId?: string;
+}>;
+
 export interface SendImageInput {
   to: string;
   link: string;
@@ -20,6 +27,7 @@ export interface SendImageInput {
   replyToProviderMessageId?: string;
   /** Local frozen identity check; never included in the Meta request body. */
   expectedSender?: WhatsAppSenderIdentity;
+  credentialDiagnosticContext?: WhatsAppCredentialDiagnosticContext;
 }
 
 export interface SendTextInput {
@@ -29,6 +37,7 @@ export interface SendTextInput {
   replyToProviderMessageId?: string;
   /** Local frozen identity check; never included in the Meta request body. */
   expectedSender?: WhatsAppSenderIdentity;
+  credentialDiagnosticContext?: WhatsAppCredentialDiagnosticContext;
 }
 
 export interface WhatsAppTemplateImageHeader {
@@ -42,6 +51,7 @@ export interface WhatsAppTemplateUrlButton {
 
 export interface SendTemplateInput {
   expectedSender?: WhatsAppSenderIdentity;
+  credentialDiagnosticContext?: WhatsAppCredentialDiagnosticContext;
   to: string;
   templateName: string;
   languageCode: string;

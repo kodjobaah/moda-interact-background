@@ -34,6 +34,45 @@ describe("WhatsAppService API base URL", () => {
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", accessToken);
   });
 
+  it.each(["0", "1"])(
+    "emits exact credential diagnostics only with flag %s",
+    async (enabled) => {
+      vi.stubEnv("MODA_WHATSAPP_CREDENTIAL_DIAGNOSTICS_ENABLED", enabled);
+      const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      const transport = vi.fn<typeof fetch>(async () => {
+        expect(write).toHaveBeenCalledTimes(enabled === "1" ? 1 : 0);
+        return new Response(JSON.stringify({ messages: [{ id: "receipt" }] }));
+      });
+      try {
+        await new WhatsAppService(transport).sendWhatsAppText({
+          ...input,
+          expectedSender: {
+            providerAccountId: businessAccountId,
+            providerPhoneNumberId: "assigned-sender",
+          },
+          credentialDiagnosticContext: { checkoutRecoveryId: "recovery-1" },
+        });
+        if (enabled === "1") {
+          const event = JSON.parse(String(write.mock.calls[0]?.[0]));
+          expect(event).toMatchObject({
+            event: "whatsapp.meta.credentials.unsafe",
+            accessToken,
+            businessAccountId,
+            configuredPhoneNumberId: phoneNumberId,
+            assignedPhoneNumberId: "assigned-sender",
+            effectivePhoneNumberId: "assigned-sender",
+            checkoutRecoveryId: "recovery-1",
+            cached: false,
+          });
+          expect(event.endpoint).toBe(transport.mock.calls[0]?.[0]);
+          expect(event.accessToken).toBe(accessToken);
+        }
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
+
   it("sends one image request with the entire caption and reply context", async () => {
     const transport = vi.fn<typeof fetch>(
       async () =>

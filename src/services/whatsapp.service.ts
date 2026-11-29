@@ -71,6 +71,19 @@ function assertExpectedSender(
   }
 }
 
+/** Temporary opt-in diagnostic. Never change Shared's normal redaction policy. */
+function emitCredentialDiagnostic(fields: Record<string, unknown>): void {
+  if (process.env.MODA_WHATSAPP_CREDENTIAL_DIAGNOSTICS_ENABLED !== "1") return;
+  try {
+    // Deliberately raw: this temporary event contains reusable credentials.
+    process.stderr.write(
+      `${JSON.stringify({ event: "whatsapp.meta.credentials.unsafe", ...fields })}\n`,
+    );
+  } catch {
+    /* Diagnostics must not alter provider outcomes. */
+  }
+}
+
 export class WhatsAppService {
   constructor(
     private readonly fetchImplementation: FetchImplementation = fetch,
@@ -122,11 +135,15 @@ export class WhatsAppService {
       previewUrl,
       replyToProviderMessageId,
       expectedSender,
+      credentialDiagnosticContext,
     }: SendTextInput,
     signal?: AbortSignal,
   ): Promise<SendMessageResult> {
-    const { value: senderConfig } =
-      await platformConsumerConfiguration.read("messaging.sender");
+    const {
+      value: senderConfig,
+      version,
+      rowId,
+    } = await platformConsumerConfiguration.read("messaging.sender");
     const accessToken = senderConfig.accessToken;
     const sender = {
       providerAccountId: senderConfig.businessAccountId,
@@ -147,6 +164,21 @@ export class WhatsAppService {
 
     let response: Response;
     try {
+      emitCredentialDiagnostic({
+        operation: "sendWhatsAppText",
+        credentialSource: "messaging.sender",
+        configurationVersion: version,
+        configurationRowId: rowId,
+        cached: false,
+        accessToken,
+        businessAccountId: sender.providerAccountId,
+        configuredPhoneNumberId: senderConfig.phoneNumberId,
+        assignedPhoneNumberId: expectedSender?.providerPhoneNumberId ?? null,
+        effectivePhoneNumberId: sender.providerPhoneNumberId,
+        apiBaseUrl,
+        endpoint: `${apiBaseUrl}/${sender.providerPhoneNumberId}/messages`,
+        ...credentialDiagnosticContext,
+      });
       response = await this.fetchImplementation(
         `${apiBaseUrl}/${sender.providerPhoneNumberId}/messages`,
         {
@@ -228,11 +260,15 @@ export class WhatsAppService {
       caption,
       replyToProviderMessageId,
       expectedSender,
+      credentialDiagnosticContext,
     }: SendImageInput,
     signal?: AbortSignal,
   ): Promise<SendMessageResult> {
-    const { value: senderConfig } =
-      await platformConsumerConfiguration.read("messaging.sender");
+    const {
+      value: senderConfig,
+      version,
+      rowId,
+    } = await platformConsumerConfiguration.read("messaging.sender");
     const accessToken = senderConfig.accessToken;
     const sender = {
       providerAccountId: senderConfig.businessAccountId,
@@ -253,6 +289,21 @@ export class WhatsAppService {
 
     let response: Response;
     try {
+      emitCredentialDiagnostic({
+        operation: "sendWhatsAppImage",
+        credentialSource: "messaging.sender",
+        configurationVersion: version,
+        configurationRowId: rowId,
+        cached: false,
+        accessToken,
+        businessAccountId: sender.providerAccountId,
+        configuredPhoneNumberId: senderConfig.phoneNumberId,
+        assignedPhoneNumberId: expectedSender?.providerPhoneNumberId ?? null,
+        effectivePhoneNumberId: sender.providerPhoneNumberId,
+        apiBaseUrl,
+        endpoint: `${apiBaseUrl}/${sender.providerPhoneNumberId}/messages`,
+        ...credentialDiagnosticContext,
+      });
       response = await this.fetchImplementation(
         `${apiBaseUrl}/${sender.providerPhoneNumberId}/messages`,
         {
@@ -340,9 +391,13 @@ export class WhatsAppService {
     dynamicUrlButton,
     dynamicUrlButtons,
     expectedSender,
+    credentialDiagnosticContext,
   }: SendTemplateInput): Promise<SendMessageResult> {
-    const { value: senderConfig } =
-      await platformConsumerConfiguration.read("messaging.sender");
+    const {
+      value: senderConfig,
+      version,
+      rowId,
+    } = await platformConsumerConfiguration.read("messaging.sender");
     const accessToken = senderConfig.accessToken;
     const sender = {
       providerAccountId: senderConfig.businessAccountId,
@@ -417,6 +472,21 @@ export class WhatsAppService {
 
     let response: Response;
     try {
+      emitCredentialDiagnostic({
+        operation: "sendWhatsAppTemplate",
+        credentialSource: "messaging.sender",
+        configurationVersion: version,
+        configurationRowId: rowId,
+        cached: false,
+        accessToken,
+        businessAccountId: sender.providerAccountId,
+        configuredPhoneNumberId: senderConfig.phoneNumberId,
+        assignedPhoneNumberId: expectedSender?.providerPhoneNumberId ?? null,
+        effectivePhoneNumberId: sender.providerPhoneNumberId,
+        apiBaseUrl,
+        endpoint: `${apiBaseUrl}/${sender.providerPhoneNumberId}/messages`,
+        ...credentialDiagnosticContext,
+      });
       response = await this.fetchImplementation(
         `${apiBaseUrl}/${sender.providerPhoneNumberId}/messages`,
         {

@@ -452,6 +452,16 @@ export class ScheduledFollowUpRetryExecutionService {
                 receipt = await this.ports.provider.sendWhatsAppTemplate({
                   ...prepared.providerInput,
                   expectedSender: permit.sender,
+                  ...(process.env
+                    .MODA_WHATSAPP_CREDENTIAL_DIAGNOSTICS_ENABLED === "1"
+                    ? {
+                        credentialDiagnosticContext: {
+                          checkoutRecoveryId: scope.recoveryId,
+                          outreachAttemptId: attemptId,
+                          conversationId: scope.conversationId,
+                        },
+                      }
+                    : {}),
                 });
               } catch (error) {
                 if (isDefinitiveWhatsAppError(error)) {
