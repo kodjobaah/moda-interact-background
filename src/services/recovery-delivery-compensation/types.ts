@@ -2,8 +2,15 @@ import type { Prisma, UsageReservation } from "@prisma/client";
 
 export type CompensationTransaction = Prisma.TransactionClient;
 export type RecoverySourceKind = "free" | "paid" | "promotional" | "purchased";
-export type RecoverySource = { reservation: UsageReservation; kind: RecoverySourceKind };
-export type ResolvedRecoverySource = RecoverySource & { retryCandidateAttemptId?: string };
+export type RecoverySource = {
+  reservation: UsageReservation;
+  kind: RecoverySourceKind;
+};
+export type ResolvedRecoverySource = RecoverySource &
+  (
+    | { retryCandidateAttemptId: string; retryCandidateOrdinal: number }
+    | { retryCandidateAttemptId?: never; retryCandidateOrdinal?: never }
+  );
 
 export type RecoveryDeliveryCompensationOutcome =
   | "not-terminal"
@@ -23,6 +30,9 @@ export class RecoveryCompensationLineageError extends Error {
   }
 }
 
-export function requireLineage(condition: unknown, reason: string): asserts condition {
+export function requireLineage(
+  condition: unknown,
+  reason: string,
+): asserts condition {
   if (!condition) throw new RecoveryCompensationLineageError(reason);
 }

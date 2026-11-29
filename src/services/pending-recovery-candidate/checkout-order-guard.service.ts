@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { isCanonicalRecoveryRecipient } from "../checkout-recovery/recovery-recipient-canonicalization.js";
 import {
   checkoutOrderCompletedKey,
   checkoutOrderLockKey,
@@ -56,15 +57,22 @@ export class CheckoutOrderGuardService {
         }
 
         if (callbackFailed && cleanupFailed) {
-          const primaryMessage = callbackError instanceof Error
-            ? callbackError.message
-            : String(callbackError);
-          const cleanupMessage = cleanupError instanceof Error
-            ? cleanupError.message
-            : String(cleanupError);
+          const primaryMessage =
+            callbackError instanceof Error
+              ? callbackError.message
+              : String(callbackError);
+          const cleanupMessage =
+            cleanupError instanceof Error
+              ? cleanupError.message
+              : String(cleanupError);
           throw new Error(
             `${primaryMessage}: checkout lock cleanup failed: ${cleanupMessage}`,
-            { cause: new AggregateError([callbackError, cleanupError], "Callback and checkout lock cleanup failed") },
+            {
+              cause: new AggregateError(
+                [callbackError, cleanupError],
+                "Callback and checkout lock cleanup failed",
+              ),
+            },
           );
         }
         if (callbackFailed) throw callbackError;
@@ -113,16 +121,64 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 return redis.call('DEL', KEYS[1])
 `;
 
-export class WooCheckoutLeaseGuard {
-  constructor(private readonly redis: Pick<
-    typeof connectionRedis, "set" | "eval"
-  > = connectionRedis) {}
+export class RecipientRetryLeaseBusyError extends Error {
+  constructor() {
+    super("recovery-recipient-retry-lock-timeout");
+  }
+}
 
-  async withCheckoutLock<T>(shopId: string, checkoutToken: string, run: () => Promise<T>): Promise<T> {
-    const lockKey = checkoutOrderLockKey({ shopId, checkoutToken });
+export class WooCheckoutLeaseGuard {
+  constructor(
+    private readonly redis: Pick<
+      typeof connectionRedis,
+      "set" | "eval"
+    > = connectionRedis,
+  ) {}
+
+  async withCheckoutLock<T>(
+    shopId: string,
+    checkoutToken: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    return this.withLeasedLock(
+      checkoutOrderLockKey({ shopId, checkoutToken }),
+      "woo-checkout-lock",
+      run,
+    );
+  }
+
+  /** Acquire before the checkout lease to avoid preparing/funding two
+   * simultaneous retries for the same recipient. PostgreSQL final permits
+   * remain the authority even after Redis lease expiry or lost ownership. */
+  async withRecipientRetryLock<T>(
+    recipient: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const canonical = recipient.replace(/^\+/, "");
+    if (!isCanonicalRecoveryRecipient(canonical))
+      throw new Error("recovery-recipient-retry-lock-invalid-recipient");
+    const key = createHash("sha256").update(canonical).digest("hex");
+    return this.withLeasedLock(
+      `recovery-delivery-retry:recipient:${key}`,
+      "recovery-recipient-retry-lock",
+      run,
+    );
+  }
+
+  private async withLeasedLock<T>(
+    lockKey: string,
+    label: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
     const owner = randomUUID();
     for (let attempt = 0; attempt < CHECKOUT_LOCK_RETRIES; attempt += 1) {
-      const acquired = await this.redis.set(lockKey, owner, "PX", CHECKOUT_LOCK_TTL_MS, "NX");
+      const acquired = await this.redis.set(
+        lockKey,
+        owner,
+        "PX",
+        CHECKOUT_LOCK_TTL_MS,
+        "NX",
+      );
       if (acquired !== "OK") {
         await sleep(CHECKOUT_LOCK_RETRY_DELAY_MS);
         continue;
@@ -132,15 +188,25 @@ export class WooCheckoutLeaseGuard {
       let renewal: Promise<void> | undefined;
       const renew = () => {
         if (renewal || leaseError) return;
-        renewal = Promise.resolve().then(() => this.redis.eval(
-          RENEW_OWNED_LOCK, 1, lockKey, owner, String(CHECKOUT_LOCK_TTL_MS),
-        )).then((changed) => {
-          if (changed !== 1) throw new Error("woo-checkout-lock-lease-lost");
-        }).catch((error: unknown) => {
-          leaseError = error;
-        }).finally(() => {
-          renewal = undefined;
-        });
+        renewal = Promise.resolve()
+          .then(() =>
+            this.redis.eval(
+              RENEW_OWNED_LOCK,
+              1,
+              lockKey,
+              owner,
+              String(CHECKOUT_LOCK_TTL_MS),
+            ),
+          )
+          .then((changed) => {
+            if (changed !== 1) throw new Error(`${label}-lease-lost`);
+          })
+          .catch((error: unknown) => {
+            leaseError = error;
+          })
+          .finally(() => {
+            renewal = undefined;
+          });
       };
       const interval = setInterval(renew, WOO_LOCK_RENEW_INTERVAL_MS);
       interval.unref();
@@ -163,21 +229,33 @@ export class WooCheckoutLeaseGuard {
       try {
         // Even on callback failure, release only our own lease. A renewal
         // failure is never treated as a successful, guarded operation.
-        const released = await this.redis.eval(RELEASE_OWNED_LOCK, 1, lockKey, owner);
-        if (released !== 1) throw new Error("woo-checkout-lock-lease-lost");
+        const released = await this.redis.eval(
+          RELEASE_OWNED_LOCK,
+          1,
+          lockKey,
+          owner,
+        );
+        if (released !== 1) throw new Error(`${label}-lease-lost`);
         if (leaseError) throw leaseError;
       } catch (error) {
         cleanupFailed = true;
         cleanupError = error;
       }
       if (failed && cleanupFailed) {
-        throw new AggregateError([primaryError, cleanupError],
-          "Woo checkout callback and lease cleanup failed", { cause: primaryError });
+        throw new AggregateError(
+          [primaryError, cleanupError],
+          label === "woo-checkout-lock"
+            ? "Woo checkout callback and lease cleanup failed"
+            : "Recovery recipient retry callback and lease cleanup failed",
+          { cause: primaryError },
+        );
       }
       if (failed) throw primaryError;
       if (cleanupFailed) throw cleanupError;
       return result;
     }
-    throw new Error("woo-checkout-lock-timeout");
+    if (label === "recovery-recipient-retry-lock")
+      throw new RecipientRetryLeaseBusyError();
+    throw new Error(`${label}-timeout`);
   }
 }

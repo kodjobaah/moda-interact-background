@@ -42,14 +42,14 @@ whole-transaction retry and source error logging retain original errors.
 
 ## Local retry classification (does not gate credit compensation)
 
-| Policy | Codes | Earliest reconsideration |
-| --- | --- | --- |
-| AFTER_COOLDOWN | 2, 131000, 131016, 131057, 133004 | failure + configured temporary delay (default 5 min) |
-| AFTER_COOLDOWN | 4, 80007, 130429, 131056 | failure + configured rate-limit delay (default 15 min) |
-| PROVIDER_POLICY_HOLD | 131049 | failure + configured marketing delay (default/minimum 1440 min) AND verified provider-policy clearance |
-| REPAIR_REQUIRED | listed account, parameter, template, quality or configuration codes | after verified repair; no clock alone |
-| DO_NOT_RETRY | 131021, 131026, 131050 | no automatic retry of this failed action |
-| REVIEW_REQUIRED | all other/absent codes | no automatic retry until classified |
+| Policy               | Codes                                                               | Earliest reconsideration                                                                                                                   |
+| -------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| AFTER_COOLDOWN       | 2, 131000, 131016, 131057, 133004                                   | failure + configured temporary delay (default 5 min)                                                                                       |
+| AFTER_COOLDOWN       | 4, 80007, 130429, 131056                                            | failure + configured rate-limit delay (default 15 min)                                                                                     |
+| PROVIDER_POLICY_HOLD | 131049                                                              | failure + configured marketing delay (default/minimum 1440 min) × 2^(retry ordinal − 1); no independent clearance requirement (Patch 4c.1) |
+| REPAIR_REQUIRED      | listed account, parameter, template, quality or configuration codes | after verified repair; no clock alone                                                                                                      |
+| DO_NOT_RETRY         | 131021, 131026, 131050                                              | no automatic retry of this failed action                                                                                                   |
+| REVIEW_REQUIRED      | all other/absent codes                                              | no automatic retry until classified                                                                                                        |
 
 The delay values are conservative Moda policy choices, not Meta guarantees.
 A 24-hour floor does not establish that a marketing restriction has lifted.
@@ -63,12 +63,12 @@ Use the existing `public.BackgroundRuntimeConfig` singleton through Admin's
 Operational / Recovery delivery retries group. These are initial database
 and UI reset defaults, not execution constants:
 
-| Field | Default | Valid values |
-| --- | ---: | --- |
-| `recoveryDeliveryTemporaryRetryDelayMinutes` | 5 | integer 1 to PostgreSQL Int max |
-| `recoveryDeliveryRateLimitRetryDelayMinutes` | 15 | integer 1 to PostgreSQL Int max |
-| `recoveryDeliveryMarketingRetryDelayMinutes` | 1440 | integer 1440 to PostgreSQL Int max |
-| `recoveryDeliveryMaxRetries` | 3 | integer 0 to PostgreSQL Int max |
+| Field                                        | Default | Valid values                       |
+| -------------------------------------------- | ------: | ---------------------------------- |
+| `recoveryDeliveryTemporaryRetryDelayMinutes` |       5 | integer 1 to PostgreSQL Int max    |
+| `recoveryDeliveryRateLimitRetryDelayMinutes` |      15 | integer 1 to PostgreSQL Int max    |
+| `recoveryDeliveryMarketingRetryDelayMinutes` |    1440 | integer 1440 to PostgreSQL Int max |
+| `recoveryDeliveryMaxRetries`                 |       3 | integer 0 to PostgreSQL Int max    |
 
 The compensation transaction reads the current singleton directly. Missing or
 invalid retry configuration and max retries zero hold recoverable decisions
@@ -226,7 +226,7 @@ initial-outreach settlement, recovery allowance and compensation suites.
   local STOP, existing allowance and follow-up slot. Reject stale generations.
   Require the existing open sender assignment and matching failed message's
   persisted account and phone stamps. Never allocate another sender.
-- The read-only `inspect` method returns an eligible *claim*, not a send
+- The read-only `inspect` method returns an eligible _claim_, not a send
   authorization. `claim` creates the deterministic sequence >=3 PENDING row
   once, using a caller-resolved offer policy, or returns the existing clean
   claim. Conflicting, progressed, or unlinked evidence remains held. A prior
@@ -336,7 +336,6 @@ polling, coalesce repeated unchanged holds across polling cycles; the present
 patch does not provide cross-process log deduplication or a worker-level summary.
 Log offer preparation, outbound admission, provider acceptance and final
 settlement at their actual boundaries when the dispatcher is implemented.
-
 
 ### Patch 4b.1 — last-mile admission (not worker activation)
 
@@ -498,3 +497,201 @@ consent, provider permits and loopback WhatsApp HTTP, with a deterministic
 approved no-offer template fixture (no live commerce/LLM fetch). They are not
 proof of production commerce-agent revalidation or full cross-service E2E.
 No schema changes, timeout increases or new provider replay policy.
+
+### Patch 4c.1: timed marketing restriction retries
+
+- Keep the persisted `PROVIDER_POLICY_HOLD` enum for exact Meta code 131049.
+  Both initial and scheduled automated follow-up discovery include these due
+  rows, including previously persisted intents. Repair/review and terminal
+  policies remain held. No migration or manual rewrite is required.
+- Use the verified physical retry ordinal within the original outreach slot,
+  not the global sequence number. On another failure, persist the marketing
+  base delay multiplied by 2^(ordinal − 1), measured from durable failedAt.
+  Mixed-code retries count toward the same ordinal and existing maximum.
+- The shared claim/funding/final permit gate applies the later of the stored
+  deadline and the currently calculated deadline. Keep the 1440-minute floor,
+  all consent, sender, checkout, customer history and compensation checks.
+  Never rotate sender numbers to bypass a restriction. Cooldown expiry is not
+  provider clearance or a delivery guarantee.
+- No historical backfill, provider call, credit correction rewrite or override
+  of terminal failures is introduced by this patch. Repair/review release and
+  recipient-wide concurrent dispatch coordination are separate follow-up work.
+
+### Patch 4c.2a — durable individual repair resolution and known-code review
+
+- The `REPAIR_REQUIRED` classification and original failure code remain unchanged.
+  A nullable `notBeforeAt` is still a discovery hint, not authorization. The
+  one-to-one repair resolution contains the exact provider code, authenticated
+  platform administrator, server resolution time, non-secret evidence reference
+  and rationale. Admin writes both atomically, with a compare-and-set against
+  the original intent. Identical replays retain the original audit/time; there
+  is no overwrite operation. The evidence is an operator attestation of a
+  repair verified outside the action, not a Meta probe or guaranteed delivery.
+- Initial and follow-up discovery select due repair records only with the
+  relation present. The common claim/funding/final-permit policy gate checks
+  that the current code is classified as repairable, the proof matches the
+  original code, all clocks are valid, the current temporary-failure safety
+  delay has elapsed, and the budget permits another physical attempt. This is
+  not a consent, checkout, sender, credit, or provider-dispatch override.
+- The existing worker reconsiders bounded keyset pages of known-code review
+  intents against current runtime configuration and the durable failure time.
+  It verifies actual failed automated outreach, derives the retry ordinal from
+  physical lineage, and uses a serializable compare-and-set. No funds or sends
+  are created by reconsideration. Unknown/code-less review remains closed to
+  automatic dispatch. Permanent classification and marketing cooldown cannot
+  be overridden by a repair record.
+- This increment intentionally does not implement an Admin page, bulk action,
+  automatic external repair detection, unknown-code manual review resolution,
+  recipient-wide marketing dispatch coordination, or historical backfill. These
+  must be completed and tested before enabling the expanded production retry
+  worker. No new worker or direct Admin send path is introduced.
+
+### Patch 4c.2b — recipient-wide marketing retry coordination
+
+- The existing initial and scheduled follow-up retry executors acquire a
+  renewable recipient lease before their checkout lease. The key is a hash
+  of the canonical international digits (optional leading `+` is equivalent),
+  with no shop or sender component. Contention defers execution; Redis
+  failures and lost lease ownership propagate their original errors.
+- Before preparing/funding and again at final provider admission, look at
+  this recipient's outreach history across shops and platforms. An explicit
+  failed `131049` without a positive delivery receipt contributes its failure
+  time plus the current marketing delay, even if no retry intent exists or
+  its intent was cancelled. Preserve any longer stored marketing deadline.
+  A previous physical retry permit also contributes the marketing delay if
+  the current or previous retry originated from `131049`. Non-marketing
+  pairs do not acquire an extra cooldown. The individual intent's current
+  backoff and all existing eligibility checks still apply independently.
+- The final Shopify and WooCommerce initial and shared follow-up permit
+  transactions take the same recipient-scoped PostgreSQL advisory transaction
+  try-lock. Require READ COMMITTED isolation, then read the evidence in a
+  separate statement before writing the existing provider permit. The lock
+  serializes concurrent retry permits even if a Redis lease is lost. No lock
+  is held during HTTP. A committed permit is evidence even if the provider
+  acknowledgement is unknown; the exact provisional usage/message link is
+  inspected when the attempt's outbound message link has not been written.
+  A rolled-back permit does not create a recipient deadline. Replay remains
+  the existing per-attempt owner's responsibility; do not submit the same
+  permit again. This is a local admission guard, not Meta clearance.
+- Recipient holds are not provider failures. The final gate does not write a
+  permit or deliberately fail the prepared message. Earlier funding can remain
+  reserved if a hold is discovered after preparation; existing credit repair,
+  expiry and cancellation rules remain in force. The early check reduces this
+  case. No retry budget, compensation, consent or sender policy is relaxed.
+- The migration indexes existing outreach recipients, not a new cross-merchant
+  PII table. Only automated delivery retries are coordinated here; ordinary
+  initial outreach and merchant messages retain their existing rules. A new
+  provider failure committed after a permit cannot retract that permit. All
+  retry-worker replicas must run the corrected code for the new lock to protect
+  concurrent admissions. No backfill or manual mutation of retry intents.
+- Validate with the recipient-window unit tests, real PostgreSQL two-client
+  rollback/commit/contention tests, and existing Shopify/Woo emulator and
+  funding/compensation regressions. Shared repair detection, unknown-code
+  review resolution and Admin UI remain separate increments.
+
+### Confirmed asynchronous initial non-delivery
+
+An initial outreach with a durable negative provider receipt (`FAILED`, provider message ID and failure time, no delivered/read evidence) remains a known failure even if its original `sentAt` is populated. Partial provider permit evidence and contradictory ownership stay held. Initial continuation must not re-admit that attempt or finalize it as successful. If original admission/attempt evidence indicates reconciliation is outstanding, route it to the existing exact-message delivery compensation owner; never use the pre-provider release operation for an accepted message. A linked terminal failure with no remaining automated usage is not backfilled on candidate replay. The same distinction applies when inspecting a physical initial retry and when WooCommerce re-inspects a failed send. Unknown provider outcomes remain held.
+
+This increment fixes failure classification and continuation only. Renewed customer activity, cancellation of superseded retry plans, new-generation materialization, and recipient marketing-window admission for fresh initial outreach remain separate lifecycle work. Do not infer that an updated basket has been rescheduled simply because the original candidate job completes with a blocked outcome.
+
+### Updated basket after a settled delivery failure (4c.2b.1b.1)
+
+For Shopify, a strictly newer customer activity timestamp may close an otherwise
+active recovery only when every recorded outreach has definitive non-delivery
+and a matching timed retry decision, no inbound response, no human control, and
+no pending provider attempt. The checkout mutex and Shop/Conversation locks
+protect the decision. The original generation, its cancelled retry intents,
+compensation and marketing cooldown evidence are preserved. A recorded
+resumption history authorizes exactly the next generation; unrelated CANCELLED
+recoveries remain closed. WooCommerce retains its existing resumption policy
+and also cancels the superseded retry intents when it closes a generation.
+
+New initial candidate processing performs a recipient marketing-history
+preflight before new send preparation. It can defer its existing BullMQ job
+without treating the hold as a provider failure or consuming an error retry.
+Reconsideration repeats normal eligibility and provider snapshot reads.
+The existing final recipient permit gate still protects delivery retries only.
+This increment must not be deployed independently: the next increment must
+extend the final atomic provider admission and retained-work continuation to
+new initial sends (including capacity/suppression wakeups), and validate
+expiry and competing cross-merchant initial/retry dispatches end to end.
+
+### Shared repair evidence and explicit review (4c.2c)
+
+- Only an existing confirmed `190` failure can be automatically reconsidered.
+  Require a newly written, successfully decoded `messaging.sender` revision
+  after the failure, a different outbound root admitted after that revision
+  on the exact original account and sender number, and a matching positive
+  provider receipt. A subsequent known credential failure on that sender
+  defeats the proof. This is observed evidence of remediation, not a token
+  introspection result or a guarantee of template permission/delivery. The
+  dispatch row does not carry the exact credential revision used on the wire.
+- The existing worker scans bounded pages and writes a separate append-only
+  automatic evidence row and due hint atomically, not an administrator
+  identity. Claim/funding/final admission all revalidate current configuration
+  identity, version, timestamps, message and receipt. Deleted/expired receipt
+  or changed configuration holds the plan; an administrator may separately
+  attest a verified repair. No new provider probe or test send is introduced.
+- Other repair codes remain manual until an error-specific verification
+  mechanism is approved. A credential rejection with no confirmed provider
+  message ID and no existing retry intent is outside this patch.
+- An authenticated Admin service can explicitly review an unknown non-null
+  provider code using a verified evidence reference and rationale. It records
+  `REVIEW_TEMPORARY` (same original classification and normal temporary delay)
+  or `REVIEW_TERMINAL` (terminal policy, no due date). The existing repair audit
+  table now distinguishes disposition; existing attestations default to
+  `REPAIR_VERIFIED`. Known codes, missing codes and uncertain outcomes cannot
+  be overridden. The existing provider-status enrichment path handles later
+  authoritative codes; unresolved code-less rows stay held. Admin's defensive
+  known-code list must be kept aligned with the Background classifier, which
+  independently rechecks every decision. No UI, direct send, credit mutation,
+  or override of consent, lifetime, generation, retry budget or sender rules.
+
+### Patch 5e.2 — recipient marketing restriction lifecycle
+
+- The recipient-wide gate still coordinates original automated initial outreach
+  and physical initial/scheduled follow-up delivery retries across merchants,
+  platforms and allocated sender numbers. A `131049` opens or extends the
+  local restriction, including a historical failed message with no intent.
+  Cancelled or superseded checkouts and compensated credits do not clear it.
+  The configured delay, any longer persisted retry deadline and the existing
+  physical retry ordinal backoff remain independent requirements.
+- A subsequent controlled marketing dispatch can close the local restriction
+  only with exact root-message and finalized attempt identity, its existing
+  platform-specific provider dispatch key, immutable sender stamps, and a
+  clean DELIVERED/READ status backed by the durable `whatsapp-delivered:` usage
+  event from the sender-validated provider status owner. HTTP acceptance,
+  unrelated messages, invalid status evidence and the failed message's own
+  contradictory positive outcome are not clearance proofs. The positive
+  dispatch must follow the latest open failure and its configured/stored
+  cooldown. An unresolved attributable automated permit admitted during the
+  still-open episode (starting at the oldest open failure's dispatch/failure
+  time) prevents clearance, even if its checkout subsequently expires.
+- A preflight is read-only. When a subsequent final provider admission first
+  encounters valid clearance, repeat the assessment under the existing
+  recipient advisory transaction lock, obtain non-waiting key-share locks on
+  the exact failed message FK targets and re-read the evidence. Record an
+  immutable `RecoveryRecipientMarketingClearance` per covered failure in the
+  same transaction as final admission. It contains internal evidence IDs and
+  timestamps, not another recipient phone or a copy of message content. The
+  original retry intent, failure, provider status and billing records are not
+  changed. No external probe or test send is introduced.
+- Closed failure IDs and their associated historical marketing retry-source
+  codes no longer impose rolling spacing; ordinary subsequent outreach does
+  not resurrect the closed episode. A new failure has a different identity
+  and must be considered independently. The individual retry policy, retry
+  count, consent, checkout, funding and all other admission checks remain in
+  force. Clearance is local coordination evidence, not a representation of
+  Meta permanently removing its restrictions.
+- No historical audit backfill is performed. Existing history is reconsidered
+  lazily using the same proof requirements. An audit remains tied to the
+  failed message's retention; positive evidence references are snapshots of
+  internal IDs rather than live foreign keys across merchants, so pruning a
+  positive receipt does not reintroduce a closed restriction. Missing or
+  contradictory evidence cannot establish clearance. Existing provider
+  status commits after the final evidence snapshot cannot retract a permit;
+  later decisions see the new failure. Per-attempt exponential backoff is
+  unchanged (no new recipient-level exponent or settings). All worker
+  replicas need the same corrected gate. Validate the new PostgreSQL suite,
+  original recipient lock/rollback cases and initial/follow-up emulators.

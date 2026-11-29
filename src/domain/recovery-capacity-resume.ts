@@ -10,7 +10,9 @@ export type RecoveryCapacityResumeJob = {
   recoveryId?: string;
 };
 
-export function createRecoveryCapacityResumeJobId(input: RecoveryCapacityResumeJob): string {
+export function createRecoveryCapacityResumeJobId(
+  input: RecoveryCapacityResumeJob,
+): string {
   return `recovery-capacity-resume--${input.shopId}--${input.trigger}`;
 }
 
@@ -38,5 +40,22 @@ export function createRecoveryCapacityResumeMaturitySuccessor(input: {
     shopId: input.shopId,
     recoveryId: input.recoveryId,
     trigger: `recipient-suppression-${input.recoveryId}-maturity-${input.lastExternalActivityAt.getTime()}-after-${source}`,
+  };
+}
+/** Successor must not reuse the active BullMQ job identity. */
+export function createRecoveryCapacityResumeMarketingSuccessor(input: {
+  shopId: string;
+  recoveryId: string;
+  currentTrigger: string;
+  dueAtMs: number;
+}): RecoveryCapacityResumeJob {
+  const source = createHash("sha256")
+    .update(input.currentTrigger)
+    .digest("hex")
+    .slice(0, 12);
+  return {
+    shopId: input.shopId,
+    recoveryId: input.recoveryId,
+    trigger: `recipient-marketing-${input.recoveryId}-${input.dueAtMs}-after-${source}`,
   };
 }
