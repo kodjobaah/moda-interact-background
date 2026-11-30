@@ -1,5 +1,6 @@
 import {
   createLogger,
+  logVerbosePayload,
   type StructuredLogger,
 } from "@modainteract/moda-interact-shared/logging";
 import { initialOutreachDiagnostic } from "../services/recovery-delivery-retry/error-diagnostic.js";
@@ -78,6 +79,27 @@ export async function runInitialOutreachOfferAgent(
     const result = await createInitialOutreachOfferGraph({
       context,
       selector,
+      ...(process.env.MODA_OUTREACH_AGENT_DIAGNOSTICS_ENABLED === "1"
+        ? {
+            onVerbose: (
+              event: string,
+              details: Readonly<Record<string, unknown>>,
+              payload: unknown,
+            ) => {
+              logVerbosePayload(
+                logger,
+                `outreach.offer_agent.${event}`,
+                {
+                  ...details,
+                  shopId: context.shopId,
+                  recoveryId: context.checkoutRecoveryId,
+                  outreachAttemptId: context.outreachAttemptId,
+                },
+                payload,
+              );
+            },
+          }
+        : {}),
       onDiagnostic: (event, sourceError) => {
         const data = {
           ...event,

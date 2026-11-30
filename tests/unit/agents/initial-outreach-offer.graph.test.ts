@@ -195,6 +195,11 @@ function fixture(
     availableTools?: OutreachMcpToolDescriptor[];
     genericData?: Record<string, unknown>;
     behaviourPrompt?: string;
+    onVerbose?: (
+      event: string,
+      details: Readonly<Record<string, unknown>>,
+      payload: unknown,
+    ) => void;
   } = {},
 ) {
   const selector = {
@@ -267,6 +272,7 @@ function fixture(
     context: context(),
     selector: selector as never,
     modelInvoker,
+    ...(options.onVerbose ? { onVerbose: options.onVerbose } : {}),
     signal: new AbortController().signal,
     startedAt: (
       options.evaluatedAt ?? new Date("2026-10-31T12:00:00.000Z")
@@ -277,6 +283,57 @@ function fixture(
 }
 
 describe("InitialOutreachOffer shared evaluator facade", () => {
+  it("records the discount result and empty model call array before evaluator validation", async () => {
+    const events: Array<{ event: string; payload: unknown }> = [];
+    const { graph } = fixture(
+      [
+        {
+          name: "commerce_get_discount_options",
+          arguments: { limit: 10, cursor: null },
+        },
+      ],
+      {
+        onVerbose: (event, _details, payload) => {
+          events.push({ event, payload: structuredClone(payload) });
+        },
+      },
+    );
+    const result = await graph.invoke();
+    expect(result.finalDecision.kind).toBe("FAILURE");
+    expect(
+      events.some(
+        (entry) =>
+          entry.event === "tool.response" &&
+          JSON.stringify(entry.payload).includes("SAVE10"),
+      ),
+    ).toBe(true);
+    expect(
+      events.filter((entry) => entry.event === "model.request")[1]?.payload,
+    ).toMatchObject({
+      messages: expect.arrayContaining([
+        expect.objectContaining({ tool: "commerce_get_discount_options" }),
+      ]),
+    });
+    expect(
+      events.filter((entry) => entry.event === "model.response")[1]?.payload,
+    ).toMatchObject({ calls: [] });
+  });
+
+  it("does not change the evaluation outcome if the verbose sink throws", async () => {
+    const choices = [
+      {
+        name: "commerce_get_discount_options",
+        arguments: { limit: 10, cursor: null },
+      },
+    ];
+    const baseline = await fixture(choices).graph.invoke();
+    const observed = await fixture(choices, {
+      onVerbose: () => {
+        throw new Error("diagnostic sink unavailable");
+      },
+    }).graph.invoke();
+    expect(observed).toEqual(baseline);
+  });
   it("retains a typed model failure as a fail-closed evaluation refusal", async () => {
     const failure = new CommerceModelInvocationFailure({
       stage: "model.invoke",

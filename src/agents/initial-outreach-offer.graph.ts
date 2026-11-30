@@ -36,6 +36,11 @@ export type InitialOutreachOfferGraphDependencies = Readonly<{
   signal: AbortSignal;
   startedAt: number;
   now?: () => Date;
+  onVerbose?: (
+    event: string,
+    details: Readonly<Record<string, unknown>>,
+    payload: unknown,
+  ) => void;
   onDiagnostic?: (
     event: Readonly<Record<string, unknown>>,
     sourceError?: unknown,
@@ -69,6 +74,17 @@ export function createInitialOutreachOfferGraph(
       let publishedBehaviourPrompt = "";
       let modelSteps = 0,
         mcpCalls = 0;
+      const verbose = (
+        event: string,
+        details: Readonly<Record<string, unknown>>,
+        payload: unknown,
+      ) => {
+        try {
+          deps.onVerbose?.(event, details, payload);
+        } catch {
+          /* diagnostic only */
+        }
+      };
       const raw = {
         schemaVersion: 1,
         runId: context.outreachAttemptId,
@@ -138,10 +154,20 @@ export function createInitialOutreachOfferGraph(
             toolName: call.name,
             callNumber: mcpCalls,
           });
+          verbose(
+            "tool.request",
+            { toolName: call.name, callNumber: mcpCalls, modelStep: modelSteps },
+            call.arguments,
+          );
           const result = await deps.selector.call(
             call.name,
             call.arguments,
             call.signal,
+          );
+          verbose(
+            "tool.response",
+            { toolName: call.name, callNumber: mcpCalls, modelStep: modelSteps },
+            result,
           );
           if (result.status === "ERROR")
             throw Object.assign(
@@ -177,7 +203,10 @@ export function createInitialOutreachOfferGraph(
                 new Error("OUTREACH_MESSAGE_BUDGET_EXHAUSTED"),
                 { code: "BUDGET_EXHAUSTED" },
               );
-            return model.invoke(trustedRequest, signal);
+            verbose("model.request", { modelStep: modelSteps }, trustedRequest);
+            const response = await model.invoke(trustedRequest, signal);
+            verbose("model.response", { modelStep: modelSteps }, response);
+            return response;
           },
         },
         log: (event, sourceError?: unknown) => {
@@ -241,6 +270,7 @@ export function createInitialOutreachOfferGraph(
           evaluation,
         };
       }
+      verbose("decision", { modelStep: modelSteps }, finalDecision);
       return {
         finalDecision,
         modelSteps,
