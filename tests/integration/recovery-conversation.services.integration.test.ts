@@ -12,6 +12,7 @@ import "dotenv/config";
 import { randomUUID, createHash } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import Redis from "ioredis";
+import { startPooledHumanDispatchMocks } from "./fixtures/recovery-human-sender.fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { MerchantSendCommandService } from "../../src/services/recovery-conversation/merchant-send-command.service.js";
 import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
@@ -32,7 +33,11 @@ const suite =
 const pause = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function fixture(db: PrismaClient, label: string) {
+async function fixture(
+  db: PrismaClient,
+  label: string,
+  options: { pooledSender?: true } = {},
+) {
   const shopId = `arch040-${label}-${randomUUID()}`;
   const recoveryId = randomUUID();
   const conversationId = randomUUID();
@@ -71,6 +76,14 @@ async function fixture(db: PrismaClient, label: string) {
       conversationId,
     );
   });
+  const recipient = "15551234567";
+  const pooledFixture = options.pooledSender
+    ? await startPooledHumanDispatchMocks(db, {
+        shopId,
+        conversationId,
+        recipient,
+      })
+    : undefined;
   async function addCommand(
     kind: "HUMAN_TEXT" | "RECOVERY_FOLLOW_UP_TEMPLATE" = "HUMAN_TEXT",
     attemptId?: string,
@@ -109,7 +122,7 @@ async function fixture(db: PrismaClient, label: string) {
       id,
       sha,
       kind,
-      "15551234567",
+      recipient,
       kind === "HUMAN_TEXT" ? `Hello ${id}` : null,
       kind === "RECOVERY_FOLLOW_UP_TEMPLATE" ? "recovery_follow_up" : null,
       kind === "RECOVERY_FOLLOW_UP_TEMPLATE" ? "en_US" : null,
@@ -236,18 +249,23 @@ async function fixture(db: PrismaClient, label: string) {
     addCommand,
     prepareHuman,
     async cleanup() {
-      await db.shop.delete({ where: { id: shopId } });
-      if (wrapper) {
-        await db.whatsAppConversationWrapperActiveSlot.deleteMany({
-          where: { definitionId: wrapper.definitionId },
-        });
-        await db.whatsAppTemplateLocale.deleteMany({
-          where: { definitionId: wrapper.definitionId },
-        });
-        await db.whatsAppTemplateDefinition.delete({
-          where: { id: wrapper.definitionId },
-        });
-        await db.platformAdmin.delete({ where: { id: wrapper.adminId } });
+      try {
+        await db.shop.delete({ where: { id: shopId } });
+        await pooledFixture?.cleanupAfterOwnerDeletion();
+        if (wrapper) {
+          await db.whatsAppConversationWrapperActiveSlot.deleteMany({
+            where: { definitionId: wrapper.definitionId },
+          });
+          await db.whatsAppTemplateLocale.deleteMany({
+            where: { definitionId: wrapper.definitionId },
+          });
+          await db.whatsAppTemplateDefinition.delete({
+            where: { id: wrapper.definitionId },
+          });
+          await db.platformAdmin.delete({ where: { id: wrapper.adminId } });
+        }
+      } finally {
+        await pooledFixture?.mocks.close();
       }
     },
   };
@@ -334,7 +352,7 @@ async function transitionControl(
 suite("ARCH-040 BACKGROUND-001 real PostgreSQL service semantics", () => {
   it("provider admission commits before later takeover, then UNKNOWN is reconciliation-only", async () => {
     const db = new PrismaClient({ datasourceUrl: url! });
-    const f = await fixture(db, "admitted-first");
+    const f = await fixture(db, "admitted-first", { pooledSender: true });
     try {
       const cmdId = await f.addCommand();
       const commandService = new MerchantSendCommandService(db);
@@ -414,7 +432,7 @@ suite("ARCH-040 BACKGROUND-001 real PostgreSQL service semantics", () => {
 
   it("takeover holding the conversation lock wins before durable provider admission", async () => {
     const db = new PrismaClient({ datasourceUrl: url! });
-    const f = await fixture(db, "takeover-first");
+    const f = await fixture(db, "takeover-first", { pooledSender: true });
     try {
       const cmdId = await f.addCommand();
       const claim = (
@@ -472,15 +490,24 @@ suite("ARCH-040 BACKGROUND-001 real PostgreSQL service semantics", () => {
           recipient: "15551234567",
           now: new Date(),
         })
-        .then((result) => {
-          finished = true;
-          return result;
-        });
+        .then(
+          (result) => {
+            finished = true;
+            return { kind: "resolved", result } as const;
+          },
+          (error: unknown) => {
+            finished = true;
+            return { kind: "rejected", error } as const;
+          },
+        );
       await pause(100);
-      expect(finished).toBe(false);
+      const finishedWhileLocked = finished;
       release();
       await takeover;
-      expect(await permit).toEqual({
+      const outcome = await permit;
+      if (outcome.kind === "rejected") throw outcome.error;
+      expect(finishedWhileLocked).toBe(false);
+      expect(outcome.result).toEqual({
         kind: "suppressed",
         reason: "stale-control-revision",
       });
@@ -500,7 +527,7 @@ suite("ARCH-040 BACKGROUND-001 real PostgreSQL service semantics", () => {
 
   it("missing restriction row still serializes with Shop lock, and suspension blocks admission", async () => {
     const db = new PrismaClient({ datasourceUrl: url! });
-    const f = await fixture(db, "restriction");
+    const f = await fixture(db, "restriction", { pooledSender: true });
     const adminId = randomUUID();
     try {
       await db.platformAdmin.create({
@@ -1015,7 +1042,7 @@ suite("ARCH-040 BACKGROUND-001 real PostgreSQL service semantics", () => {
 
   it("verified definitive provider rejection settles one message and never permits retry", async () => {
     const db = new PrismaClient({ datasourceUrl: url! });
-    const f = await fixture(db, "definitive-failure");
+    const f = await fixture(db, "definitive-failure", { pooledSender: true });
     try {
       const commandId = await f.addCommand();
       const commandService = new MerchantSendCommandService(db);
@@ -1122,7 +1149,7 @@ suite("ARCH-040 BACKGROUND-001 real PostgreSQL service semantics", () => {
 
   it("UNKNOWN with verified definitive failure resolves to FAILED without a second send", async () => {
     const db = new PrismaClient({ datasourceUrl: url! });
-    const f = await fixture(db, "unknown-failure");
+    const f = await fixture(db, "unknown-failure", { pooledSender: true });
     try {
       const commandId = await f.addCommand();
       const claim = (
@@ -1197,7 +1224,7 @@ suite("ARCH-040 BACKGROUND-001 real PostgreSQL service semantics", () => {
     const db = new PrismaClient({ datasourceUrl: url! });
     if (!process.env.REDIS_URL) throw new Error("Disposable Redis URL missing");
     const redis = new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: 1 });
-    const f = await fixture(db, "rate-before-billing");
+    const f = await fixture(db, "rate-before-billing", { pooledSender: true });
     try {
       const firstId = await f.addCommand();
       const secondId = await f.addCommand();
