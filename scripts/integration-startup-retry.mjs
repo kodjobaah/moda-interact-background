@@ -1,7 +1,7 @@
 /**
  * A bounded retry for the one disposable-PostgreSQL startup timeout observed
- * during ARCH-046-BG004 validation. Container lifecycle, migration and teardown
- * remain owned by @modainteract/moda-interact-shared/testing/node.
+ * during ARCH-046-BG004 validation. Shared still owns startup and migration;
+ * the Background runner verifies cleanup before permitting another startup.
  *
  * A test failure (non-zero Vitest exit code) is a returned result, not a
  * startup exception; it must never cause the suite to be run again.
@@ -26,18 +26,20 @@ const defaultDelay = () => new Promise((resolve) => setTimeout(resolve, 2_000));
  * @param {() => Promise<T>} run
  * @param {{ warn: (event: string, data: object) => void, error: (event: string, data: object) => void }} logger
  * @param {() => Promise<void>} [delay]
+ * @param {{ canRetry?: () => boolean }} [options] Gate retries on startup phase, verified cleanup and cancellation.
  * @returns {Promise<T>}
  */
 export async function runWithPostgresStartupRetry(
   run,
   logger,
   delay = defaultDelay,
+  { canRetry = () => true } = {},
 ) {
   let firstError;
   try {
     return await run();
   } catch (error) {
-    if (!isDisposablePostgresReadinessTimeout(error)) {
+    if (!isDisposablePostgresReadinessTimeout(error) || !canRetry()) {
       logger.error("background.integration.infrastructure.failed", {
         stage: "first-attempt",
         errorKind: "unexpected",
@@ -56,6 +58,7 @@ export async function runWithPostgresStartupRetry(
   // Never use a retry for a failed Vitest run: Shared returns that as an exit
   // result. The retry applies only before test execution has begun.
   await delay();
+  if (!canRetry()) throw firstError;
   try {
     return await run();
   } catch (error) {

@@ -1,10 +1,13 @@
-import { spawn } from "node:child_process";
+import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import { withDisposableIntegrationInfrastructure } from "@modainteract/moda-interact-shared/testing/node";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
-import { runWithPostgresStartupRetry } from "./integration-startup-retry.mjs";
+import { createRunControl } from "./integration-runner/control.mjs";
+import { runManagedChild } from "./integration-runner/child-process.mjs";
+import { runIntegration } from "./integration-runner/run.mjs";
+import { describeError } from "./integration-runner/diagnostics.mjs";
 import { localPrismaCliPath } from "./integration-prisma-path.mjs";
 
 const repositoryRoot = path.resolve(
@@ -32,39 +35,26 @@ const defaultTests = [
 ];
 const selectedTests = process.argv.slice(2);
 
-function runVitest(environment, tests) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [vitestBinary, "run", ...tests], {
+function runVitest(environment, signal) {
+  return runManagedChild(
+    process.execPath,
+    [
+      vitestBinary,
+      "run",
+      ...(selectedTests.length > 0 ? selectedTests : defaultTests),
+    ],
+    {
       cwd: repositoryRoot,
-      // The database and Redis are disposable; policy selection must be equally
-      // deterministic. Never inherit a developer/deployment environment into
-      // these integration tests (TEST is the fixture policy namespace).
+      // The disposable environment always wins over developer/deployment values.
       env: {
         ...process.env,
         ...environment,
         DEPLOYMENT_ENVIRONMENT_NAME: "test",
         MODA_DISPOSABLE_INTEGRATION: "1",
       },
-      stdio: "inherit",
-    });
-
-    const forwardSignal = (signal) => {
-      if (!child.killed) child.kill(signal);
-    };
-    process.once("SIGINT", forwardSignal);
-    process.once("SIGTERM", forwardSignal);
-
-    child.once("error", (error) => {
-      process.removeListener("SIGINT", forwardSignal);
-      process.removeListener("SIGTERM", forwardSignal);
-      reject(error);
-    });
-    child.once("exit", (code, signal) => {
-      process.removeListener("SIGINT", forwardSignal);
-      process.removeListener("SIGTERM", forwardSignal);
-      resolve({ code, signal });
-    });
-  });
+      signal,
+    },
+  );
 }
 
 const integrationLogger = createLogger({
@@ -85,24 +75,37 @@ try {
   throw error;
 }
 
-const result = await runWithPostgresStartupRetry(
-  () =>
-    withDisposableIntegrationInfrastructure(
-      {
-        prismaSchemaPath,
-        cwd: repositoryRoot,
-        postgres: { image: "pgvector/pgvector:pg17" },
-      },
-      async ({ environment }) =>
-        runVitest(
-          environment,
-          selectedTests.length > 0 ? selectedTests : defaultTests,
-        ),
-    ),
-  integrationLogger,
+// Install before starting infrastructure, not only once Vitest is running.
+const control = createRunControl(integrationLogger);
+const secrets = new Set(
+  Object.entries(process.env)
+    .filter(
+      ([key, value]) =>
+        /password|secret|token|api[_-]?key|database_url|redis_url/i.test(key) &&
+        value?.length >= 8,
+    )
+    .map(([, value]) => value),
 );
-
-if (result.signal) {
-  process.kill(process.pid, result.signal);
+try {
+  const result = await runIntegration({
+    withInfrastructure: withDisposableIntegrationInfrastructure,
+    prismaSchemaPath,
+    repositoryRoot,
+    runTests: runVitest,
+    control,
+    logger: integrationLogger,
+    secrets,
+  });
+  process.exitCode =
+    control.exitCode ??
+    (result.signal
+      ? 128 + (constants.signals[result.signal] ?? 1)
+      : (result.code ?? 1));
+} catch (error) {
+  integrationLogger.error("background.integration.failed", {
+    error: describeError(error, [...secrets]),
+  });
+  process.exitCode = control.exitCode ?? 1;
+} finally {
+  control.dispose();
 }
-process.exitCode = result.code ?? 1;
