@@ -7,7 +7,7 @@ import { OutboundWhatsAppAdmissionService } from "../../../src/services/outbound
 import { OutboundMessageDeliveryService } from "../../../src/services/outbound-whatsapp-admission/outbound-message-delivery.service.js";
 import { WooGuardedInitialSenderService } from "../../../src/services/woocommerce-recovery/woo-guarded-initial-sender.service.js";
 import { WooInitialSendFenceService } from "../../../src/services/woocommerce-recovery/woo-initial-send-fence.service.js";
-import { seedWooInitialPermit } from "./woo-initial-send-fence.fixture.js";
+import { seedWooInitialPermitWithSender } from "./woo-permit-sender.fixture.js";
 
 export const enabled =
   !!process.env.TEST_DATABASE_URL &&
@@ -45,7 +45,8 @@ export function observeTransactions(
 }
 
 export async function seed(db: PrismaClient) {
-  const { input } = await seedWooInitialPermit(db);
+  const { input, sender: assignedSender } =
+    await seedWooInitialPermitWithSender(db);
   const scope = {
     shopId: input.shopId,
     recoveryId: input.recoveryId,
@@ -115,7 +116,16 @@ export async function seed(db: PrismaClient) {
         new WooInitialSendFenceService(client),
       ),
     );
-  return { input, scope, requests, sendInput, service, sender, template };
+  return {
+    input,
+    scope,
+    requests,
+    sendInput,
+    service,
+    sender,
+    template,
+    assignedSender,
+  };
 }
 
 export async function seedShopify(db: PrismaClient) {

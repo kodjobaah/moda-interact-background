@@ -7,8 +7,8 @@ import { writeLocalStop } from "../../src/services/whatsapp-contact-opt-out/stop
 import {
   DIGITS,
   recordWooDecision,
-  seedWooInitialPermit,
 } from "./fixtures/woo-initial-send-fence.fixture.js";
+import { seedWooInitialPermitWithSender } from "./fixtures/woo-permit-sender.fixture.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const withDatabase =
@@ -29,12 +29,12 @@ withDatabase("ARCH-046 Woo initial permit: real PostgreSQL", () => {
   afterAll(async () => {
     await Promise.all(clients.map((db) => db.$disconnect()));
   });
-  const seed = seedWooInitialPermit;
+  const seed = seedWooInitialPermitWithSender;
 
   it("two independent SQL clients admit only one provider dispatch, with no provider network call", async () => {
     const a = client();
     const b = client();
-    const { input } = await seed(a);
+    const { input, sender } = await seed(a);
     const results = await Promise.all([
       new WooInitialSendFenceService(a).admitFinalSend(input),
       new WooInitialSendFenceService(b).admitFinalSend(input),
@@ -43,6 +43,7 @@ withDatabase("ARCH-046 Woo initial permit: real PostgreSQL", () => {
       "admitted",
       "suppressed",
     ]);
+    expect(results).toContainEqual({ kind: "admitted", sender });
     const message = await a.conversationMessage.findUniqueOrThrow({
       where: { id: input.messageId },
     });
@@ -51,6 +52,10 @@ withDatabase("ARCH-046 Woo initial permit: real PostgreSQL", () => {
     );
     expect(message.providerDispatchAdmittedAt).toBeTruthy();
     expect(message.status).toBe("PENDING"); // no fake provider confirmation
+    expect(message).toMatchObject({
+      dispatchProviderAccountId: sender.providerAccountId,
+      dispatchProviderPhoneNumberId: sender.providerPhoneNumberId,
+    });
     expect(
       await a.usageEvent.count({
         where: { idempotencyKey: input.idempotencyKey },
@@ -267,10 +272,10 @@ withDatabase("ARCH-046 Woo initial permit: real PostgreSQL", () => {
 
   it("STOP after committed admission cannot retroactively retract the provider permit", async () => {
     const db = client();
-    const { input, shopId } = await seed(db);
+    const { input, shopId, sender } = await seed(db);
     expect(
       await new WooInitialSendFenceService(db).admitFinalSend(input),
-    ).toEqual({ kind: "admitted" });
+    ).toEqual({ kind: "admitted", sender });
     await writeLocalStop(db, {
       canonical: DIGITS,
       shopId,

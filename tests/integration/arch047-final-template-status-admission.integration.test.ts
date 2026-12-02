@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { waitForRaceBarrier } from "./fixtures/race-barrier.js";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { MetaTemplateRepository } from "../../src/services/meta-template-management/repository.js";
@@ -53,7 +54,12 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
         pausedObservation(seeded),
       );
       operations.push(observation);
-      await getEntered.promise; // BG003 receipt transaction committed before network GET
+      // BG003 receipt transaction committed before network GET
+      await waitForRaceBarrier(
+        getEntered.promise,
+        "Meta reconciliation GET",
+        observation,
+      );
       const registration =
         await sender.whatsAppTemplateMetaRegistration.findUniqueOrThrow({
           where: { id: seeded.registrationId },

@@ -7,7 +7,7 @@ import {
   observedContentHash,
 } from "../../../src/services/meta-template-management/contracts.js";
 import type { FinalTemplateIdentity } from "../../../src/services/recovery-template-integration/final-template-registration.service.js";
-import { seedWooInitialPermit } from "./woo-initial-send-fence.fixture.js";
+import { seedWooInitialPermitWithSender } from "./woo-permit-sender.fixture.js";
 
 export const BG006_WABA = "123456789";
 export const BG006_HASH = "a".repeat(64);
@@ -16,7 +16,7 @@ export const BG006_HASH = "a".repeat(64);
  * final-permit fixture. Nothing here bypasses schema constraints or consent
  * evidence. The integration runner owns disposal of the test database. */
 export async function seedApprovedWooTemplate(db: PrismaClient) {
-  const seeded = await seedWooInitialPermit(db);
+  const seeded = await seedWooInitialPermitWithSender(db, BG006_WABA);
   const token = randomUUID().replaceAll("-", "").slice(0, 20);
   const name = `moda_bg006_${token}`;
   // (wabaId, providerTemplateId) is globally unique across registrations.
@@ -118,7 +118,7 @@ export async function seedSecondWooTemplatePermit(
   db: PrismaClient,
   template: Awaited<ReturnType<typeof seedApprovedWooTemplate>>,
 ) {
-  const second = await seedWooInitialPermit(db);
+  const second = await seedWooInitialPermitWithSender(db, BG006_WABA);
   const variant = await db.whatsAppTemplateVariant.create({
     data: {
       shopId: second.shopId,

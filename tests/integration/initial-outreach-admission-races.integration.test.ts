@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
+import { waitForRaceBarrier } from "./fixtures/race-barrier.js";
 import { WooInitialSendFenceService } from "../../src/services/woocommerce-recovery/woo-initial-send-fence.service.js";
 import {
   barrier,
@@ -16,7 +17,7 @@ describe.runIf(enabled)("initial outreach permit lock races", () => {
   });
 
   it("cleanup cannot remove usage from an overlapping permit winner", async () => {
-    const { input, service } = await seed(a);
+    const { input, service, assignedSender } = await seed(a);
     const admitted = barrier();
     const commit = barrier();
     const permitDatabase = observeTransactions(
@@ -40,34 +41,37 @@ describe.runIf(enabled)("initial outreach permit lock races", () => {
     ).admitFinalSend(input);
     let cleanup: Promise<void> | undefined;
     try {
-      await Promise.race([
-        admitted.wait,
-        permit.then(() => {
-          throw new Error("Permit did not reach its CAS");
-        }),
-      ]);
+      await waitForRaceBarrier(admitted.wait, "permit CAS", permit);
       const attempted = barrier();
       const cleaner = observeTransactions(
         b,
         (tx) =>
           ({
             ...tx,
-            $queryRaw: (...args: Parameters<typeof tx.$queryRaw>) => {
-              if (String(args[0]).includes('FROM "commerce"."Shop"'))
+            $queryRaw: tx.$queryRaw.bind(tx),
+            $queryRawUnsafe: async (sql: string, ...args: unknown[]) => {
+              if (
+                sql.includes('FROM "commerce"."Shop"') &&
+                sql.includes("FOR UPDATE") &&
+                args[0] === input.shopId
+              )
                 attempted.release();
-              return tx.$queryRaw(...args);
+              return tx.$queryRawUnsafe(sql, ...args);
             },
           }) as typeof tx,
       );
       cleanup = service(cleaner).failPrepared(input.messageId);
-      await Promise.race([
+      await waitForRaceBarrier(
         attempted.wait,
-        cleanup.then(() => {
-          throw new Error("Cleanup did not request Shop lock");
-        }),
-      ]);
+        "Cleanup Shop lock",
+        permit,
+        cleanup,
+      );
       commit.release();
-      expect(await permit).toEqual({ kind: "admitted" });
+      expect(await permit).toEqual({
+        kind: "admitted",
+        sender: assignedSender,
+      });
       await cleanup;
       expect(
         await b.usageEvent.count({
@@ -152,7 +156,11 @@ describe.runIf(enabled)("initial outreach permit lock races", () => {
       let permit:
         ReturnType<WooInitialSendFenceService["admitFinalSend"]> | undefined;
       try {
-        await Promise.race([locked.wait, counterparty]);
+        await waitForRaceBarrier(
+          locked.wait,
+          "counterparty owner lock",
+          counterparty,
+        );
         const attempted = barrier();
         const sender = observeTransactions(
           b,
@@ -171,12 +179,12 @@ describe.runIf(enabled)("initial outreach permit lock races", () => {
             }) as typeof tx,
         );
         permit = new WooInitialSendFenceService(sender).admitFinalSend(input);
-        await Promise.race([
+        await waitForRaceBarrier(
           attempted.wait,
-          permit.then(() => {
-            throw new Error("Permit did not request Shop lock");
-          }),
-        ]);
+          "Permit Shop lock",
+          counterparty,
+          permit,
+        );
         release.release();
         await counterparty;
         expect(await permit).toEqual({
@@ -238,12 +246,7 @@ describe.runIf(enabled)("initial outreach permit lock races", () => {
     let permit:
       ReturnType<WooInitialSendFenceService["admitFinalSend"]> | undefined;
     try {
-      await Promise.race([
-        locked.wait,
-        send.then(() => {
-          throw new Error("Receipt did not lock Conversation");
-        }),
-      ]);
+      await waitForRaceBarrier(locked.wait, "receipt Conversation lock", send);
       const attempted = barrier();
       const competing = observeTransactions(
         b,
@@ -262,12 +265,12 @@ describe.runIf(enabled)("initial outreach permit lock races", () => {
           }) as typeof tx,
       );
       permit = new WooInitialSendFenceService(competing).admitFinalSend(input);
-      await Promise.race([
+      await waitForRaceBarrier(
         attempted.wait,
-        permit.then(() => {
-          throw new Error("Permit did not request Conversation lock");
-        }),
-      ]);
+        "Permit Conversation lock",
+        send,
+        permit,
+      );
       const before = await b.conversationMessage.findUniqueOrThrow({
         where: { id: input.messageId },
       });

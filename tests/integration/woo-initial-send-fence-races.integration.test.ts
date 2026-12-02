@@ -4,10 +4,9 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { WooInitialSendFenceService } from "../../src/services/woocommerce-recovery/woo-initial-send-fence.service.js";
 import { writeLocalStop } from "../../src/services/whatsapp-contact-opt-out/stop-writer.js";
-import {
-  DIGITS,
-  seedWooInitialPermit,
-} from "./fixtures/woo-initial-send-fence.fixture.js";
+import { DIGITS } from "./fixtures/woo-initial-send-fence.fixture.js";
+import { waitForRaceBarrier } from "./fixtures/race-barrier.js";
+import { seedWooInitialPermitWithSender } from "./fixtures/woo-permit-sender.fixture.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const withDatabase =
@@ -35,7 +34,7 @@ withDatabase(
     afterAll(async () => {
       await Promise.all(clients.map((db) => db.$disconnect()));
     });
-    const seed = seedWooInitialPermit;
+    const seed = seedWooInitialPermitWithSender;
 
     it("STOP holding the Shop lock wins the overlapping Woo final permit and leaves no dispatch", async () => {
       const stopClient = client();
@@ -108,12 +107,20 @@ withDatabase(
           at: new Date(),
         });
         operations.push(stop);
-        await stopLockedShop.promise;
+        await waitForRaceBarrier(
+          stopLockedShop.promise,
+          "STOP Shop lock",
+          stop,
+        );
         const permit = new WooInitialSendFenceService(
           observingSendDatabase as never,
         ).admitFinalSend(input);
         operations.push(permit);
-        await sendAttemptedShopLock.promise;
+        await waitForRaceBarrier(
+          sendAttemptedShopLock.promise,
+          "permit Shop lock",
+          ...operations,
+        );
         expect(
           (
             await sendClient.conversationMessage.findUniqueOrThrow({
@@ -181,7 +188,11 @@ withDatabase(
           });
         });
         operations.push(close);
-        await recoveryLocked.promise;
+        await waitForRaceBarrier(
+          recoveryLocked.promise,
+          "checkout recovery lock",
+          close,
+        );
         const observingSendDatabase = {
           $transaction: (
             callback: (tx: unknown) => Promise<unknown>,
@@ -209,7 +220,11 @@ withDatabase(
           observingSendDatabase as never,
         ).admitFinalSend(input);
         operations.push(permit);
-        await permitAttemptedRecoveryLock.promise;
+        await waitForRaceBarrier(
+          permitAttemptedRecoveryLock.promise,
+          "permit recovery lock",
+          ...operations,
+        );
         releaseClose.resolve();
         await close;
         expect(await permit).toEqual({
@@ -260,7 +275,11 @@ withDatabase(
             });
           });
           operations.push(observedOrder);
-          await orderLockedShop.promise;
+          await waitForRaceBarrier(
+            orderLockedShop.promise,
+            "order Shop lock",
+            observedOrder,
+          );
           const observingSendDatabase = {
             $transaction: (
               callback: (tx: unknown) => Promise<unknown>,
@@ -288,7 +307,11 @@ withDatabase(
             observingSendDatabase as never,
           ).admitFinalSend(input);
           operations.push(permit);
-          await sendAttemptedShopLock.promise;
+          await waitForRaceBarrier(
+            sendAttemptedShopLock.promise,
+            "permit Shop lock",
+            ...operations,
+          );
           releaseOrder.resolve();
           await observedOrder;
           expect(await permit).toEqual({
@@ -312,7 +335,7 @@ withDatabase(
 
     it("rolls back the provider permit on a post-write database fault, logs and allows a safe retry", async () => {
       const db = client();
-      const { input } = await seed(db);
+      const { input, sender } = await seed(db);
       const injected = new Error(
         "simulated commit failure with sensitive customer payload",
       );
@@ -363,7 +386,7 @@ withDatabase(
       });
       expect(
         await new WooInitialSendFenceService(db).admitFinalSend(input),
-      ).toEqual({ kind: "admitted" });
+      ).toEqual({ kind: "admitted", sender });
     }, 45_000);
   },
 );

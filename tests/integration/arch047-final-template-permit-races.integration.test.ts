@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { waitForRaceBarrier } from "./fixtures/race-barrier.js";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
 import { MetaTemplateRepository } from "../../src/services/meta-template-management/repository.js";
@@ -71,7 +72,11 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
         pausedObservation(seeded),
       );
       operations.push(observation);
-      await fenced.promise;
+      await waitForRaceBarrier(
+        fenced.promise,
+        "registration update",
+        observation,
+      );
       const observingSendDb = {
         $transaction: (
           callback: (tx: unknown) => Promise<unknown>,
@@ -94,7 +99,11 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
         observingSendDb as never,
       ).admitFinalSend(seeded.input);
       operations.push(permit);
-      await permitReachedRegistration.promise;
+      await waitForRaceBarrier(
+        permitReachedRegistration.promise,
+        "permit registration lock",
+        ...operations,
+      );
       expect(
         (
           await sender.conversationMessage.findUniqueOrThrow({
@@ -160,7 +169,11 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
         lockHoldingCheck,
       ).admitFinalSend(seeded.input);
       operations.push(first);
-      await permitLocked.promise;
+      await waitForRaceBarrier(
+        permitLocked.promise,
+        "permit holds registration lock",
+        first,
+      );
       const staleBeforePause = await new MetaTemplateRepository(observing).load(
         seeded.registrationId,
       );
@@ -189,7 +202,12 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
         observedDatabase as never,
       ).recordObservation(pausedObservation(seeded));
       operations.push(observation);
-      await bg003UpdateAttempted.promise; // writer now waits for reader's row lock
+      // writer now waits for reader's row lock
+      await waitForRaceBarrier(
+        bg003UpdateAttempted.promise,
+        "registration revocation",
+        ...operations,
+      );
       expect(
         (
           await observing.whatsAppTemplateMetaRegistration.findUniqueOrThrow({
@@ -198,7 +216,7 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
         ).providerStatus,
       ).toBe("APPROVED");
       releasePermit.resolve();
-      expect(await first).toEqual({ kind: "admitted" });
+      expect(await first).toEqual({ kind: "admitted", sender: seeded.sender });
       await observation;
       const meta = failingMetaGet();
       await expect(

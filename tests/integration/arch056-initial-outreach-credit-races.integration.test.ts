@@ -255,9 +255,21 @@ suite("ARCH-056 initial outreach credit races (PostgreSQL)", () => {
     const original = new Error(
       "actual compensation source-release failure sentinel",
     );
+    const sender = {
+      providerAccountId: "100001",
+      providerPhoneNumberId: "200001",
+    };
     await f.db.recoveryOutreachAttempt.update({
       where: { id: f.attemptId },
       data: { status: "WAITING_FOR_RESPONSE" },
+    });
+    // A provider receipt must identify the exact sender persisted on dispatch.
+    await f.db.conversationMessage.update({
+      where: { id: f.messageId },
+      data: {
+        dispatchProviderAccountId: sender.providerAccountId,
+        dispatchProviderPhoneNumberId: sender.providerPhoneNumberId,
+      },
     });
     const compensationDatabase = {
       $transaction: (
@@ -311,8 +323,7 @@ suite("ARCH-056 initial outreach credit races (PostgreSQL)", () => {
       await expect(
         status.process({
           schemaVersion: 3,
-          providerAccountId: "account-1",
-          providerPhoneNumberId: "phone-1",
+          ...sender,
           providerMessageId: f.providerMessageId,
           status: "FAILED",
           occurredAt: new Date().toISOString(),

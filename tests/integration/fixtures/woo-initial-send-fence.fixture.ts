@@ -77,6 +77,7 @@ export async function recordWooDecision(
 
 export async function seedWooInitialPermit(
   db: PrismaClient,
+  senderWabaId?: string,
 ): Promise<{ shopId: string; input: WooInitialFinalPermitInput }> {
   const shopId = randomUUID();
   const site = `https://${shopId}.example.test`;
@@ -97,7 +98,13 @@ export async function seedWooInitialPermit(
       credentialDigest: Uint8Array.from(randomBytes(32)),
     },
   });
-  const template = await seedApprovedInitialWooTemplateRegistration(db, shopId);
+  const template = await seedApprovedInitialWooTemplateRegistration(
+    db,
+    shopId,
+    site,
+    true,
+    senderWabaId,
+  );
   const customer = await db.customer.create({
     data: { shopId, email: "customer@example.test" },
   });
