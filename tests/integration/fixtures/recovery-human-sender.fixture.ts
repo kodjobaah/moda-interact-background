@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import {
   RecoverySenderPoolService,
@@ -24,9 +24,13 @@ export async function startPooledHumanDispatchMocks(
   }
   // The disposable database is shared across integration files. Historical
   // retry receipts may retain a registered sender; never overwrite that row.
-  const providerAccountId = BigInt(
-    `0x${owner.conversationId.replaceAll("-", "")}`,
-  ).toString();
+  // Conversation IDs may be UUIDs, CUIDs or other opaque persisted identifiers.
+  // Derive a deterministic numeric account ID of the same width as a UUID.
+  const accountDigest = createHash("sha256")
+    .update(owner.conversationId, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+  const providerAccountId = BigInt(`0x${accountDigest}`).toString();
   const pooledPhoneNumberId = String(
     randomInt(70_000_000_000_000, 80_000_000_000_000),
   );

@@ -3,6 +3,7 @@ import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
 import { RecoveryMultipartDeliveryEngine } from "./engine.js";
 import { MULTIPART_REPAIR_MS } from "./frozen.js";
+import { providerStatusLogFields } from "../whatsapp-provider-status-diagnostics.js";
 
 type Queue = {
   add(
@@ -48,6 +49,12 @@ export function bindMultipartQueue(value: Queue): void {
 export async function processMultipartStatus(raw: unknown): Promise<boolean> {
   const parsed = safeParseNormalizedWhatsAppStatus(raw);
   if (!parsed.success) return false;
+  // Every valid status reaches this boundary before either database lookup.
+  // Log receipt even when it belongs to a manual send or a multipart child.
+  const fields = providerStatusLogFields(parsed.data);
+  if (parsed.data.status === "FAILED")
+    log.warn("whatsapp.provider_status.received", fields);
+  else log.info("whatsapp.provider_status.received", fields);
   const handled = await recoveryMultipartEngine.observe(parsed.data);
   return handled;
 }

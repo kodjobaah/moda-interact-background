@@ -65,6 +65,7 @@ function media(domain: string) {
 async function fixture(label: string) {
   const f = await humanDispatchFixture(`arch074-${label}`, {
     checkoutLifetimeDays: 7,
+    pooledSender: true,
   });
   const domain = `${f.shopId}.example.test`;
   await f.db.shopBrand.create({
@@ -111,30 +112,6 @@ async function fixture(label: string) {
     });
     return image ? { image, policyRef: policy } : null;
   };
-  const plan = await f.db.billingPlan.create({
-    data: {
-      shopifyPlanHandle: `free-${randomUUID()}`,
-      name: "Free integration plan",
-      kind: "FREE",
-    },
-  });
-  await f.db.subscription.create({
-    data: {
-      shopId: f.shopId,
-      planId: plan.id,
-      status: "ACTIVE",
-      observedShopifyPlanHandle: plan.shopifyPlanHandle,
-    },
-  });
-  await f.db.shopEntitlementCounter.create({
-    data: {
-      shopId: f.shopId,
-      counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-      grantedQuantity: 5,
-      committedQuantity: 0,
-      reservedQuantity: 0,
-    },
-  });
   await f.db.platformBillingPolicy.upsert({
     where: { id: "default" },
     create: {
@@ -153,6 +130,9 @@ async function fixture(label: string) {
       globalPauseAutomatedWhatsapp: false,
     },
   });
+  // Adopt the actual committed initial credit before reserving an AI reply.
+  // The helper also seeds the provider receipt and preserves the Free plan.
+  await f.addFundedInitialAllowance();
   await f.addCommand({ textBody: "Seed verified service window" });
   await f.changeOwner("HUMAN", "AI", 1);
   const pendingAt = new Date(Date.now() - 30000);
@@ -231,8 +211,6 @@ async function fixture(label: string) {
     logger,
     close: async () => {
       await f.db.platformConfiguration.delete({ where: { id: config.id } });
-      await f.db.subscription.deleteMany({ where: { shopId: f.shopId } });
-      await f.db.billingPlan.delete({ where: { id: plan.id } });
       await f.close();
     },
   };

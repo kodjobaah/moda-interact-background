@@ -884,6 +884,40 @@ describe("WhatsAppProviderStatusService", () => {
     expect(test.transaction.usageEvent.upsert).not.toHaveBeenCalled();
   });
 
+  it("retains failed provider evidence for manually sent unknown messages", async () => {
+    const test = harness();
+    test.transaction.conversationMessage.findUnique.mockResolvedValueOnce(null);
+    await expect(
+      test.service.process({
+        ...baseEvent,
+        schemaVersion: 3,
+        status: "FAILED",
+        failure: { providerCode: "131049" },
+      }),
+    ).resolves.toBe("unknown-message");
+
+    expect(
+      test.records.find(
+        (record) => record.event === "whatsapp.provider_status.unknown_message",
+      ),
+    ).toMatchObject({
+      level: "warn",
+      data: {
+        providerMessageId: baseEvent.providerMessageId,
+        providerAccountId: baseEvent.providerAccountId,
+        providerSenderAssetId: baseEvent.providerPhoneNumberId,
+        status: "FAILED",
+        occurredAt: baseEvent.occurredAt,
+        providerFailureCode: "131049",
+      },
+    });
+    expect(
+      test.transaction.conversationMessage.updateMany,
+    ).not.toHaveBeenCalled();
+    expect(test.transaction.usageEvent.upsert).not.toHaveBeenCalled();
+    expect(test.compensation.reconcile).not.toHaveBeenCalled();
+  });
+
   it("stores only bounded accepted provider metadata on delivered usage", async () => {
     const test = harness();
 

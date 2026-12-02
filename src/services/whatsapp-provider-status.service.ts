@@ -1,3 +1,4 @@
+import { providerStatusLogFields } from "./whatsapp-provider-status-diagnostics.js";
 import { scrubRoutingPayload } from "./recovery-sender-pool/routing-store.js";
 import {
   safeParseNormalizedWhatsAppStatus,
@@ -159,7 +160,7 @@ export class WhatsAppProviderStatusService {
             }
             this.serviceLogger.warn(
               "whatsapp.provider_status.unknown_message",
-              { providerMessageId: event.providerMessageId },
+              providerStatusLogFields(event),
             );
             return "unknown-message";
           }

@@ -5,6 +5,11 @@ import { describe, it, expect, vi } from "vitest";
 import { OutboundMessageDeliveryService } from "../../src/services/outbound-whatsapp-admission/outbound-message-delivery.service.js";
 import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
 import { GeneralOutboundSendFenceService } from "../../src/services/outbound-whatsapp-admission/general-outbound-send-fence.service.js";
+import { startPooledHumanDispatchMocks } from "./fixtures/recovery-human-sender.fixture.js";
+import {
+  mockStandaloneImageSender,
+  seedFundedImageAllowance,
+} from "./fixtures/recovery-image-dispatch.fixture.js";
 const url = process.env.TEST_DATABASE_URL;
 const suite =
   url && process.env.MODA_DISPOSABLE_INTEGRATION === "1"
@@ -24,7 +29,9 @@ suite("ARCH068 durable image dispatch", () => {
   ] as const)("freezes one plan with %s", async (mode) => {
     const db = new PrismaClient({ datasourceUrl: url! });
     const shopId = randomUUID();
+    let restoreSender: (() => void) | undefined;
     try {
+      restoreSender = await mockStandaloneImageSender(db);
       await db.shop.create({
         data: { id: shopId, domain: `${shopId}.example`, status: "ACTIVE" },
       });
@@ -135,19 +142,34 @@ suite("ARCH068 durable image dispatch", () => {
           });
         expect(provider.sendWhatsAppImage).not.toHaveBeenCalled();
         expect(provider.sendWhatsAppText).not.toHaveBeenCalled();
-        expect(
-          (
-            await db.conversationMessage.findUniqueOrThrow({
-              where: { id: message.id },
-            })
-          ).content,
-        ).toBe(plan.body);
+        const frozen = await db.conversationMessage.findUniqueOrThrow({
+          where: { id: message.id },
+        });
+        expect(frozen.content).toBe(plan.body);
+        if (mode === "plan-mismatch") {
+          expect(frozen.outboundPresentation).toEqual(plan);
+          expect(frozen.providerDispatchKey).toBeNull();
+          expect(frozen.status).toBe("PENDING");
+          expect((await delivery.sendPreparedConversation(input)).kind).toBe(
+            "admitted",
+          );
+          expect(provider.sendWhatsAppImage).toHaveBeenCalledTimes(1);
+          await delivery.sendPreparedConversation(input);
+          expect(provider.sendWhatsAppImage).toHaveBeenCalledTimes(1);
+          expect(
+            (
+              await db.conversationMessage.findUniqueOrThrow({
+                where: { id: message.id },
+              })
+            ).outboundPresentation,
+          ).toEqual(plan);
+        }
         return;
       }
       if (mode === "unknown")
-        await expect(
-          delivery.sendPreparedConversation(input),
-        ).rejects.toThrow();
+        await expect(delivery.sendPreparedConversation(input)).rejects.toThrow(
+          "transport timeout",
+        );
       else if (mode === "concurrent")
         await Promise.all([
           delivery.sendPreparedConversation(input),
@@ -181,8 +203,12 @@ suite("ARCH068 durable image dispatch", () => {
         expect(stored.outboundPresentation).toBeNull();
       }
     } finally {
-      await db.shop.deleteMany({ where: { id: shopId } });
-      await db.$disconnect();
+      try {
+        await db.shop.deleteMany({ where: { id: shopId } });
+      } finally {
+        restoreSender?.();
+        await db.$disconnect();
+      }
     }
   });
 });
@@ -200,6 +226,9 @@ suite("ARCH068 recovery image final permit", () => {
     const db = new PrismaClient({ datasourceUrl: url! });
     const shopId = randomUUID();
     const now = new Date();
+    let sender:
+      Awaited<ReturnType<typeof startPooledHumanDispatchMocks>> | undefined;
+    let planId: string | undefined;
     try {
       await db.shop.create({
         data: { id: shopId, domain: `${shopId}.example`, status: "ACTIVE" },
@@ -212,16 +241,6 @@ suite("ARCH068 recovery image final permit", () => {
           lastExternalActivityAt: now,
         },
       });
-      await db.recoveryOutreachAttempt.create({
-        data: {
-          checkoutRecoveryId: recovery.id,
-          sequence: 1,
-          trigger: "INITIAL",
-          configuredOfferMode: "NONE",
-          recipient: "447700900001",
-          sentAt: new Date(+now - 26 * 3600000),
-        },
-      });
       const conversation = await db.conversation.create({
         data: {
           shopId,
@@ -230,6 +249,19 @@ suite("ARCH068 recovery image final permit", () => {
           inboundVersion: 2,
         },
       });
+      sender = await startPooledHumanDispatchMocks(db, {
+        shopId,
+        conversationId: conversation.id,
+        recipient: "447700900001",
+      });
+      const funding = await seedFundedImageAllowance(db, {
+        shopId,
+        recoveryId: recovery.id,
+        conversationId: conversation.id,
+        recipient: "447700900001",
+        sentAt: new Date(+now - 26 * 3600000),
+      });
+      planId = funding.planId;
       await db.conversationMessage.create({
         data: {
           conversationId: conversation.id,
@@ -266,6 +298,7 @@ suite("ARCH068 recovery image final permit", () => {
           senderType: "AGENT",
           status: "PENDING",
           content: plan.body,
+          allowanceBlockId: funding.blockId,
           outboundPresentation:
             mode === "schema"
               ? { ...plan, schemaVersion: 2 }
@@ -341,8 +374,17 @@ suite("ARCH068 recovery image final permit", () => {
           }),
         ).toBeNull();
     } finally {
-      await db.shop.deleteMany({ where: { id: shopId } });
-      await db.$disconnect();
+      try {
+        await db.shop.deleteMany({ where: { id: shopId } });
+        await sender?.cleanupAfterOwnerDeletion();
+        if (planId) await db.billingPlan.delete({ where: { id: planId } });
+      } finally {
+        try {
+          await sender?.mocks.close();
+        } finally {
+          await db.$disconnect();
+        }
+      }
     }
   });
 });

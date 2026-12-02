@@ -131,14 +131,17 @@ export class RecoveryMultipartDeliveryEngine {
         source.actor,
       );
       if (!root && source.actor === "HUMAN") {
+        // Keep logical message creation on the application clock used by inbound
+        // turn boundaries, rather than the database server's transaction clock.
         await changed(
           tx,
-          `INSERT INTO "whatsapp"."ConversationMessage" ("id","conversationId","direction","senderType","status","content","contentType","outboundPresentation")
-          VALUES ($1,$2,'OUTBOUND','HUMAN','PENDING',$3,'TEXT',$4::jsonb)`,
+          `INSERT INTO "whatsapp"."ConversationMessage" ("id","conversationId","direction","senderType","status","content","contentType","outboundPresentation","createdAt")
+          VALUES ($1,$2,'OUTBOUND','HUMAN','PENDING',$3,'TEXT',$4::jsonb,$5)`,
           source.messageId,
           context.id,
           source.body,
           JSON.stringify(source),
+          this.clock(),
         );
         root = {
           content: source.body,

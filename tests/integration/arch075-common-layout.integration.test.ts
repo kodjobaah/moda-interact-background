@@ -10,7 +10,11 @@ import {
 } from "../unit/services/recovery-multipart/composite-profile.fixture.js";
 import { ModerationTurnGate } from "../../src/services/conversation-moderation/moderation-turn-gate.js";
 import { loadCommerceHistory } from "../../src/commerce/history.js";
-import { UNCONFIRMED_DELIVERY } from "../../src/commerce/history-delivery.js";
+import {
+  historyDelivery,
+  UNCONFIRMED_DELIVERY,
+} from "../../src/commerce/history-delivery.js";
+import { allowedHistoryCandidates } from "../../src/services/conversation-moderation/moderation-history.js";
 import {
   CommerceProductSchema,
   exampleFinal,
@@ -25,7 +29,10 @@ import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { ConversationWrapperService } from "../../src/services/conversation-wrappers/service.js";
 import { PrismaConversationWrapperReadRepository } from "../../src/services/conversation-wrappers/repository.js";
 import { HumanWrapperPreparationService } from "../../src/services/recovery-conversation/human-wrapper-preparation.service.js";
-import { HumanPreparedCommandService } from "../../src/services/recovery-conversation/human-prepared-command.service.js";
+import {
+  HumanPreparedCommandService,
+  readFrozenHumanBody,
+} from "../../src/services/recovery-conversation/human-prepared-command.service.js";
 import { OutboundMessageDeliveryService } from "../../src/services/outbound-whatsapp-admission/outbound-message-delivery.service.js";
 import { AiTurnOwnershipService } from "../../src/services/recovery-conversation/ai-turn-ownership.service.js";
 import { ConversationTurnProcessor } from "../../src/services/conversation-turn-processor.service.js";
@@ -1031,6 +1038,58 @@ suite(
             where: { conversationId: f.conversationId },
           }),
         ).toBe(assessed);
+        // Diagnose the actual eligibility boundary without injecting a history
+        // row or relaxing any moderation or delivery assertion.
+        const merchantRoot = await f.db.conversationMessage.findUniqueOrThrow({
+          where: { id: messageId },
+        });
+        const merchantCommand =
+          await f.db.merchantConversationSendCommand.findUniqueOrThrow({
+            where: { id },
+            include: {
+              moderationAssessments: {
+                where: {
+                  decision: "ALLOW",
+                  requestedModel: "omni-moderation-latest",
+                  policyVersion: moderationConfig().policyVersion,
+                },
+                select: { contentSha256: true },
+              },
+            },
+          });
+        expect(
+          merchantRoot.createdAt.getTime(),
+          "merchant root precedes the resumed turn",
+        ).toBeLessThanOrEqual(boundary.getTime());
+        expect(
+          historyDelivery(merchantRoot),
+          "merchant root delivery evidence",
+        ).toBe("unconfirmed");
+        expect(merchantCommand.state, "merchant command terminal state").toBe(
+          "SENT",
+        );
+        expect(
+          merchantCommand.outboundMessageId,
+          "merchant command owns the root",
+        ).toBe(messageId);
+        expect(
+          merchantCommand.moderationAssessments,
+          "merchant body moderation evidence",
+        ).toContainEqual({ contentSha256: sha256(merchantRoot.content) });
+        const frozenHistory = readFrozenHumanBody(
+          merchantCommand,
+          merchantCommand.textBody,
+          id,
+          f.shopId,
+        );
+        expect(
+          frozenHistory.kind,
+          "persisted merchant wrapper is readable after handback",
+        ).toBe("frozen");
+        expect(
+          await allowedHistoryCandidates([merchantRoot]),
+          "history moderation selection includes merchant reply",
+        ).toEqual([merchantRoot]);
         const history = await loadCommerceHistory(f.conversationId, boundary);
         const merchant = history.history.filter((m) =>
           m.content.includes("[Merchant-authored WhatsApp reply"),
