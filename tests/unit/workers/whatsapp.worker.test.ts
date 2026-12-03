@@ -867,7 +867,7 @@ describe("ARCH-047 BG003 strict Shared-v2 template-status dispatch", () => {
   });
 });
 
-it("loads a recovery turn with its current, outreach-pinned CustomerPhone when the legacy phone is null", async () => {
+it("loads a recovery turn with multiple active phones and its outreach-pinned recipient", async () => {
   mocks.eligibility.isShopExecutionActive.mockResolvedValue(true);
   mocks.recovery.getAgentContext.mockResolvedValue({
     conversation: { messages: [] },
@@ -886,8 +886,18 @@ it("loads a recovery turn with its current, outreach-pinned CustomerPhone when t
       shopId: "shop-1",
       phone: null,
       firstName: null,
-      _count: { phones: 1 },
+      _count: { phones: 3 },
       phones: [
+        {
+          phone: "+447400123457",
+          whatsappCanonicalPhone: "447400123457",
+          whatsappNoContact: false,
+        },
+        {
+          phone: "+447400123458",
+          whatsappCanonicalPhone: "447400123458",
+          whatsappNoContact: false,
+        },
         {
           phone: "+447400123456",
           whatsappCanonicalPhone: "447400123456",
@@ -911,7 +921,8 @@ it("loads a recovery turn with its current, outreach-pinned CustomerPhone when t
   mocks.database.conversation.findUniqueOrThrow.mockResolvedValue({
     id: "conversation-1",
     type: "RECOVERY",
-    shopId: null,
+    shopId: owned.shopId,
+    customerId: null,
     checkoutRecoveryId: owned.id,
     checkoutRecovery: owned,
     messages: [],
@@ -923,11 +934,34 @@ it("loads a recovery turn with its current, outreach-pinned CustomerPhone when t
     customerPhone: "+447400123456",
     shopId: "shop-1",
   });
-  owned.customer.phones[0]!.phone = "+447400123457";
-  owned.customer.phones[0]!.whatsappCanonicalPhone = "447400123457";
+  expect(mocks.database.conversation.findUniqueOrThrow).toHaveBeenCalledWith(
+    expect.objectContaining({
+      select: expect.objectContaining({
+        checkoutRecovery: expect.objectContaining({
+          select: expect.objectContaining({
+            customer: expect.objectContaining({
+              select: expect.objectContaining({
+                phones: expect.not.objectContaining({
+                  take: expect.anything(),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    }),
+  );
+  mocks.recovery.getAgentContext.mockClear();
+  owned.customer.phones[2]!.whatsappNoContact = true;
   await expect(
     loadConversationTurn("conversation-1", new Date()),
-  ).rejects.toThrow("no outbound ownership");
+  ).rejects.toThrow("no outbound ownership (RECIPIENT_NO_CONTACT)");
+  owned.customer.phones[2]!.whatsappNoContact = false;
+  owned.customer.phones.pop();
+  await expect(
+    loadConversationTurn("conversation-1", new Date()),
+  ).rejects.toThrow("no outbound ownership (NO_ACTIVE_RECIPIENT_MATCH)");
+  expect(mocks.recovery.getAgentContext).not.toHaveBeenCalled();
 });
 
 describe("branded main rollout startup proof", () => {

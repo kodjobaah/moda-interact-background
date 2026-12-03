@@ -47,9 +47,9 @@ import { backgroundRuntimeConfigService } from "../runtime/background-runtime-co
 import { bindWorkerConcurrency } from "../runtime/queue-concurrency-controller.js";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import {
+  evaluateRecoveryRecipientOwnership,
   recoveryRecipientAttemptsSelect,
   recoveryRecipientCustomerSelect,
-  resolveRecoveryRecipient,
 } from "../services/recovery-recipient-ownership.js";
 
 const logger = createLogger({
@@ -339,12 +339,15 @@ export async function loadConversationTurn(
   });
   const shopId = conversation.checkoutRecovery?.shopId;
   const owner = conversation.checkoutRecovery;
-  const to =
-    owner &&
-    (!conversation.shopId || conversation.shopId === owner.shopId) &&
-    (!conversation.customerId || conversation.customerId === owner.customer?.id)
-      ? resolveRecoveryRecipient(owner, conversationId)
-      : null;
+  const ownership = !owner
+    ? { recipient: null, reason: "RECOVERY_MISSING" }
+    : conversation.shopId && conversation.shopId !== owner.shopId
+      ? { recipient: null, reason: "CONVERSATION_SHOP_MISMATCH" }
+      : conversation.customerId &&
+          conversation.customerId !== owner.customer?.id
+        ? { recipient: null, reason: "CONVERSATION_CUSTOMER_MISMATCH" }
+        : evaluateRecoveryRecipientOwnership(owner, conversationId);
+  const to = ownership.recipient;
   const shopStatus = conversation.checkoutRecovery?.shop?.status;
   const recoveryStatus = conversation.checkoutRecovery?.status;
   const executionScope = isContinuingRecoveryStatus(recoveryStatus)
@@ -371,7 +374,9 @@ export async function loadConversationTurn(
     };
   }
   if (!shopId || !to)
-    throw new Error(`Conversation ${conversationId} has no outbound ownership`);
+    throw new Error(
+      `Conversation ${conversationId} has no outbound ownership (${ownership.reason ?? "RECOVERY_SHOP_MISSING"})`,
+    );
 
   const settledMetadata = {
     customerPhone: to,

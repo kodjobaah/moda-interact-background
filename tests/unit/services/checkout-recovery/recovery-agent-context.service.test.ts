@@ -226,7 +226,7 @@ describe("RecoveryAgentContextService", () => {
   });
 });
 
-it("keeps recovery agent metadata on the current recipient pinned to the sent initial outreach", async () => {
+it("keeps recovery agent metadata on the outreach-pinned recipient among multiple active phones", async () => {
   const durable = {
     ...recovery,
     conversation,
@@ -234,8 +234,18 @@ it("keeps recovery agent metadata on the current recipient pinned to the sent in
       ...recovery.customer,
       phone: null,
       shopId: recovery.shopId,
-      _count: { phones: 1 },
+      _count: { phones: 3 },
       phones: [
+        {
+          phone: "+447400123457",
+          whatsappCanonicalPhone: "447400123457",
+          whatsappNoContact: false,
+        },
+        {
+          phone: "+447400123458",
+          whatsappCanonicalPhone: "447400123458",
+          whatsappNoContact: false,
+        },
         {
           phone: "+447400123456",
           whatsappCanonicalPhone: "447400123456",
