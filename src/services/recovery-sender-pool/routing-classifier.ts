@@ -34,6 +34,11 @@ export type RoutingPromptEvidence = Readonly<{
   confirmedProviderMessageId: string;
   requestToken: string;
   optionKeys: readonly string[];
+  /** Public numbers from this exact confirmed prompt, mapped to internal keys. */
+  numberedOptions?: readonly Readonly<{
+    number: number;
+    optionKey: string;
+  }>[];
 }>;
 export type RoutingClassifierInput = Readonly<{
   currentTurnId: string;

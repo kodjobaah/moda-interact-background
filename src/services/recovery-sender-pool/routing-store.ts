@@ -163,7 +163,12 @@ export async function readRoutingCandidates(
               })
             ).checkoutRecoveryId!,
           },
-          select: { lineItems: true, currency: true, totalPrice: true },
+          select: {
+            lineItems: true,
+            currency: true,
+            totalPrice: true,
+            lastExternalActivityAt: true,
+          },
         })
       : null;
     eligible.push({
@@ -174,9 +179,12 @@ export async function readRoutingCandidates(
       controlRevision: row.conversation.controlRevision,
       facts: scope.routeId
         ? {
+            shopLabel: row.route.shop.domain,
             lineItems: safeRoutingItems(recovery?.lineItems ?? null),
             currency: recovery?.currency ?? null,
             totalPrice: recovery?.totalPrice?.toString() ?? null,
+            lastExternalActivityAt:
+              recovery?.lastExternalActivityAt.toISOString() ?? null,
           }
         : { shopLabel: row.route.shop.domain },
     });

@@ -22,9 +22,13 @@ import {
 } from "./routing-classifier.js";
 import { persistRoutingHandoff } from "./routing-handoff.js";
 import {
-  routingOptionDisplayed,
+  matchesDisplayedRoutingChoice,
   selectNeutralBasket,
 } from "./routing-neutral-selection.js";
+import {
+  routingClarificationBody,
+  routingClarificationFallback,
+} from "./routing-clarification-copy.js";
 import {
   readRoutingPrompt,
   sendRoutingPrompt,
@@ -368,19 +372,19 @@ export class RoutingRuntime {
           const matches = prompts.flatMap((p) => {
             const offered = p.candidatesJson as unknown as
               RoutingCandidate[] | null;
+            if (!sameRoutingCandidateOptions(offered, candidates)) return [];
             const options = [...new Set(offered?.map((c) => c.routeId) ?? [])];
             return options
-              .map((key, index) => ({ key, option: String(index + 1) }))
-              .filter(
-                ({ option }) =>
-                  (text.trim() === option ||
-                    text.trim() ===
-                      `${p.inboundProviderMessageId}:${option}`) &&
-                  (policy.policy.enabled ||
-                    routingOptionDisplayed(
-                      p.promptText,
-                      `${p.inboundProviderMessageId}:${option} `,
-                    )),
+              .map((key, index) => ({ key, number: index + 1 }))
+              .filter(({ number }) =>
+                matchesDisplayedRoutingChoice({
+                  text,
+                  promptText: p.promptText,
+                  number,
+                  legacyToken: `${p.inboundProviderMessageId}:${number}`,
+                  legacyPrefix: `${p.inboundProviderMessageId}:${number} `,
+                  kind: "shop",
+                }),
               )
               .map(({ key }) => ({ p, key }));
           });
@@ -403,7 +407,7 @@ export class RoutingRuntime {
               now,
             );
           }
-        } else if (!policy.policy.enabled) {
+        } else {
           const exact = selectNeutralBasket({
             text,
             routeId: row.routeId!,
@@ -413,57 +417,57 @@ export class RoutingRuntime {
           if (exact) {
             classification = exact;
             parentId = exact.originalTurnId;
-          }
-        } else {
-          if (!row.candidatesJson)
-            await this.db.recoveryBasketRoutingTurn.updateMany({
-              where: {
-                inboundProviderMessageId: id,
-                workToken: token,
-                candidatesJson: { equals: Prisma.DbNull },
+          } else if (policy.policy.enabled && !/^\d+$/.test(text.trim())) {
+            if (!row.candidatesJson)
+              await this.db.recoveryBasketRoutingTurn.updateMany({
+                where: {
+                  inboundProviderMessageId: id,
+                  workToken: token,
+                  candidatesJson: { equals: Prisma.DbNull },
+                },
+                data: {
+                  candidatesJson: candidates as unknown as Prisma.InputJsonValue,
+                },
+              });
+            const result = await this.dependencies.classify(
+              {
+                currentTurnId: id,
+                text,
+                verifiedShopId: route.shopId,
+                candidates,
+                prompts: prompts.map((p) => this.promptEvidence(p)),
+                history: await this.routingHistory(prompts),
               },
-              data: {
-                candidatesJson: candidates as unknown as Prisma.InputJsonValue,
-              },
-            });
-          const result = await this.dependencies.classify(
-            {
-              currentTurnId: id,
-              text,
-              verifiedShopId: route.shopId,
-              candidates,
-              prompts: prompts.map((p) => this.promptEvidence(p)),
-              history: await this.routingHistory(prompts),
-            },
-            policy,
-          );
-          if (result.kind === "decision") {
-            classification = result.decision;
-            parentId = classification.originalTurnId;
-            if (
-              classification.role === "SELECT_ONLY" ||
-              classification.role === "SELECT_AND_QUESTION"
-            ) {
-              const offeredPrompt = prompts.find(
-                (prompt) =>
-                  prompt.inboundProviderMessageId ===
-                  classification.promptTurnId,
-              );
+              policy,
+            );
+            if (result.kind === "decision") {
+              classification = result.decision;
+              parentId = classification.originalTurnId;
               if (
-                !offeredPrompt ||
-                !sameRoutingCandidateOptions(
-                  offeredPrompt.candidatesJson,
-                  candidates,
+                classification.role === "SELECT_ONLY" ||
+                classification.role === "SELECT_AND_QUESTION"
+              ) {
+                const offeredPrompt = prompts.find(
+                  (prompt) =>
+                    prompt.inboundProviderMessageId ===
+                    classification.promptTurnId,
+                );
+                if (
+                  !offeredPrompt ||
+                  !sameRoutingCandidateOptions(
+                    offeredPrompt.candidatesJson,
+                    candidates,
+                  )
                 )
-              )
-                classification = {
-                  ...classification,
-                  role: "CLARIFY",
-                  selectedConversationId: null,
-                  selectedRouteId: null,
-                  offeredOptionKey: null,
-                  newQuestionClause: null,
-                };
+                  classification = {
+                    ...classification,
+                    role: "CLARIFY",
+                    selectedConversationId: null,
+                    selectedRouteId: null,
+                    offeredOptionKey: null,
+                    newQuestionClause: null,
+                  };
+              }
             }
           }
         }
@@ -559,40 +563,17 @@ export class RoutingRuntime {
         (c) => c.conversationId === classification.selectedConversationId,
       );
       // A shop-selection child holds Q1's star parent and presents a basket prompt; no original admission yet.
-      const promptCandidates = candidates;
-      const shopLabels = new Map(
-        candidates.map((c) => [
-          c.shopId,
-          (
-            c.facts as {
-              shopLabel?: string;
-            } | null
-          )?.shopLabel ?? c.shopId,
-        ]),
-      );
-      const optionsBody = overLimit
-        ? policy.policy.enabled
-          ? "I cannot safely identify the basket from all the available choices. Please reply with the shop name and the items in the basket you mean."
-          : "I cannot safely identify the basket from all the available choices. Please reply to the original recovery message for the basket you mean."
-        : chosenRoute || route
-          ? promptCandidates
-              .map(
-                (c, index) =>
-                  `${index + 1}. ${row.inboundProviderMessageId}:${c.optionKey} ${JSON.stringify(c.facts)}`,
-              )
-              .join("\n")
-          : [...new Set(candidates.map((c) => c.routeId))]
-              .map(
-                (key, index) =>
-                  `${row.inboundProviderMessageId}:${index + 1} ${shopLabels.get(candidates.find((c) => c.routeId === key)!.shopId) ?? key}`,
-              )
-              .join("\n");
-      const body =
-        !policy.policy.enabled && !overLimit
-          ? candidates.length > 0
-            ? `Please reply with the option number, or quote the original recovery message.\n${optionsBody}`
-            : "I cannot identify an available basket. Please reply to the original recovery message for the basket you mean."
-          : optionsBody;
+      const shopScoped = Boolean(chosenRoute || route);
+      const body = routingClarificationBody({
+        candidates,
+        shopScoped,
+        overLimit:
+          overLimit ||
+          candidates.length > policy.policy.input.maxCandidates ||
+          JSON.stringify({ candidates, text }).length >
+            policy.policy.input.maxInputCharacters,
+        semanticEnabled: policy.policy.enabled,
+      });
       const frozenCandidates = candidates;
       const activeSlot =
         await this.db.whatsAppConversationWrapperActiveSlot.findUnique({
@@ -604,10 +585,21 @@ export class RoutingRuntime {
           kind: "held" as const,
           reason: "routing-template-unavailable",
         };
-      const prepared = await this.dependencies.readPrompt(this.db, {
-        languageTag: activeSlot.definition.sourceLanguageTag,
-        responseBody: body || id,
-      });
+      const fallback = routingClarificationFallback(
+        shopScoped && policy.policy.enabled,
+      );
+      const languageTag = activeSlot.definition.sourceLanguageTag;
+      const prepared =
+        (await this.dependencies.readPrompt(this.db, {
+          languageTag,
+          responseBody: body,
+        })) ??
+        (body !== fallback
+          ? await this.dependencies.readPrompt(this.db, {
+              languageTag,
+              responseBody: fallback,
+            })
+          : null);
       if (!prepared)
         return {
           kind: "held" as const,
@@ -794,6 +786,20 @@ export class RoutingRuntime {
       confirmedProviderMessageId: p.promptProviderMessageId!,
       requestToken: p.inboundProviderMessageId,
       optionKeys: candidates.map((c) => c.optionKey),
+      numberedOptions: candidates.flatMap((c, index) => {
+        const number = index + 1;
+        const legacyToken = `${p.inboundProviderMessageId}:${c.optionKey}`;
+        return matchesDisplayedRoutingChoice({
+          text: String(number),
+          promptText: p.promptText,
+          number,
+          legacyToken,
+          legacyPrefix: `${number}. ${legacyToken} `,
+          kind: "basket",
+        })
+          ? [{ number, optionKey: c.optionKey }]
+          : [];
+      }),
     };
   }
   private async confirmedPrompts(row: RecoveryBasketRoutingTurn, text: string) {

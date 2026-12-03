@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  matchesDisplayedRoutingChoice,
   selectNeutralBasket,
   type ConfirmedBasketPrompt,
 } from "../../../../src/services/recovery-sender-pool/routing-neutral-selection.js";
@@ -47,6 +48,62 @@ describe("neutral exact basket selection", () => {
       });
     },
   );
+  it("resolves a public basket number without displaying internal tokens", () => {
+    const friendly = {
+      ...prompt,
+      promptText:
+        "Which basket?\n1. Basket — shop.example\n  • Product A\n\n2. Basket — shop.example\n  • Product B",
+    };
+    expect(select("2", [friendly])?.selectedConversationId).toBe("basket-b");
+    expect(select("prompt-question:basket-b", [friendly])).toBeNull();
+    expect(
+      select("2", [
+        friendly,
+        { ...friendly, inboundProviderMessageId: "other" },
+      ]),
+    ).toBeNull();
+    expect(
+      select("2", [
+        { ...friendly, promptText: "1. Basket\n  • Product A 2. Basket" },
+      ]),
+    ).toBeNull();
+  });
+  it("recognizes public shop numbers and actual legacy shop tokens only", () => {
+    const choice = {
+      number: 2,
+      legacyToken: "prompt-question:2",
+      legacyPrefix: "prompt-question:2 ",
+      kind: "shop" as const,
+    };
+    expect(
+      matchesDisplayedRoutingChoice({
+        ...choice,
+        text: "2",
+        promptText: "1. Shop — a.example\n2. Shop — b.example",
+      }),
+    ).toBe(true);
+    expect(
+      matchesDisplayedRoutingChoice({
+        ...choice,
+        text: "prompt-question:2",
+        promptText: "prompt-question:2 b.example",
+      }),
+    ).toBe(true);
+    expect(
+      matchesDisplayedRoutingChoice({
+        ...choice,
+        text: "2",
+        promptText: "Reply to the original recovery message.",
+      }),
+    ).toBe(false);
+    expect(
+      matchesDisplayedRoutingChoice({
+        ...choice,
+        text: "2",
+        promptText: "2. Basket — b.example",
+      }),
+    ).toBe(false);
+  });
   it("does not infer a selection from free text or a non-offered choice", () => {
     expect(select("Product B")).toBeNull();
     expect(select("3")).toBeNull();

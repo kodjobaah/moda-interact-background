@@ -496,10 +496,18 @@ suite("ARCH076 R15 frozen routing association", () => {
         family: "MODA_CONVERSATION_WRAPPER",
         responseSlot: "response.body",
         header: [
-          { kind: "text", value: "Choose the saved request and basket." },
+          {
+            kind: "text",
+            value: "I'd be happy to help. Could you confirm which basket you mean?",
+          },
         ],
         body: [{ kind: "responseSlot", name: "response.body" }],
-        footer: [],
+        footer: [
+          {
+            kind: "text",
+            value: "If options are listed, reply with the corresponding number. You can also reply directly to the original checkout recovery message for that basket.",
+          },
+        ],
         conditionals: [],
       };
       const definition = await db.whatsAppTemplateDefinition.create({
@@ -794,12 +802,26 @@ suite("ARCH076 R15 frozen routing association", () => {
           content: "Can it arrive Friday?",
         });
         expect(classify).toHaveBeenCalledTimes(
-          mode === "ENABLED_SAME_ROUTE" ? 2 : 0,
+          mode === "ENABLED_SAME_ROUTE" ? 1 : 0,
         );
         expect(sendPrompt).toHaveBeenCalledTimes(1);
         expect(provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
         expect(original.promptSentAt).not.toBeNull();
         expect(original.promptProviderMessageId).not.toBeNull();
+        expect(original.promptText).toContain("I'd be happy to help.");
+        expect(original.promptText).toContain("1. Basket — ");
+        expect(original.promptText).toContain("• 1 × Running shoes");
+        expect(original.promptText).toContain("Total: USD 42");
+        expect(original.promptText).toContain(
+          "reply with the corresponding number",
+        );
+        expect(original.promptText).not.toContain(q1Id);
+        expect(original.promptText).not.toContain(f.first.conversation.id);
+        expect(original.promptText).not.toContain('"lineItems"');
+        expect(provider.sendWhatsAppText).toHaveBeenCalledWith(
+          expect.objectContaining({ text: original.promptText }),
+          expect.anything(),
+        );
         expect(enqueue).toHaveBeenCalledTimes(1);
         return;
       }
@@ -810,13 +832,16 @@ suite("ARCH076 R15 frozen routing association", () => {
         where: { inboundProviderMessageId: q1Id },
       });
       const options = original.candidatesJson as unknown as RoutingCandidate[];
+      expect(original.promptText).toContain("1. Shop — ");
+      expect(original.promptText).not.toContain(q1Id);
+      expect(original.promptText).not.toContain("Running shoes");
       const shopOption =
         [...new Set(options.map((c) => c.routeId))].indexOf(
           f.first.sender.routeId,
         ) + 1;
       const q2 = inbound(
         f,
-        `${q1Id}:${shopOption}`,
+        String(shopOption),
         original.promptProviderMessageId,
       );
       q2Id = q2.providerMessageId;
@@ -828,6 +853,9 @@ suite("ARCH076 R15 frozen routing association", () => {
         where: { inboundProviderMessageId: q2Id },
       });
       expect(shopChoice.routeId).toBe(f.first.sender.routeId);
+      expect(shopChoice.promptText).toContain("1. Basket — ");
+      expect(shopChoice.promptText).toContain("• 1 × Running shoes");
+      expect(shopChoice.promptText).not.toContain(q2Id);
       const basketOptions =
         shopChoice.candidatesJson as unknown as RoutingCandidate[];
       const basketOption =
