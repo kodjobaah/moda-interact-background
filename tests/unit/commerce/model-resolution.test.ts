@@ -1,7 +1,8 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveProductionCommerceModel,
+  resolveProductionCommerceModelInTransaction,
   type ResolvedProductionCommerceModel,
 } from "../../../src/commerce/model-resolution.js";
 
@@ -163,6 +164,31 @@ describe("resolveProductionCommerceModel", () => {
     expect(f.transaction.shop.findUnique).toHaveBeenCalledOnce();
     expect(f.transaction.subscription.findUnique).toHaveBeenCalledOnce();
   });
+
+  it.each(["SHOP", "PRICING_PLAN", "PLATFORM"] as const)(
+    "uses the caller-owned transaction for %s with the same selection as the root resolver",
+    async (source) => {
+      const f = fixture();
+      if (source === "SHOP") {
+        f.state.shopConfiguration = { modelId: "shop-model" };
+      } else if (source === "PRICING_PLAN") {
+        f.state.subscription = activeSubscription();
+        addPlan(f.state, "starter", "starter-model");
+      }
+      const transaction = f.transaction as unknown as Prisma.TransactionClient;
+      const result = await resolveProductionCommerceModelInTransaction({
+        transaction,
+        environment: "DEVELOPMENT",
+        shopId: "shop-a",
+      });
+      expect(result.selectionSource).toBe(source);
+      expect(f.db.$transaction).not.toHaveBeenCalled();
+      expect(await resolve(f.db)).toEqual(result);
+      expect(f.db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: "RepeatableRead",
+      });
+    },
+  );
 
   it.each([
     ["Platform availability", model("shop-choice-platform")],

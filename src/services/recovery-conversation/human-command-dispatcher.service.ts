@@ -69,6 +69,10 @@ import {
   type HumanSendIncidentSink,
 } from "./human-send-operational-incident.service.js";
 import { HumanPreparedCommandService } from "./human-prepared-command.service.js";
+import {
+  humanPollFailureFields,
+  type HumanPollStage,
+} from "./human-dispatcher-poll-diagnostics.js";
 
 const deploymentEnvironment = resolveDeploymentEnvironmentName();
 const logger = createLogger({
@@ -193,14 +197,9 @@ export class HumanCommandDispatcherService {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.pollPromise = this.poll()
-        .catch((error: unknown) => {
-          logger.error("arch040.human_dispatcher.poll_failed", {
-            reason: "poll_failed",
-            errorType: error instanceof Error ? error.name : "unknown",
-            errorMessage:
-              error instanceof Error ? error.message : String(error),
-            error: error,
-          });
+        .catch(() => {
+          // poll() has already logged and rethrown the original failure.
+          // The scheduler boundary keeps the next bounded poll alive.
         })
         .finally(() => {
           this.pollPromise = undefined;
@@ -212,41 +211,55 @@ export class HumanCommandDispatcherService {
   async poll(): Promise<void> {
     const available = Math.max(0, MAX_IN_FLIGHT - this.inFlight.size);
     if (!available || this.stopped) return;
-    await this.reconcileExpiredPermits();
-    await this.reconcileConfirmedFollowUps();
-    await this.deps.followUpCancellations.repairCancelledClaims();
-    const commands = await this.deps.commands.claimDueHumanCommands({
-      limit: Math.min(MAX_PER_POLL, available),
-      now: this.deps.now(),
-      leaseMs: 180_000,
-    });
-    for (const claim of commands) {
-      const active: Promise<void> = this.processClaim(
-        claim.id,
-        claim.leaseToken,
-      )
-        .catch((error: unknown) => {
-          logger.error(
-            error instanceof FollowUpClaimKeyIntegrityError
-              ? "arch055.human_dispatcher.follow_up_claim_key_integrity_failed"
-              : "arch040.human_dispatcher.command_failed",
-            {
-              commandId: claim.id,
-              errorType: error instanceof Error ? error.name : "unknown",
-              reasonCode:
-                error instanceof FollowUpClaimKeyIntegrityError
-                  ? "persisted_claim_key_missing"
-                  : undefined,
-              errorMessage:
-                error instanceof Error ? error.message : String(error),
-              error: error,
-            },
-          );
-        })
-        .finally(() => {
-          this.inFlight.delete(active);
-        });
-      this.inFlight.add(active);
+    let stage: HumanPollStage = "reconcile-expired-permits";
+    try {
+      await this.reconcileExpiredPermits();
+      stage = "reconcile-confirmed-follow-ups";
+      await this.reconcileConfirmedFollowUps();
+      stage = "repair-cancelled-claims";
+      await this.deps.followUpCancellations.repairCancelledClaims();
+      stage = "claim-due-human-commands";
+      const commands = await this.deps.commands.claimDueHumanCommands({
+        limit: Math.min(MAX_PER_POLL, available),
+        now: this.deps.now(),
+        leaseMs: 180_000,
+      });
+      stage = "dispatch-claimed-commands";
+      for (const claim of commands) {
+        const active: Promise<void> = this.processClaim(
+          claim.id,
+          claim.leaseToken,
+        )
+          .catch((error: unknown) => {
+            logger.error(
+              error instanceof FollowUpClaimKeyIntegrityError
+                ? "arch055.human_dispatcher.follow_up_claim_key_integrity_failed"
+                : "arch040.human_dispatcher.command_failed",
+              {
+                commandId: claim.id,
+                errorType: error instanceof Error ? error.name : "unknown",
+                reasonCode:
+                  error instanceof FollowUpClaimKeyIntegrityError
+                    ? "persisted_claim_key_missing"
+                    : undefined,
+                errorMessage:
+                  error instanceof Error ? error.message : String(error),
+                error: error,
+              },
+            );
+          })
+          .finally(() => {
+            this.inFlight.delete(active);
+          });
+        this.inFlight.add(active);
+      }
+    } catch (error) {
+      logger.error("arch040.human_dispatcher.poll_failed", {
+        reason: "poll_failed",
+        stage,
+        ...humanPollFailureFields(error),
+      });
+      throw error;
     }
   }
 

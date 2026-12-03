@@ -10,8 +10,12 @@ import {
 
 vi.mock("../../../../src/commerce/model-resolution.js", () => ({
   resolveProductionCommerceModel: vi.fn(),
+  resolveProductionCommerceModelInTransaction: vi.fn(),
 }));
-import { resolveProductionCommerceModel } from "../../../../src/commerce/model-resolution.js";
+import {
+  resolveProductionCommerceModel,
+  resolveProductionCommerceModelInTransaction,
+} from "../../../../src/commerce/model-resolution.js";
 
 export const policy = {
   schemaVersion: 1,
@@ -269,6 +273,67 @@ describe("saved routing model and prompt references", () => {
       expect.objectContaining({ shopId: "shop-a", environment: "TEST" }),
     );
   });
+  it.each(["FIXED_CATALOGUE", "VERIFIED_SHOP_INHERIT"] as const)(
+    "revalidates %s using the actual transaction, not a synthetic client",
+    async (kind) => {
+      const { db, raw } = fixture({
+        ...policy,
+        modelBinding:
+          kind === "FIXED_CATALOGUE" ? policy.modelBinding : { kind },
+      });
+      const inherited = {
+        selectionSource: "PLATFORM" as const,
+        selectionShopId: null,
+        merchantPricingPlanId: null,
+        shopifyPlanHandle: null,
+        model: {
+          environment: "TEST" as const,
+          sourceScope: "PLATFORM" as const,
+          sourceShopId: null,
+          catalogueEntryId: "model-a",
+          provider: "deepseek" as const,
+          providerModelId: "deepseek-chat",
+          configurationSchemaVersion: 1 as const,
+          configuration: { temperature: 0.1 },
+        },
+      };
+      vi.mocked(resolveProductionCommerceModel).mockReset();
+      vi.mocked(resolveProductionCommerceModel).mockResolvedValue(inherited);
+      vi.mocked(resolveProductionCommerceModelInTransaction).mockReset();
+      vi.mocked(resolveProductionCommerceModelInTransaction).mockResolvedValue(
+        inherited,
+      );
+      const snapshot = await readRoutingPolicy(client(db), {
+        environment: "test",
+        verifiedShopId: "shop-a",
+      });
+      expect(snapshot).not.toBeNull();
+      vi.mocked(resolveProductionCommerceModel).mockClear();
+      // A receiver-sensitive delegate catches Object.create(tx), even for a
+      // fixed model which never calls the inherited model resolver.
+      const delegate = raw.platformConfiguration;
+      Object.defineProperty(raw, "platformConfiguration", {
+        get() {
+          if (this !== raw) throw new Error("synthetic transaction receiver");
+          return delegate;
+        },
+      });
+      await expect(
+        assertCurrentRoutingPolicy(db, snapshot!),
+      ).resolves.toBeUndefined();
+      expect(resolveProductionCommerceModel).not.toHaveBeenCalled();
+      if (kind === "VERIFIED_SHOP_INHERIT") {
+        const calls = vi.mocked(resolveProductionCommerceModelInTransaction)
+          .mock.calls;
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.[0].transaction).toBe(db);
+      } else {
+        expect(
+          resolveProductionCommerceModelInTransaction,
+        ).not.toHaveBeenCalled();
+      }
+    },
+  );
   it("revalidates full policy/model/prompt under final SQL locks", async () => {
     const { db, model, raw } = fixture();
     const snapshot = (await readRoutingPolicy(client(db), {

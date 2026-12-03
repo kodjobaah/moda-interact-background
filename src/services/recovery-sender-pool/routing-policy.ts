@@ -12,7 +12,11 @@ import {
   type ResolvedCommerceModel,
 } from "@modainteract/moda-interact-shared/commerce/model";
 import { sha256 } from "../recovery-multipart/frozen.js";
-import { resolveProductionCommerceModel } from "../../commerce/model-resolution.js";
+import {
+  resolveProductionCommerceModel,
+  resolveProductionCommerceModelInTransaction,
+  type ResolvedProductionCommerceModel,
+} from "../../commerce/model-resolution.js";
 import type { RoutingPersistencePolicy } from "./routing-handoff.js";
 
 /** Application-owned decoder of the exact Admin-authored policy. No business defaults. */
@@ -162,6 +166,25 @@ export async function readRoutingPolicy(
   input: { environment: string; verifiedShopId?: string },
   logger?: Pick<StructuredLogger, "warn">,
 ): Promise<RoutingPolicySnapshot | null> {
+  return readRoutingPolicyWithResolver(
+    db,
+    input,
+    (selection) => resolveProductionCommerceModel({ db, ...selection }),
+    logger,
+  );
+}
+
+type InheritedModelResolver = (selection: {
+  environment: CommerceEnvironment;
+  shopId: string;
+}) => Promise<ResolvedProductionCommerceModel>;
+
+async function readRoutingPolicyWithResolver(
+  db: Prisma.TransactionClient,
+  input: { environment: string; verifiedShopId?: string },
+  resolveInheritedModel: InheritedModelResolver,
+  logger?: Pick<StructuredLogger, "warn">,
+): Promise<RoutingPolicySnapshot | null> {
   try {
     const commerceEnvironment = CommerceEnvironmentSchema.parse(
       input.environment.toUpperCase(),
@@ -215,8 +238,7 @@ export async function readRoutingPolicy(
     ) {
       const inherited =
         policy.modelBinding.kind === "VERIFIED_SHOP_INHERIT"
-          ? await resolveProductionCommerceModel({
-              db,
+          ? await resolveInheritedModel({
               environment: commerceEnvironment,
               shopId: input.verifiedShopId!,
             })
@@ -371,18 +393,22 @@ export async function assertCurrentRoutingPolicy(
       snapshot.verifiedShopId,
     );
   }
-  // Reuse the existing inherited model resolver without opening a nested transaction.
-  const transactionDatabase = Object.assign(Object.create(tx), {
-    $transaction: async (
-      work: (transaction: Prisma.TransactionClient) => Promise<unknown>,
-    ) => work(tx),
-  }) as PrismaClient;
-  const current = await readRoutingPolicy(transactionDatabase, {
-    environment: snapshot.environment,
-    ...(snapshot.verifiedShopId
-      ? { verifiedShopId: snapshot.verifiedShopId }
-      : {}),
-  });
+  // The existing transaction owns all final reads and locks. Never inherit,
+  // clone or modify a Prisma client/proxy to emulate a root client.
+  const current = await readRoutingPolicyWithResolver(
+    tx,
+    {
+      environment: snapshot.environment,
+      ...(snapshot.verifiedShopId
+        ? { verifiedShopId: snapshot.verifiedShopId }
+        : {}),
+    },
+    (selection) =>
+      resolveProductionCommerceModelInTransaction({
+        transaction: tx,
+        ...selection,
+      }),
+  );
   if (
     !current ||
     canonicalJson(current.configurationSnapshot) !==
