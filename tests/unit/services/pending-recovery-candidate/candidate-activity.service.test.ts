@@ -282,6 +282,29 @@ describe("PendingRecoveryCandidateActivityService", () => {
     },
   );
 
+  it.each(["active", "waiting"])(
+    "passes late lookup enrichment of a %s candidate to the successor scheduler",
+    async (state) => {
+      const harness = createHarness({ state });
+      await expect(
+        harness.service.refresh({
+          shopId: baseCandidate.shopId,
+          checkoutToken: baseCandidate.checkoutToken,
+          cartToken: null,
+          activityAt: baseCandidate.lastActivityAt!,
+          isEmpty: null,
+          abandonedCheckoutUrl: "https://shop.example/recover",
+        }),
+      ).resolves.toEqual({
+        outcome: "not-reschedulable",
+        state,
+        jobId: "job-1",
+      });
+      expect(harness.job.updateData).not.toHaveBeenCalled();
+      expect(harness.job.changeDelay).not.toHaveBeenCalled();
+    },
+  );
+
   it("enriches a missing stale hint without replacing other populated hints", async () => {
     const harness = createHarness();
     const candidateWithMissingUrl = {

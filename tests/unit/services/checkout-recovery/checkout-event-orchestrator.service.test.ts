@@ -169,6 +169,7 @@ describe("CheckoutEventOrchestratorService", () => {
   it.each([
     ["discarded-shop-unavailable", "shop-unavailable"],
     ["discarded-subscription-frozen", "subscription-frozen"],
+    ["discarded-order-completed", "order-completed"],
   ])(
     "maps checkout-created %s to its contract result",
     async (outcome, reason) => {

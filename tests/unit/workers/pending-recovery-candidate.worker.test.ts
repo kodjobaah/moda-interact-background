@@ -202,7 +202,7 @@ vi.mock("../../../src/services/checkout-recovery.service.js", () => ({
 vi.mock("../../../src/services/pending-recovery-candidate.service.js", () => ({
   pendingRecoveryCandidateService: {
     handleCandidateMatured: hoisted.cleanup,
-    deferShopifyNotFound: hoisted.deferNotFound,
+    deferShopifyVerification: hoisted.deferNotFound,
     deferShopifyMarketing: hoisted.deferMarketing,
   },
 }));
@@ -304,67 +304,124 @@ describe("pending recovery candidate worker", () => {
     );
   });
 
-  it("defers only Shopify not-found without cleanup or consuming normal error attempts", async () => {
-    hoisted.materialize.mockResolvedValueOnce({
-      outcome: "discarded-not-found",
-      checkoutToken: "checkout_1",
-    });
-    const move = vi.fn(async () => undefined);
-    const save = vi.fn(async () => undefined);
-    const job = {
-      name: EVALUATE_PENDING_RECOVERY_JOB,
-      id: "job-visible-later",
-      data: { shopId: "shop_1", checkoutToken: "checkout_1" },
-      attemptsMade: 0,
-      opts: { attempts: 3 },
-      updateData: save,
-      moveToDelayed: move,
-    };
-    hoisted.deferNotFound.mockImplementationOnce(
-      async (_candidate, _id, action) => {
-        await (action as (c: unknown, t: number) => Promise<void>)(
-          job.data,
-          12345,
+  it.each(["discarded-not-found", "deferred-lookup-unavailable"])(
+    "defers Shopify %s without cleanup or consuming normal error attempts",
+    async (outcome) => {
+      hoisted.materialize.mockResolvedValueOnce({
+        outcome,
+        checkoutToken: "checkout_1",
+      });
+      const move = vi.fn(async () => undefined);
+      const save = vi.fn(async () => undefined);
+      const job = {
+        name: EVALUATE_PENDING_RECOVERY_JOB,
+        id: "job-visible-later",
+        data: { shopId: "shop_1", checkoutToken: "checkout_1" },
+        attemptsMade: 0,
+        opts: { attempts: 3 },
+        updateData: save,
+        moveToDelayed: move,
+      };
+      hoisted.deferNotFound.mockImplementationOnce(
+        async (_candidate, _id, action) => {
+          await (action as (c: unknown, t: number) => Promise<void>)(
+            job.data,
+            12345,
+          );
+          return { kind: "deferred", attempt: 2, dueAtMs: 12345 };
+        },
+      );
+      await expect(hoisted.processor?.(job)).rejects.toThrow();
+      expect(save).toHaveBeenCalledOnce();
+      expect(move).toHaveBeenCalledWith(12345, undefined);
+      expect(hoisted.cleanup).not.toHaveBeenCalled();
+      expect(hoisted.records).toContainEqual(
+        expect.objectContaining({
+          event: "recovery.pending_candidate.shopify_verification_deferred",
+          data: expect.objectContaining({ jobId: job.id, attempt: 2 }),
+        }),
+      );
+      expect(job.opts.attempts).toBe(3);
+      if (outcome === "deferred-lookup-unavailable") {
+        expect(hoisted.records).toContainEqual(
+          expect.objectContaining({
+            event: "recovery.pending_candidate.shopify_verification_deferred",
+            data: expect.objectContaining({
+              reason: "shopify-lookup-context-missing",
+              missingLookupFields: [
+                "abandoned-checkout-url",
+                "checkout-created-at",
+              ],
+            }),
+          }),
         );
-        return { kind: "deferred", attempt: 2, dueAtMs: 12345 };
-      },
-    );
-    await expect(hoisted.processor?.(job)).rejects.toThrow();
-    expect(save).toHaveBeenCalledOnce();
-    expect(move).toHaveBeenCalledWith(12345, undefined);
-    expect(hoisted.cleanup).not.toHaveBeenCalled();
-    expect(hoisted.records).toContainEqual(
-      expect.objectContaining({
-        event: "recovery.pending_candidate.shopify_verification_deferred",
-        data: expect.objectContaining({ jobId: job.id, attempt: 2 }),
-      }),
-    );
-    expect(job.opts.attempts).toBe(3);
-  });
+      }
+    },
+  );
 
-  it("does not remove the new checkout owner's indexes after supersession", async () => {
+  it.each(["discarded-not-found", "deferred-lookup-unavailable"])(
+    "does not remove the new checkout owner's indexes after %s supersession",
+    async (outcome) => {
+      hoisted.materialize.mockResolvedValueOnce({
+        outcome,
+        checkoutToken: "checkout_1",
+      });
+      hoisted.deferNotFound.mockResolvedValueOnce({ kind: "superseded" });
+      await hoisted.processor?.({
+        name: EVALUATE_PENDING_RECOVERY_JOB,
+        id: "old-job",
+        data: { shopId: "shop_1", checkoutToken: "checkout_1" },
+        attemptsMade: 0,
+      });
+      expect(hoisted.cleanup).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["discarded-not-found", "deferred-lookup-unavailable"])(
+    "cleans up %s only after provider verification horizon is exhausted",
+    async (outcome) => {
+      hoisted.materialize.mockResolvedValueOnce({
+        outcome,
+        checkoutToken: "checkout_1",
+      });
+      const job = {
+        name: EVALUATE_PENDING_RECOVERY_JOB,
+        id: "final-job",
+        data: { shopId: "shop_1", checkoutToken: "checkout_1" },
+        attemptsMade: 0,
+      };
+      await hoisted.processor?.(job);
+      expect(hoisted.cleanup).toHaveBeenCalledWith(job.data, job.id);
+      expect(hoisted.records).toContainEqual(
+        expect.objectContaining({
+          event: "recovery.pending_candidate.shopify_verification_terminal",
+          data: expect.objectContaining({ reason: "exhausted" }),
+        }),
+      );
+      expect(hoisted.records).toContainEqual(
+        expect.objectContaining({
+          event: "recovery.pending_candidate.materialization_completed",
+          data: expect.objectContaining({
+            outcome:
+              outcome === "deferred-lookup-unavailable"
+                ? "discarded-lookup-unavailable"
+                : outcome,
+            candidateIndexCleanup: "completed",
+          }),
+        }),
+      );
+    },
+  );
+
+  it("terminates lookup-context deferral if the order completed concurrently", async () => {
     hoisted.materialize.mockResolvedValueOnce({
-      outcome: "discarded-not-found",
+      outcome: "deferred-lookup-unavailable",
       checkoutToken: "checkout_1",
     });
-    hoisted.deferNotFound.mockResolvedValueOnce({ kind: "superseded" });
-    await hoisted.processor?.({
-      name: EVALUATE_PENDING_RECOVERY_JOB,
-      id: "old-job",
-      data: { shopId: "shop_1", checkoutToken: "checkout_1" },
-      attemptsMade: 0,
-    });
-    expect(hoisted.cleanup).not.toHaveBeenCalled();
-  });
-
-  it("cleans up only after provider verification horizon is exhausted", async () => {
-    hoisted.materialize.mockResolvedValueOnce({
-      outcome: "discarded-not-found",
-      checkoutToken: "checkout_1",
-    });
+    hoisted.deferNotFound.mockResolvedValueOnce({ kind: "order-completed" });
     const job = {
       name: EVALUATE_PENDING_RECOVERY_JOB,
-      id: "final-job",
+      id: "order-completed",
       data: { shopId: "shop_1", checkoutToken: "checkout_1" },
       attemptsMade: 0,
     };
@@ -372,8 +429,8 @@ describe("pending recovery candidate worker", () => {
     expect(hoisted.cleanup).toHaveBeenCalledWith(job.data, job.id);
     expect(hoisted.records).toContainEqual(
       expect.objectContaining({
-        event: "recovery.pending_candidate.shopify_verification_terminal",
-        data: expect.objectContaining({ reason: "exhausted" }),
+        event: "recovery.pending_candidate.materialization_completed",
+        data: expect.objectContaining({ outcome: "discarded-order-completed" }),
       }),
     );
   });

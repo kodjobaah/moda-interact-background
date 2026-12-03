@@ -117,7 +117,7 @@ export function registerSchedulingCases(context: CandidateFacadeContext) {
       });
     });
     const result =
-      await serviceModule.pendingRecoveryCandidateService.deferShopifyNotFound(
+      await serviceModule.pendingRecoveryCandidateService.deferShopifyVerification(
         created.candidate,
         created.jobId,
         move,
@@ -143,7 +143,7 @@ export function registerSchedulingCases(context: CandidateFacadeContext) {
       "1",
     );
     await expect(
-      serviceModule.pendingRecoveryCandidateService.deferShopifyNotFound(
+      serviceModule.pendingRecoveryCandidateService.deferShopifyVerification(
         created.candidate,
         created.jobId,
         move,
@@ -222,7 +222,7 @@ export function registerSchedulingCases(context: CandidateFacadeContext) {
     );
     const move = vi.fn(async () => undefined);
     await expect(
-      serviceModule.pendingRecoveryCandidateService.deferShopifyNotFound(
+      serviceModule.pendingRecoveryCandidateService.deferShopifyVerification(
         created.candidate,
         created.jobId,
         move,

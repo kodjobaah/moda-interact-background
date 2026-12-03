@@ -2,6 +2,7 @@ import { beforeEach, describe, vi } from "vitest";
 import type { InternationalContext } from "@modainteract/moda-interact-shared/internationalization";
 import { registerSchedulingCases } from "./pending-recovery-candidate/facade-scheduling.cases.js";
 import { registerCompatibilityCases } from "./pending-recovery-candidate/facade-compatibility.cases.js";
+import { registerLookupRecoveryCases } from "./pending-recovery-candidate/facade-lookup-recovery.cases.js";
 import { registerActivityCases } from "./pending-recovery-candidate/facade-activity.cases.js";
 
 type Candidate = {
@@ -206,4 +207,5 @@ describe("pending recovery candidate service", () => {
   registerSchedulingCases(facadeContext);
   registerCompatibilityCases(facadeContext);
   registerActivityCases(facadeContext);
+  registerLookupRecoveryCases(facadeContext);
 });

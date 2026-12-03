@@ -1,6 +1,7 @@
 import type { InternationalContext } from "@modainteract/moda-interact-shared/internationalization";
 
 import type { PendingRecoveryCandidate } from "../../domain/pending-recovery-candidate.js";
+import { mergeShopifyLookupContext } from "../../domain/shopify-checkout-lookup-context.js";
 import {
   candidateActivityDueAtMs,
   canonicalCandidateActivityAt,
@@ -141,7 +142,26 @@ export class PendingRecoveryCandidateActivityService {
       }
 
       const job = await this.dependencies.getQueue().getJob(matched.jobId);
-      if (!job || (await job.getState()) !== "delayed") {
+      if (!job) {
+        return {
+          outcome: "stale",
+          jobId: matched.jobId,
+          candidate: matched.candidate,
+        };
+      }
+      const state = await job.getState();
+      if (state !== "delayed") {
+        // The checkout orchestrator can schedule a successor if a late event
+        // supplies lookup context while the worker owns the current job.
+        if (
+          input.checkoutToken &&
+          (state === "active" || state === "waiting") &&
+          (candidate.abandonedCheckoutUrl !==
+            matched.candidate.abandonedCheckoutUrl ||
+            candidate.checkoutCreatedAt !== matched.candidate.checkoutCreatedAt)
+        ) {
+          return { outcome: "not-reschedulable", state, jobId: matched.jobId };
+        }
         return {
           outcome: "stale",
           jobId: matched.jobId,
@@ -188,10 +208,7 @@ export class PendingRecoveryCandidateActivityService {
     const candidate: PendingRecoveryCandidate = {
       ...matched.candidate,
       cartToken: input.checkoutCartToken ?? matched.candidate.cartToken,
-      checkoutCreatedAt:
-        input.checkoutCreatedAt ?? matched.candidate.checkoutCreatedAt,
-      abandonedCheckoutUrl:
-        input.abandonedCheckoutUrl ?? matched.candidate.abandonedCheckoutUrl,
+      ...mergeShopifyLookupContext(input, matched.candidate, true),
       ...optionalCandidateInternationalContext(
         mergeCandidateInternationalContext(
           matched.candidate.internationalContext,
@@ -234,14 +251,8 @@ export class PendingRecoveryCandidateActivityService {
   ): PendingRecoveryCandidate {
     const cartToken =
       existing.cartToken ?? input.checkoutCartToken ?? input.cartToken ?? null;
-    const checkoutCreatedAt =
-      existing.checkoutCreatedAt ??
-      input.checkoutCreatedAt ??
-      existing.checkoutCreatedAt;
-    const abandonedCheckoutUrl =
-      existing.abandonedCheckoutUrl ??
-      input.abandonedCheckoutUrl ??
-      existing.abandonedCheckoutUrl;
+    const { checkoutCreatedAt, abandonedCheckoutUrl } =
+      mergeShopifyLookupContext(input, existing, false);
     if (
       cartToken === existing.cartToken &&
       checkoutCreatedAt === existing.checkoutCreatedAt &&

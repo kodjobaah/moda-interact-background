@@ -1,3 +1,4 @@
+import { missingShopifyLookupFields } from "../domain/shopify-checkout-lookup-context.js";
 import { SHOPIFY_WEBHOOK_QUEUE_CONTRACTS } from "@modainteract/moda-interact-shared/shopify";
 import {
   mapCartActivityContractInput,
@@ -24,6 +25,7 @@ export type CheckoutDispatchResult = {
   eventType: "checkout-created" | "checkout-updated" | "cart-activity";
   shopId: string;
   checkoutToken?: string;
+  missingLookupFields?: ReturnType<typeof missingShopifyLookupFields>;
   result: unknown;
 };
 
@@ -41,12 +43,12 @@ export async function dispatchCheckoutQueueJob(
 
     case SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.CHECKOUT_EVENTS.jobName: {
       const event = parseRuntimeShopifyEvent(job.data);
-      const result = await handlers.checkoutCreated(
-        mapCheckoutCreatedContractInput(event),
-      );
+      const input = mapCheckoutCreatedContractInput(event);
+      const result = await handlers.checkoutCreated(input);
       onOutcome?.({
         eventType: "checkout-created",
         shopId: event.tenant.shopId,
+        missingLookupFields: missingShopifyLookupFields(input),
         ...("checkoutToken" in event.payload &&
         typeof event.payload.checkoutToken === "string"
           ? { checkoutToken: event.payload.checkoutToken }
@@ -58,12 +60,12 @@ export async function dispatchCheckoutQueueJob(
 
     case SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.CHECKOUT_UPDATED_EVENTS.jobName: {
       const event = parseRuntimeShopifyEvent(job.data);
-      const result = await handlers.checkoutUpdated(
-        mapCheckoutUpdatedContractInput(event),
-      );
+      const input = mapCheckoutUpdatedContractInput(event);
+      const result = await handlers.checkoutUpdated(input);
       onOutcome?.({
         eventType: "checkout-updated",
         shopId: event.tenant.shopId,
+        missingLookupFields: missingShopifyLookupFields(input),
         ...("checkoutToken" in event.payload &&
         typeof event.payload.checkoutToken === "string"
           ? { checkoutToken: event.payload.checkoutToken }

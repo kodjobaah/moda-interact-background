@@ -162,6 +162,7 @@ describe("live checkout worker consent dispatch", () => {
         kind: "scheduled",
         outcome: "enqueued",
         delayMinutes: 30,
+        missingLookupFields: [],
       }),
     );
     expect(JSON.stringify(mock.info.mock.calls)).not.toMatch(

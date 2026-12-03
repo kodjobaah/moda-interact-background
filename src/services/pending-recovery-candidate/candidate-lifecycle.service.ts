@@ -1,3 +1,4 @@
+import { mergeShopifyLookupContext } from "../../domain/shopify-checkout-lookup-context.js";
 import {
   EVALUATE_PENDING_RECOVERY_JOB,
   type PendingRecoveryCandidate,
@@ -131,6 +132,30 @@ export class PendingRecoveryCandidateLifecycleService {
     const successorJobId = `${baseJobId}--update-${Date.parse(candidate.lastActivityAt ?? "")}`;
 
     if (current && currentJob && currentState === "delayed") {
+      if (
+        current.candidate.shopifyVerification &&
+        !this.isNewerActivity(candidate, current.candidate)
+      ) {
+        const lookupContext = mergeShopifyLookupContext(
+          candidate,
+          current.candidate,
+          false,
+        );
+        const refreshed = { ...current.candidate, ...lookupContext };
+        if (
+          refreshed.abandonedCheckoutUrl !==
+            current.candidate.abandonedCheckoutUrl ||
+          refreshed.checkoutCreatedAt !== current.candidate.checkoutCreatedAt
+        ) {
+          await currentJob.updateData(refreshed);
+        }
+        return {
+          outcome: "refreshed" as const,
+          jobId: current.jobId,
+          delayMinutes,
+          candidate: refreshed,
+        };
+      }
       const refreshed = this.mergeUpdate(candidate, current.candidate);
       if (
         current.candidate.cartToken &&
@@ -165,6 +190,32 @@ export class PendingRecoveryCandidateLifecycleService {
         delayMinutes,
         candidate: refreshed,
       };
+    }
+
+    // A late duplicate must not create another active/waiting successor unless
+    // it supplies missing lookup context or represents newer customer activity.
+    if (
+      current &&
+      ["active", "waiting"].includes(currentState ?? "") &&
+      !this.isNewerActivity(candidate, current.candidate)
+    ) {
+      const lookupContext = mergeShopifyLookupContext(
+        candidate,
+        current.candidate,
+        false,
+      );
+      if (
+        lookupContext.abandonedCheckoutUrl ===
+          current.candidate.abandonedCheckoutUrl &&
+        lookupContext.checkoutCreatedAt === current.candidate.checkoutCreatedAt
+      ) {
+        return {
+          outcome: "refreshed" as const,
+          jobId: current.jobId,
+          delayMinutes,
+          candidate: current.candidate,
+        };
+      }
     }
 
     let jobId = current ? successorJobId : baseJobId;
@@ -303,18 +354,29 @@ export class PendingRecoveryCandidateLifecycleService {
     );
   }
 
+  private isNewerActivity(
+    incoming: PendingRecoveryCandidate,
+    existing: PendingRecoveryCandidate | undefined,
+  ) {
+    const previous = existing?.lastActivityAt ?? existing?.checkoutCreatedAt;
+    return (
+      !previous ||
+      Date.parse(incoming.lastActivityAt ?? "") > Date.parse(previous)
+    );
+  }
+
   private mergeUpdate(
     incoming: PendingRecoveryCandidate,
     existing?: PendingRecoveryCandidate,
   ): PendingRecoveryCandidate {
+    const newerActivity = this.isNewerActivity(incoming, existing);
     const merged: PendingRecoveryCandidate = {
       ...existing,
       ...incoming,
-      cartToken: incoming.cartToken ?? existing?.cartToken ?? null,
-      abandonedCheckoutUrl:
-        incoming.abandonedCheckoutUrl ?? existing?.abandonedCheckoutUrl ?? null,
-      checkoutCreatedAt:
-        incoming.checkoutCreatedAt ?? existing?.checkoutCreatedAt ?? null,
+      cartToken: newerActivity
+        ? (incoming.cartToken ?? existing?.cartToken ?? null)
+        : (existing?.cartToken ?? incoming.cartToken ?? null),
+      ...mergeShopifyLookupContext(incoming, existing, newerActivity),
       ...optionalCandidateInternationalContext(
         mergeCandidateInternationalContext(
           existing?.internationalContext,
@@ -328,11 +390,7 @@ export class PendingRecoveryCandidateLifecycleService {
     };
     // Only new activity resets the visibility deadline. Stale webhook delivery
     // cannot extend an existing verification retry indefinitely.
-    if (
-      !existing ||
-      Date.parse(incoming.lastActivityAt ?? "") >
-        Date.parse(existing.lastActivityAt ?? existing.checkoutCreatedAt ?? "")
-    ) {
+    if (newerActivity) {
       delete merged.shopifyVerification;
     }
     return merged;

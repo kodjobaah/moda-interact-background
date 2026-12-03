@@ -79,6 +79,16 @@ export class CheckoutEventOrchestratorService {
         source: "v2",
       } as const;
     }
+    if (scheduled.outcome === "discarded-order-completed") {
+      return {
+        kind: "ignored",
+        reason: "order-completed",
+        shopDomain: scheduled.shopDomain,
+        checkoutToken: event.checkoutToken,
+        source: "v2",
+      } as const;
+    }
+
     if (scheduled.outcome === "discarded-subscription-frozen") {
       return {
         kind: "ignored",

@@ -8,7 +8,6 @@ import { RecoveryOutreachFinalizationService } from "../../src/services/checkout
 import { recoveryShopifyCustomerService } from "../../src/services/checkout-recovery/recovery-shopify-customer.service.js";
 import { outboundWhatsAppAdmissionService } from "../../src/services/outbound-whatsapp-admission.service.js";
 import { whatsAppService } from "../../src/services/whatsapp.service.js";
-import { ShopifyWhatsAppConsentService } from "../../src/services/shopify-whatsapp-consent.service.js";
 import { moderationAssessmentService } from "../../src/services/conversation-moderation/moderation-assessment.service.js";
 import { abandonedCheckoutLookupService } from "../../src/services/abandoned-checkout-lookup.service.js";
 import { platformConsumerConfiguration } from "../../src/services/platform-configuration/consumers.js";
@@ -17,6 +16,11 @@ import {
   seedApprovedInitialWooTemplateRegistration,
   WOO_TEST_SENDER_WABA,
 } from "./fixtures/woo-approved-initial-template.fixture.js";
+import { seedShopifyInitialOutreachConsent } from "./fixtures/shopify-initial-outreach-consent.fixture.js";
+import {
+  mockShopifyInitialOutreachCatalogue,
+  seedShopifyInitialOutreachContext,
+} from "./fixtures/shopify-initial-outreach-context.fixture.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const withDatabase =
@@ -34,6 +38,7 @@ vi.mock("../../src/runtime/background-runtime-config.js", () => ({
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await Promise.all(clients.splice(0).map((client) => client.$disconnect()));
 });
 
@@ -41,7 +46,8 @@ async function fixture(consentAllowed = true) {
   const db = new PrismaClient({ datasourceUrl: databaseUrl! });
   clients.push(db);
   const suffix = randomUUID().replaceAll("-", "");
-  const shopId = `bg052-shopify-${suffix}`;
+  // The signed checkout receipt requires a canonical, 20–40 character shop ID.
+  const shopId = `c${suffix.slice(0, 24)}`;
   const domain = `${shopId}.myshopify.com`;
   const phone = "+447400123456";
   const recipient = "447400123456";
@@ -76,6 +82,8 @@ async function fixture(consentAllowed = true) {
       kind: "FREE",
     },
   });
+  await seedShopifyInitialOutreachContext(db, plan.shopifyPlanHandle);
+  const catalogueReads = mockShopifyInitialOutreachCatalogue(lineItems[0]!);
   await db.shop.create({
     data: {
       id: shopId,
@@ -182,18 +190,70 @@ async function fixture(consentAllowed = true) {
     },
   });
   const customerPhone = await db.customerPhone.create({
-    data: { customerId: customer.id, phone },
-  });
-  if (consentAllowed) {
-    const consent = new ShopifyWhatsAppConsentService(db);
-    const outcome = await consent.materializeExplicitChoice({
-      shopId,
+    data: {
       customerId: customer.id,
+      phone,
+      whatsappCanonicalPhone: recipient,
+    },
+  });
+  const event = {
+    shop: domain,
+    checkoutToken,
+    cartToken: `cart-${suffix}`,
+    currency: "GBP",
+    totalPrice: "25.00",
+    checkoutUrl,
+    lineItems,
+    detectedAt: now.toISOString(),
+    lastExternalActivityAt: now.toISOString(),
+    completedAt: null,
+    customer: {
+      phone,
       shopifyCustomerId: `gid://shopify/Customer/${shopifyCustomerId}`,
-      recipient: phone,
-      decision: "GRANTED",
+      firstName: "Taylor",
+      lastName: null,
+      email: null,
+    },
+    internationalContext: { countryCode: "GB" },
+  } as unknown as RecoveryCheckoutSeed;
+
+  if (consentAllowed) {
+    const outcome = await seedShopifyInitialOutreachConsent({
+      database: db,
+      shopId,
+      shopifyCustomerId,
+      seed: event,
     });
-    expect(outcome.status).toBe("MATERIALISED_GRANTED");
+    expect(outcome).toMatchObject({
+      status: "MATERIALISED_GRANTED",
+      customerId: customer.id,
+      recipient,
+    });
+    const projectedPhone = await db.customerPhone.findUniqueOrThrow({
+      where: { id: customerPhone.id },
+    });
+    expect(projectedPhone).toMatchObject({
+      whatsappConsentSource: "SHOPIFY_NATIVE",
+      whatsappConsentDecision: "GRANTED",
+      whatsappConsentRevision: 1n,
+      whatsappConsentDecisionSequence: 1n,
+    });
+    expect(
+      await db.whatsAppConsentEvidence.findMany({
+        where: { shopId, customerPhoneId: customerPhone.id },
+      }),
+    ).toMatchObject([
+      {
+        customerId: customer.id,
+        installationId: null,
+        canonicalPhone: recipient,
+        purpose: "WHATSAPP_CHECKOUT_RECOVERY",
+        decision: "GRANT",
+        phoneConsentRevision: projectedPhone.whatsappConsentRevision,
+        decisionSequence: projectedPhone.whatsappConsentDecisionSequence,
+        decisionAt: projectedPhone.whatsappConsentProviderObservedAt,
+      },
+    ]);
   }
 
   vi.spyOn(recoveryShopifyCustomerService, "resolve").mockResolvedValue(
@@ -262,27 +322,6 @@ async function fixture(consentAllowed = true) {
     suppressionAdmission as never,
     consentAdmission,
   );
-  const event = {
-    shop: domain,
-    checkoutToken,
-    cartToken: `cart-${suffix}`,
-    currency: "GBP",
-    totalPrice: "25.00",
-    checkoutUrl,
-    lineItems,
-    detectedAt: now.toISOString(),
-    lastExternalActivityAt: now.toISOString(),
-    completedAt: null,
-    customer: {
-      phone,
-      shopifyCustomerId: `gid://shopify/Customer/${shopifyCustomerId}`,
-      firstName: "Taylor",
-      lastName: null,
-      email: null,
-    },
-    internationalContext: { countryCode: "GB" },
-  } as unknown as RecoveryCheckoutSeed;
-
   return {
     db,
     shopId,
@@ -300,6 +339,7 @@ async function fixture(consentAllowed = true) {
     ports,
     consentAdmission,
     providerSend,
+    catalogueReads,
   };
 }
 
@@ -358,6 +398,15 @@ withDatabase(
 
       expect(f.ports.upsertRecovery).toHaveBeenCalledOnce();
       expect(f.providerSend).toHaveBeenCalledOnce();
+      // The real evaluator must read and revalidate the exact checkout variant.
+      expect(f.catalogueReads.mock.calls.length).toBeGreaterThanOrEqual(2);
+      for (const [name, args] of f.catalogueReads.mock.calls) {
+        expect(name).toBe("commerce_get_product");
+        expect(args).toEqual({
+          productId: f.lineItems[0]!.productId,
+          variantId: f.lineItems[0]!.variantId,
+        });
+      }
       expect(message).toMatchObject({
         direction: "OUTBOUND",
         senderType: "AUTOMATION",
@@ -702,8 +751,19 @@ withDatabase(
           });
         });
 
-        expect(await (await queue.getJob(jobId))?.getState()).toBe("failed");
-        expect(lookup).not.toHaveBeenCalled();
+        const failedJob = await queue.getJob(jobId);
+        expect(await failedJob?.getState()).toBe("failed");
+        expect(failedJob?.failedReason).toContain("provider-outcome-unknown");
+        // Maturity revalidates the checkout before classifying existing outreach.
+        // A held provider permit must still prevent resumption and another send.
+        expect(lookup).toHaveBeenCalledExactlyOnceWith({
+          shopId: f.shopId,
+          shopDomain: f.domain,
+          checkoutToken: f.checkoutToken,
+          cartToken: f.event.cartToken,
+          abandonedCheckoutUrl: f.checkoutUrl,
+          checkoutCreatedAt: f.event.detectedAt,
+        });
         expect(resume).toHaveBeenCalledTimes(initialResumeCount);
         expect(f.providerSend).toHaveBeenCalledOnce();
         expect(
@@ -712,7 +772,8 @@ withDatabase(
           }),
         ).toMatchObject({
           status: "PENDING",
-          providerDispatchAdmittedAt: expect.any(Date),
+          providerDispatchKey: message.providerDispatchKey,
+          providerDispatchAdmittedAt: message.providerDispatchAdmittedAt,
           providerMessageId: null,
           sentAt: null,
         });
@@ -749,6 +810,7 @@ withDatabase(
 
       expect(f.consentAdmission.evaluateFirst).toHaveBeenCalledOnce();
       expect(f.ports.upsertRecovery).not.toHaveBeenCalled();
+      expect(f.catalogueReads).not.toHaveBeenCalled();
       expect(f.providerSend).not.toHaveBeenCalled();
       expect(
         await f.db.checkoutRecovery.count({ where: { shopId: f.shopId } }),

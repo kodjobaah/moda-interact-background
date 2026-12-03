@@ -202,6 +202,40 @@ describe("RecoveryMaterializationService", () => {
     });
   });
 
+  it.each([
+    { abandonedCheckoutUrl: null },
+    { checkoutCreatedAt: null },
+    { abandonedCheckoutUrl: null, checkoutCreatedAt: null },
+    { abandonedCheckoutUrl: " " },
+  ])(
+    "defers missing lookup context without calling Shopify or initiating recovery (%j)",
+    async (missing) => {
+      const harness = createHarness();
+      await expect(
+        harness.service.materialize({ ...candidate, ...missing }),
+      ).resolves.toEqual({
+        outcome: "deferred-lookup-unavailable",
+        checkoutToken: candidate.checkoutToken,
+      });
+      expect(harness.abandonedCheckoutLookup.lookup).not.toHaveBeenCalled();
+      expect(harness.initiate).not.toHaveBeenCalled();
+      expect(harness.consentReceipt.materialize).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses authoritative lookup and consent after missing lookup context is supplied", async () => {
+    const harness = createHarness();
+    await expect(
+      harness.service.materialize({ ...candidate, abandonedCheckoutUrl: null }),
+    ).resolves.toMatchObject({ outcome: "deferred-lookup-unavailable" });
+    await expect(harness.service.materialize(candidate)).resolves.toMatchObject(
+      { outcome: "recovery-created" },
+    );
+    expect(harness.abandonedCheckoutLookup.lookup).toHaveBeenCalledOnce();
+    expect(harness.consentReceipt.materialize).toHaveBeenCalledOnce();
+    expect(harness.initiate).toHaveBeenCalledOnce();
+  });
+
   it("checks existing generation before eligibility, order tombstone, lookup, snapshot and initiation", async () => {
     const harness = createHarness();
 

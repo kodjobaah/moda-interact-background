@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { missingShopifyLookupFields } from "../domain/shopify-checkout-lookup-context.js";
 import { checkoutDigest } from "../services/checkout-recovery/checkout-event-outcome-fields.js";
 import { DelayedError, Worker, type Job } from "bullmq";
 import { createBullMQTelemetry } from "@modainteract/moda-interact-shared/observability/bullmq";
@@ -263,7 +264,13 @@ export function createPendingRecoveryCandidateWorker(
                     typeof job.id === "string"
                       ? job.id.slice(0, 192)
                       : (job.id ?? null),
+                  shopId: shopifyCandidate.shopId,
+                  checkoutDigest: checkoutDigest(
+                    shopifyCandidate.checkoutToken,
+                  ),
                   outcome: result.outcome,
+                  missingLookupFields:
+                    missingShopifyLookupFields(shopifyCandidate),
                 });
               }
             } catch (error) {
@@ -299,16 +306,26 @@ export function createPendingRecoveryCandidateWorker(
               // Order completion follows the normal compare-and-remove path.
             }
 
-            // Shopify may publish the authoritative abandoned-checkout record
-            // after the merchant's configured inactivity delay. This is NOT an
-            // application error: do not use or alter normal BullMQ exception retries.
+            // Both missing lookup context and delayed provider visibility use
+            // the same bounded Shopify verification episode. Neither is an
+            // application exception and neither should consume normal retries.
             if (
               !materializationFailed &&
-              materializationOutcome === "discarded-not-found" &&
-              job.id
+              (materializationOutcome === "discarded-not-found" ||
+                materializationOutcome === "deferred-lookup-unavailable")
             ) {
+              if (!job.id) {
+                throw new Error(
+                  "Shopify verification requires an indexed candidate job",
+                );
+              }
+              const lookupUnavailable =
+                materializationOutcome === "deferred-lookup-unavailable";
+              const verificationReason = lookupUnavailable
+                ? "shopify-lookup-context-missing"
+                : "shopify-abandoned-checkout-not-found";
               const deferred =
-                await pendingRecoveryCandidateService.deferShopifyNotFound(
+                await pendingRecoveryCandidateService.deferShopifyVerification(
                   shopifyCandidate,
                   job.id,
                   async (updated, dueAtMs) => {
@@ -327,11 +344,28 @@ export function createPendingRecoveryCandidateWorker(
                     jobId: job.id,
                     attempt: deferred.attempt,
                     nextDueAt: new Date(deferred.dueAtMs).toISOString(),
-                    reason: "shopify-abandoned-checkout-not-found",
+                    reason: verificationReason,
+                    ...(lookupUnavailable
+                      ? {
+                          missingLookupFields:
+                            missingShopifyLookupFields(shopifyCandidate),
+                        }
+                      : {}),
                   },
                 );
                 // BullMQ's special control signal avoids marking a deliberate
                 // delay as failed or consuming its three normal error attempts.
+                throw new DelayedError();
+              }
+              if (deferred.kind === "activity-rescheduled") {
+                logger.info("recovery.pending_candidate.activity_rescheduled", {
+                  shopId: shopifyCandidate.shopId,
+                  checkoutDigest: checkoutDigest(
+                    shopifyCandidate.checkoutToken,
+                  ),
+                  jobId: job.id,
+                  nextDueAt: new Date(deferred.dueAtMs).toISOString(),
+                });
                 throw new DelayedError();
               }
               if (deferred.kind === "superseded") {
@@ -357,8 +391,20 @@ export function createPendingRecoveryCandidateWorker(
                     shopifyCandidate.checkoutToken,
                   ),
                   reason: deferred.kind,
+                  verificationReason,
+                  ...(lookupUnavailable
+                    ? {
+                        missingLookupFields:
+                          missingShopifyLookupFields(shopifyCandidate),
+                      }
+                    : {}),
                 },
               );
+              if (deferred.kind === "order-completed") {
+                materializationOutcome = "discarded-order-completed";
+              } else if (lookupUnavailable) {
+                materializationOutcome = "discarded-lookup-unavailable";
+              }
             }
 
             let cleanupFailed = false;
@@ -366,7 +412,8 @@ export function createPendingRecoveryCandidateWorker(
             try {
               // The candidate is no longer pending once it has matured: drop the
               // O(1) candidate lookup indexes regardless of the materialization
-              // outcome (created, discarded, or provider error).
+              // outcome (created, terminally discarded, or provider error).
+              // Genuine deferrals have already returned without cleanup.
               await pendingRecoveryCandidateService.handleCandidateMatured(
                 shopifyCandidate,
                 job.id,

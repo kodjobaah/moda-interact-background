@@ -10,6 +10,7 @@ import {
   type NormalizedAbandonedCheckout,
 } from "../../domain/abandoned-checkout.js";
 import type { PendingRecoveryCandidate } from "../../domain/pending-recovery-candidate.js";
+import { missingShopifyLookupFields } from "../../domain/shopify-checkout-lookup-context.js";
 import type { AbandonedCheckoutLookupService } from "../abandoned-checkout-lookup.service.js";
 import type { PendingRecoveryCandidateService } from "../pending-recovery-candidate.service.js";
 import type { ShopExecutionEligibilityService } from "../shop-execution-eligibility.service.js";
@@ -245,7 +246,7 @@ export class RecoveryMaterializationService {
             candidate.shopId,
           );
 
-        if (!candidate.abandonedCheckoutUrl || !candidate.checkoutCreatedAt) {
+        if (missingShopifyLookupFields(candidate).length > 0) {
           return {
             outcome: "deferred-lookup-unavailable",
             checkoutToken: candidate.checkoutToken,

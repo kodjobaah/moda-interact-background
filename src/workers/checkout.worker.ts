@@ -60,9 +60,8 @@ export function createCheckoutWorker() {
       observeWorkerJob(workerMetricDefinition, job, async () => {
         try {
           await dispatchCheckoutQueueJob(job, handlers, (result) => {
-            logger.info(
-              "shopify.checkout_event.outcome",
-              checkoutEventOutcomeFields(
+            logger.info("shopify.checkout_event.outcome", {
+              ...checkoutEventOutcomeFields(
                 result.eventType,
                 {
                   shopId: result.shopId,
@@ -73,7 +72,10 @@ export function createCheckoutWorker() {
                 },
                 result.result,
               ),
-            );
+              ...(result.missingLookupFields !== undefined
+                ? { missingLookupFields: result.missingLookupFields }
+                : {}),
+            });
           });
         } catch (error) {
           logger.error("shopify.checkout_event.processing_failed", {

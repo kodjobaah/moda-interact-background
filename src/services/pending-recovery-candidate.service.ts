@@ -5,6 +5,7 @@ import {
 } from "../domain/pending-recovery-candidate.js";
 
 import { Queue } from "bullmq";
+import { mergeShopifyLookupContext } from "../domain/shopify-checkout-lookup-context.js";
 import {
   nextShopifyVerificationRetry,
   SHOPIFY_VERIFICATION_HORIZON_MS,
@@ -131,6 +132,7 @@ export class PendingRecoveryCandidateService {
           | "SYNC_ERROR";
       }
     | { outcome: "discarded-subscription-frozen"; shopDomain: string }
+    | { outcome: "discarded-order-completed"; shopDomain: string }
   > {
     const shopDomain = input.shopDomain.trim().toLowerCase();
     const shop =
@@ -177,6 +179,32 @@ export class PendingRecoveryCandidateService {
       ),
     };
 
+    return this.checkoutOrderGuard.withCheckoutLock(
+      candidate.shopId,
+      candidate.checkoutToken,
+      async () => {
+        if (
+          await this.checkoutOrderGuard.hasOrderProcessed(
+            candidate.shopId,
+            candidate.checkoutToken,
+          )
+        ) {
+          return { outcome: "discarded-order-completed", shopDomain } as const;
+        }
+        return this.scheduleCreatedCandidate(
+          candidate,
+          delayMinutes,
+          schedulingNow,
+        );
+      },
+    );
+  }
+
+  private async scheduleCreatedCandidate(
+    candidate: PendingRecoveryCandidate,
+    delayMinutes: number,
+    schedulingNow: number,
+  ) {
     const queue = getPendingCandidateQueue();
     const legacyJobId = createPendingRecoveryCandidateJobId(
       candidate.shopId,
@@ -188,43 +216,106 @@ export class PendingRecoveryCandidateService {
       queue.getJob(jobId),
       queue.getJob(legacyJobId),
     ]);
-    const existingJob = newJob ?? legacyJob;
-    const activeJobId = newJob ? jobId : legacyJob ? legacyJobId : jobId;
+    // An indexed successor takes priority over the original checkout job ID.
+    const indexedJobId =
+      await this.candidateIndexStore.findByCheckout(candidate);
+    const indexedJob =
+      indexedJobId === jobId
+        ? newJob
+        : indexedJobId === legacyJobId
+          ? legacyJob
+          : indexedJobId
+            ? await queue.getJob(indexedJobId)
+            : null;
+    const existingJob = indexedJob ?? newJob ?? legacyJob;
+    const activeJobId =
+      indexedJob && indexedJobId
+        ? indexedJobId
+        : newJob
+          ? jobId
+          : legacyJob
+            ? legacyJobId
+            : jobId;
     if (existingJob) {
-      const previousCartToken = existingJob.data.cartToken;
-      const effectiveLastActivityAt = maxCandidateActivityAt(
-        existingJob.data.lastActivityAt ?? existingJob.data.checkoutCreatedAt,
-        candidate.lastActivityAt,
-      );
-      // A duplicate or stale checkout-created webhook must not reset the
-      // bounded Shopify verification clock or promote a delayed retry early.
-      // Only genuinely newer activity may restart the merchant inactivity delay.
-      const previousActivityAt =
-        existingJob.data.lastActivityAt ?? existingJob.data.checkoutCreatedAt;
+      const existing = existingJob.data;
       if (
-        existingJob.data.shopifyVerification &&
-        previousActivityAt &&
-        Date.parse(candidate.lastActivityAt ?? "") <=
-          Date.parse(previousActivityAt)
+        existing.shopId !== candidate.shopId ||
+        existing.checkoutToken !== candidate.checkoutToken
       ) {
+        throw new Error("Pending Shopify candidate identity mismatch");
+      }
+      const previousCartToken = existing.cartToken;
+      const previousActivityAt =
+        existing.lastActivityAt ?? existing.checkoutCreatedAt;
+      const newerActivity =
+        !previousActivityAt ||
+        Date.parse(candidate.lastActivityAt ?? "") >
+          Date.parse(previousActivityAt);
+      const lookupContext = mergeShopifyLookupContext(
+        candidate,
+        existing,
+        newerActivity,
+      );
+      const lookupChanged =
+        lookupContext.abandonedCheckoutUrl !== existing.abandonedCheckoutUrl ||
+        lookupContext.checkoutCreatedAt !== existing.checkoutCreatedAt;
+      const stateBeforeRefresh = await existingJob.getState();
+
+      // Never replace the payload owned by an indexed active/waiting job. Use
+      // the existing update/successor path so a worker holding the old payload
+      // cannot remove or overwrite the newer candidate after materialization.
+      if (indexedJob && ["active", "waiting"].includes(stateBeforeRefresh)) {
+        if (newerActivity || lookupChanged) {
+          return this.candidateLifecycleService.scheduleFromCheckoutUpdated(
+            {
+              ...candidate,
+              ...lookupContext,
+              ...(!newerActivity ? { cartToken: existing.cartToken } : {}),
+            },
+            delayMinutes,
+          );
+        }
         return {
-          outcome: "refreshed",
+          outcome: "refreshed" as const,
           jobId: activeJobId,
           delayMinutes,
-          candidate: existingJob.data,
+          candidate: existing,
         };
       }
+
+      // Duplicate/older events may supply missing lookup hints, but must not
+      // restart a bounded verification episode or advance its scheduled retry.
+      if (existing.shopifyVerification && !newerActivity) {
+        const enriched = { ...existing, ...lookupContext };
+        if (lookupChanged && stateBeforeRefresh === "delayed") {
+          await existingJob.updateData(enriched);
+        }
+        return {
+          outcome: "refreshed" as const,
+          jobId: activeJobId,
+          delayMinutes,
+          candidate: stateBeforeRefresh === "delayed" ? enriched : existing,
+        };
+      }
+      const effectiveLastActivityAt = maxCandidateActivityAt(
+        previousActivityAt,
+        candidate.lastActivityAt,
+      );
       const effectiveCandidate = {
         ...candidate,
+        ...lookupContext,
+        cartToken: newerActivity
+          ? (candidate.cartToken ?? existing.cartToken)
+          : (existing.cartToken ?? candidate.cartToken),
         ...optionalCandidateInternationalContext(
           mergeCandidateInternationalContext(
-            existingJob.data.internationalContext,
+            existing.internationalContext,
             candidate.internationalContext,
           ),
         ),
         lastActivityAt: effectiveLastActivityAt,
       };
-      if (newJob && legacyJob) {
+      if (newJob && legacyJob && activeJobId === jobId) {
         await legacyJob.remove();
         await this.candidateIndexStore.removeShopMember(
           candidate.shopId,
@@ -263,7 +354,7 @@ export class PendingRecoveryCandidateService {
       });
 
       return {
-        outcome: "refreshed",
+        outcome: "refreshed" as const,
         jobId: activeJobId,
         delayMinutes,
         candidate: effectiveCandidate,
@@ -288,7 +379,7 @@ export class PendingRecoveryCandidateService {
     });
 
     return {
-      outcome: "enqueued",
+      outcome: "enqueued" as const,
       jobId,
       delayMinutes,
       candidate,
@@ -456,18 +547,20 @@ export class PendingRecoveryCandidateService {
     return this.checkoutOrderGuard.hasOrderProcessed(shopId, checkoutToken);
   }
 
-  /** Reschedule the SAME active Shopify BullMQ job only for absent provider
-   * confirmation. The checkout mutex serialises this transition with order
-   * completion and checkout updates. The callback must update the job payload
-   * and move it to delayed while the worker still owns its BullMQ lock.
+  /** Reschedule the SAME active Shopify BullMQ job when lookup context or
+   * authoritative provider confirmation is not yet available. The checkout
+   * mutex serialises this transition with order completion and checkout updates.
+   * The callback must update the payload and move it to delayed while the
+   * worker still owns its BullMQ lock.
    */
-  async deferShopifyNotFound(
+  async deferShopifyVerification(
     candidate: PendingRecoveryCandidate,
     jobId: string,
     move: (updated: PendingRecoveryCandidate, dueAtMs: number) => Promise<void>,
     now = Date.now(),
   ): Promise<
     | { kind: "deferred"; dueAtMs: number; attempt: number }
+    | { kind: "activity-rescheduled"; dueAtMs: number }
     | { kind: "exhausted" | "superseded" | "order-completed" }
   > {
     return this.checkoutOrderGuard.withCheckoutLock(
@@ -478,7 +571,13 @@ export class PendingRecoveryCandidateService {
           shopId: candidate.shopId,
           checkoutToken: candidate.checkoutToken,
         });
-        if (indexed !== jobId) return { kind: "superseded" } as const;
+        if (indexed !== jobId) {
+          await this.candidateIndexStore.removeShopMember(
+            candidate.shopId,
+            jobId,
+          );
+          return { kind: "superseded" } as const;
+        }
         if (
           await this.checkoutOrderGuard.hasOrderProcessed(
             candidate.shopId,
@@ -487,13 +586,60 @@ export class PendingRecoveryCandidateService {
         ) {
           return { kind: "order-completed" } as const;
         }
+        // Reload under the checkout lock: a webhook can refresh a delayed job
+        // just as BullMQ acquires it. Do not write the worker's older payload
+        // back over more recent activity or newly supplied lookup context.
+        const currentJob = await getPendingCandidateQueue().getJob(jobId);
+        if (!currentJob) {
+          await this.candidateIndexStore.remove(candidate, jobId);
+          return { kind: "superseded" } as const;
+        }
+        const current = currentJob.data;
+        if (
+          current.shopId !== candidate.shopId ||
+          current.checkoutToken !== candidate.checkoutToken
+        ) {
+          throw new Error("Pending Shopify candidate identity mismatch");
+        }
+        const observedActivity =
+          candidate.lastActivityAt ?? candidate.checkoutCreatedAt;
+        const currentActivity =
+          current.lastActivityAt ?? current.checkoutCreatedAt;
+        if (
+          currentActivity &&
+          (!observedActivity ||
+            Date.parse(currentActivity) > Date.parse(observedActivity))
+        ) {
+          const { recoveryDelayMinutes } = await recoveryPolicyService.resolve(
+            current.shopId,
+          );
+          const updated = { ...current };
+          delete updated.shopifyVerification;
+          const dueAtMs = Math.max(
+            now + 1_000,
+            candidateActivityDueAtMs(
+              currentActivity,
+              recoveryDelayMinutes,
+              now,
+            ),
+          );
+          await this.candidateIndexStore.upsert({
+            candidate: updated,
+            jobId,
+            delayMinutes: recoveryDelayMinutes,
+            dueAtMs,
+            shouldIndexShop: true,
+          });
+          await move(updated, dueAtMs);
+          return { kind: "activity-rescheduled", dueAtMs } as const;
+        }
         const next = nextShopifyVerificationRetry(
-          candidate.shopifyVerification,
+          current.shopifyVerification ?? candidate.shopifyVerification,
           now,
         );
         if (!next) return { kind: "exhausted" } as const;
         const updated: PendingRecoveryCandidate = {
-          ...candidate,
+          ...current,
           shopifyVerification: next.state,
         };
         // Keep identity discoverable for the delayed attempt. The maturity worker
@@ -568,6 +714,13 @@ export class PendingRecoveryCandidateService {
         });
         if (!jobId || currentJobId === jobId) {
           await this.candidateIndexStore.remove(candidate, jobId);
+        } else {
+          // Remove the completed job's own shop member only; the current
+          // checkout/cart aliases belong to a newer candidate.
+          await this.candidateIndexStore.removeShopMember(
+            candidate.shopId,
+            jobId,
+          );
         }
       },
     );
