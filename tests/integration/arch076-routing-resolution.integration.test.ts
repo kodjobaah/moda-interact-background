@@ -342,6 +342,7 @@ suite("ARCH076 R15 frozen routing association", () => {
   async function confirmPrompt(
     row: RecoveryBasketRoutingTurn,
     scopeRouteId: string | null,
+    promptText = "Choose the original request and basket from these saved options.",
   ) {
     const at = new Date(),
       providerId = `confirmed-prompt-${randomUUID()}`;
@@ -349,8 +350,7 @@ suite("ARCH076 R15 frozen routing association", () => {
       where: { inboundProviderMessageId: row.inboundProviderMessageId },
       data: {
         state: "PROMPT_ADMITTED",
-        promptText:
-          "Choose the original request and basket from these saved options.",
+        promptText,
         promptScopeRouteId: scopeRouteId,
         promptAdmittedAt: at,
         promptSentAt: at,
@@ -476,6 +476,8 @@ suite("ARCH076 R15 frozen routing association", () => {
 
   it.each([
     "TEXT",
+    "DISABLED",
+    "DISABLED_SAME_ROUTE",
     "AUDIO",
     "AUDIO_FOREIGN",
     "AUDIO_SOURCE_TAMPER",
@@ -545,7 +547,7 @@ suite("ARCH076 R15 frozen routing association", () => {
         },
         policy: {
           schemaVersion: 1,
-          enabled: true,
+          enabled: !mode.startsWith("DISABLED"),
           modelBinding: { kind: "VERIFIED_SHOP_INHERIT" },
           promptRevisionId: "fixture-router-prompt",
           wrapperAudience: "ROUTER",
@@ -561,7 +563,7 @@ suite("ARCH076 R15 frozen routing association", () => {
           retentionMs: policy.retentionMs,
         },
       };
-      const isAudio = mode !== "TEXT";
+      const isAudio = mode.startsWith("AUDIO");
       const transcript = "🛒 2 cafe\u0301. Can I collect on Saturday?";
       const audio = vi.fn(
         async (
@@ -640,7 +642,11 @@ suite("ARCH076 R15 frozen routing association", () => {
           const row = await db.recoveryBasketRoutingTurn.findUniqueOrThrow({
             where: { inboundProviderMessageId: input.turnId },
           });
-          const providerMessageId = await confirmPrompt(row, row.routeId);
+          const providerMessageId = await confirmPrompt(
+            row,
+            row.routeId,
+            input.prompt.body,
+          );
           return { kind: "sent" as const, providerMessageId };
         },
       );
@@ -726,6 +732,49 @@ suite("ARCH076 R15 frozen routing association", () => {
       }
       const q1 = inbound(f, "Can it arrive Friday?");
       q1Id = q1.providerMessageId;
+      if (mode === "DISABLED_SAME_ROUTE") {
+        const scope = { ...f.scope, routeId: f.first.sender.routeId };
+        expect(await runtime.accept(q1, scope, enqueue)).toMatchObject({
+          kind: "sent",
+        });
+        const original = await db.recoveryBasketRoutingTurn.findUniqueOrThrow({
+          where: { inboundProviderMessageId: q1Id },
+        });
+        expect(original.state).toBe("PROMPT_ADMITTED");
+        expect(original.inputJson).toMatchObject({
+          content: { text: "Can it arrive Friday?" },
+        });
+        const options =
+          original.candidatesJson as unknown as RoutingCandidate[];
+        expect(options).toHaveLength(2);
+        const index =
+          options.findIndex(
+            (candidate) => candidate.conversationId === f.first.conversation.id,
+          ) + 1;
+        const choice = inbound(
+          f,
+          String(index),
+          original.promptProviderMessageId,
+        );
+        expect(await runtime.accept(choice, scope, enqueue)).toMatchObject({
+          kind: "admitted",
+          conversationId: f.first.conversation.id,
+        });
+        expect(await runtime.accept(choice, scope, enqueue)).toMatchObject({
+          kind: "terminal",
+        });
+        const message = await db.conversationMessage.findUniqueOrThrow({
+          where: { providerMessageId: q1Id },
+        });
+        expect(message).toMatchObject({
+          conversationId: f.first.conversation.id,
+          content: "Can it arrive Friday?",
+        });
+        expect(classify).not.toHaveBeenCalled();
+        expect(sendPrompt).toHaveBeenCalledTimes(1);
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        return;
+      }
       expect(await runtime.accept(q1, f.scope, enqueue)).toMatchObject({
         kind: "sent",
       });
@@ -751,9 +800,15 @@ suite("ARCH076 R15 frozen routing association", () => {
         where: { inboundProviderMessageId: q2Id },
       });
       expect(shopChoice.routeId).toBe(f.first.sender.routeId);
+      const basketOptions =
+        shopChoice.candidatesJson as unknown as RoutingCandidate[];
+      const basketOption =
+        basketOptions.findIndex(
+          (candidate) => candidate.conversationId === f.first.conversation.id,
+        ) + 1;
       const q3 = inbound(
         f,
-        "the running shoes",
+        mode === "DISABLED" ? String(basketOption) : "the running shoes",
         shopChoice.promptProviderMessageId,
       );
       if (isAudio)
@@ -803,7 +858,7 @@ suite("ARCH076 R15 frozen routing association", () => {
         kind: "admitted",
         conversationId: f.first.conversation.id,
       });
-      expect(classify).toHaveBeenCalledTimes(1);
+      expect(classify).toHaveBeenCalledTimes(mode === "DISABLED" ? 0 : 1);
       expect(sendPrompt).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenCalledTimes(1);
       expect(
@@ -813,7 +868,7 @@ suite("ARCH076 R15 frozen routing association", () => {
           enqueue,
         ),
       ).toMatchObject({ kind: "terminal" });
-      expect(classify).toHaveBeenCalledTimes(1);
+      expect(classify).toHaveBeenCalledTimes(mode === "DISABLED" ? 0 : 1);
       expect(enqueue).toHaveBeenCalledTimes(1);
       expect(
         await db.conversationMessage.count({
@@ -1640,7 +1695,7 @@ suite("ARCH076 R15 frozen routing association", () => {
     ).toBe(0);
   });
 
-  it("disabled routing policy does not prevent privacy expiry and payload scrubbing", async () => {
+  it("unavailable routing policy does not prevent privacy expiry and payload scrubbing", async () => {
     const f = await fixture();
     const pending = await persist(
       f,

@@ -161,11 +161,26 @@ describe("saved routing model and prompt references", () => {
     );
     expect(snapshot?.configurationSnapshot).not.toHaveProperty("credential");
   });
-  it("holds missing/disabled policy", async () => {
-    const { db, raw } = fixture({ ...policy, enabled: false });
-    expect(
-      await readRoutingPolicy(client(db), { environment: "test" }),
-    ).toBeNull();
+  it("keeps explicit disabled policy usable for neutral clarification without model resolution", async () => {
+    vi.mocked(resolveProductionCommerceModel).mockClear();
+    const { db, raw, model } = fixture({ ...policy, enabled: false });
+    model.enabled = false;
+    const snapshot = await readRoutingPolicy(client(db), {
+      environment: "test",
+      verifiedShopId: "shop-a",
+    });
+    expect(snapshot?.policy.enabled).toBe(false);
+    expect(snapshot?.model).toBeNull();
+    expect(snapshot?.decisionTTLms).toBe(policy.decisionTTLms);
+    expect(raw.commerceModelCatalogueEntry.findUnique).not.toHaveBeenCalled();
+    expect(resolveProductionCommerceModel).not.toHaveBeenCalled();
+    await expect(
+      assertCurrentRoutingPolicy(db, snapshot!),
+    ).resolves.toBeUndefined();
+    expect(raw.commerceModelCatalogueEntry.findUnique).not.toHaveBeenCalled();
+  });
+  it("holds missing policy rather than inventing configuration", async () => {
+    const { db, raw } = fixture();
     raw.platformConfiguration.findUnique.mockResolvedValue(null);
     expect(
       await readRoutingPolicy(client(db), { environment: "test" }),

@@ -22,6 +22,10 @@ import {
 } from "./routing-classifier.js";
 import { persistRoutingHandoff } from "./routing-handoff.js";
 import {
+  routingOptionDisplayed,
+  selectNeutralBasket,
+} from "./routing-neutral-selection.js";
+import {
   readRoutingPrompt,
   sendRoutingPrompt,
   assertCurrentRoutingTemplate,
@@ -176,7 +180,9 @@ export class RoutingRuntime {
       policy,
       this.now(),
     );
-    if (persisted.kind !== "persisted") return persisted;
+    // A held result here has no durable routing turn. Fail the queue job so
+    // its bounded retry/failed-job retention can preserve the original input.
+    if (persisted.kind !== "persisted") throw new Error(persisted.reason);
     return this.process(persisted.turn.inboundProviderMessageId, enqueue);
   }
   async process(
@@ -354,8 +360,14 @@ export class RoutingRuntime {
               .map((key, index) => ({ key, option: String(index + 1) }))
               .filter(
                 ({ option }) =>
-                  text.trim() === option ||
-                  text.trim() === `${p.inboundProviderMessageId}:${option}`,
+                  (text.trim() === option ||
+                    text.trim() ===
+                      `${p.inboundProviderMessageId}:${option}`) &&
+                  (policy.policy.enabled ||
+                    routingOptionDisplayed(
+                      p.promptText,
+                      `${p.inboundProviderMessageId}:${option} `,
+                    )),
               )
               .map(({ key }) => ({ p, key }));
           });
@@ -377,6 +389,15 @@ export class RoutingRuntime {
               { ...scope, routeId: chosenRoute },
               now,
             );
+          }
+        } else if (!policy.policy.enabled) {
+          const exact = selectNeutralBasket(
+            { text, routeId: row.routeId!, candidates, prompts },
+            fingerprint,
+          );
+          if (exact) {
+            classification = exact;
+            parentId = exact.originalTurnId;
           }
         } else {
           if (!row.candidatesJson)
@@ -532,8 +553,10 @@ export class RoutingRuntime {
           )?.shopLabel ?? c.shopId,
         ]),
       );
-      const body = overLimit
-        ? "I cannot safely identify the basket from all the available choices. Please reply with the shop name and the items in the basket you mean."
+      const optionsBody = overLimit
+        ? policy.policy.enabled
+          ? "I cannot safely identify the basket from all the available choices. Please reply with the shop name and the items in the basket you mean."
+          : "I cannot safely identify the basket from all the available choices. Please reply to the original recovery message for the basket you mean."
         : chosenRoute || route
           ? promptCandidates
               .map(
@@ -547,6 +570,12 @@ export class RoutingRuntime {
                   `${row.inboundProviderMessageId}:${index + 1} ${shopLabels.get(candidates.find((c) => c.routeId === key)!.shopId) ?? key}`,
               )
               .join("\n");
+      const body =
+        !policy.policy.enabled && !overLimit
+          ? candidates.length > 0
+            ? `Please reply with the option number, or quote the original recovery message.\n${optionsBody}`
+            : "I cannot identify an available basket. Please reply to the original recovery message for the basket you mean."
+          : optionsBody;
       const frozenCandidates = candidates;
       const activeSlot =
         await this.db.whatsAppConversationWrapperActiveSlot.findUnique({

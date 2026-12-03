@@ -228,3 +228,36 @@ describe("routing prompt history scope", () => {
     expect(result).toEqual([neutral]);
   });
 });
+
+it("fails an unpersisted routing handoff so BullMQ can retain and retry it", async () => {
+  const transaction = vi.fn();
+  const enqueue = vi.fn();
+  const runtime = new RoutingRuntime({ $transaction: transaction } as never, {
+    readPolicy: async () => null,
+  });
+  await expect(
+    runtime.accept(
+      {
+        schemaVersion: 1,
+        provider: "whatsapp",
+        providerMessageId: "original-question",
+        providerAccountId: "account-a",
+        providerPhoneNumberId: "sender-a",
+        customerPhone: "447700900001",
+        contextMessageId: null,
+        occurredAt: new Date().toISOString(),
+        content: { type: "text", text: "What is in my basket?" },
+      },
+      {
+        providerAccountId: "account-a",
+        providerPhoneNumberId: "sender-a",
+        canonicalRecipient: "447700900001",
+        threadId: "thread-a",
+        routeId: null,
+      },
+      enqueue,
+    ),
+  ).rejects.toThrow("routing-policy-unavailable");
+  expect(transaction).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+});

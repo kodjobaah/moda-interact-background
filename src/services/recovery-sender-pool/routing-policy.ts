@@ -182,7 +182,8 @@ export async function readRoutingPolicy(
     )
       return null;
     const policy = decodeRoutingAgentPolicy(row.value);
-    if (!policy.enabled) return null;
+    // Disabled means no semantic selection, not no inbound routing. The
+    // explicitly configured lifetime, budgets and revision still fence clarification.
     const prompt = await db.commerceAgentPromptRevision.findUnique({
       where: { id: policy.promptRevisionId },
       include: { prompt: true },
@@ -209,8 +210,8 @@ export async function readRoutingPolicy(
       return null;
     let model: RoutingPolicySnapshot["model"] = null;
     if (
-      policy.modelBinding.kind === "FIXED_CATALOGUE" ||
-      input.verifiedShopId
+      policy.enabled &&
+      (policy.modelBinding.kind === "FIXED_CATALOGUE" || input.verifiedShopId)
     ) {
       const inherited =
         policy.modelBinding.kind === "VERIFIED_SHOP_INHERIT"
@@ -348,6 +349,7 @@ export async function assertCurrentRoutingPolicy(
     );
   }
   if (
+    snapshot.policy.enabled &&
     snapshot.policy.modelBinding.kind === "VERIFIED_SHOP_INHERIT" &&
     snapshot.verifiedShopId
   ) {

@@ -138,13 +138,23 @@ async function processRoutedInboundMessageInternal(
     log.info("whatsapp.routing.turn_processed", {
       messageDigest,
       kind: outcome.kind,
+      ...("reason" in outcome ? { reason: outcome.reason } : {}),
     });
     return;
   }
   if (route.kind === "guidance") {
     const pooledScope = await dependencies.routing.receivingScope(event);
     if (pooledScope) {
-      await dependencies.routing.accept(event, pooledScope, enqueueTurn);
+      const outcome = await dependencies.routing.accept(
+        event,
+        pooledScope,
+        enqueueTurn,
+      );
+      log.info("whatsapp.routing.turn_processed", {
+        messageDigest,
+        kind: outcome.kind,
+        ...("reason" in outcome ? { reason: outcome.reason } : {}),
+      });
       return;
     }
     const outcome = await sendRoutingGuidance(event, route.reason);
