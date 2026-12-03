@@ -75,7 +75,6 @@ const input = (text = "running shoes"): RoutingClassifierInput => ({
       turnId: "q1",
       originalTurnId: "q1",
       confirmedProviderMessageId: "prompt-provider",
-      candidateFingerprint: "fingerprint",
       requestToken: "request-a",
       optionKeys: ["2"],
     },

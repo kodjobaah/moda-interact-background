@@ -5,7 +5,6 @@ import {
   type PrismaClient,
   type RecoveryBasketRoutingTurn,
 } from "@prisma/client";
-import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import { sha256 } from "../recovery-multipart/frozen.js";
 import {
   lockInboundProviderIdentity,
@@ -24,7 +23,11 @@ import {
 } from "../conversation-moderation/moderation-policy.js";
 import { hasLocalNoContact } from "../whatsapp-contact-opt-out/local-no-contact.js";
 import type { WhatsAppInboundEvent } from "../../integration/whatsapp/types.js";
-export const fingerprint = (value: unknown) => sha256(canonicalJson(value));
+import {
+  sameRoutingAssessment,
+  sameRoutingCandidateOptions,
+  sameRoutingPromptRevision,
+} from "./routing-evidence.js";
 export type RoutingCandidate = {
   optionKey: string;
   conversationId: string;
@@ -43,7 +46,6 @@ export type FrozenRoutingDecision = Prisma.InputJsonObject & {
   confirmedPromptProviderMessageId: string | null;
   selectedAssignmentConversationId: string | null;
   offeredOptionKey: string | null;
-  candidateFingerprint: string;
   originalTextSha256: string;
   associatedMessages: {
     originalMessageId: string | null;
@@ -223,7 +225,7 @@ export async function freezeRoutingDecision(
   return db.$transaction(async (tx) => {
     const row = await lockRoutingTurn(tx, id);
     if (!row) throw new Error("ROUTING_TURN_MISSING");
-    if (row.routingDecision) return row;
+    if (row.routingDecision) return { kind: "existing" as const, turn: row };
     const d = input.decision;
     if (
       d.currentInboundProviderMessageId !== id ||
@@ -252,16 +254,39 @@ export async function freezeRoutingDecision(
       )
         throw new Error("ROUTING_ORIGINAL_STALE");
     }
-    return tx.recoveryBasketRoutingTurn.update({
+    // Immutable snapshots were already captured by the routing runtime. Do
+    // not rewrite their JSON (and risk numerical round-trip differences).
+    if (
+      row.candidatesJson !== null &&
+      !sameRoutingCandidateOptions(row.candidatesJson, input.candidates)
+    )
+      throw new Error("ROUTING_CANDIDATE_OPTIONS_CHANGED");
+    if (
+      row.moderationJson !== null &&
+      !sameRoutingAssessment(
+        (row.moderationJson as { current?: unknown }).current,
+        (input.moderation as { current?: unknown }).current,
+      )
+    )
+      throw new Error("ROUTING_MODERATION_EVIDENCE_CHANGED");
+    const turn = await tx.recoveryBasketRoutingTurn.update({
       where: { inboundProviderMessageId: id },
       data: {
         routingDecision: input.decision,
-        candidatesJson: input.candidates as unknown as Prisma.InputJsonValue,
-        moderationJson: input.moderation,
+        ...(row.candidatesJson === null
+          ? {
+              candidatesJson:
+                input.candidates as unknown as Prisma.InputJsonValue,
+            }
+          : {}),
+        ...(row.moderationJson === null
+          ? { moderationJson: input.moderation }
+          : {}),
         parentProviderMessageId: input.parentId,
         routeId: input.routeId,
       },
     });
+    return { kind: "created" as const, turn };
   });
 }
 export type RoutingAllowedAssessment = {
@@ -281,7 +306,7 @@ export type RoutingAllowedAssessment = {
 export async function admitRoutingDecision(
   db: PrismaClient,
   id: string,
-  assessments: {
+  expectedAssessments: {
     original: RoutingAllowedAssessment;
     current?: RoutingAllowedAssessment;
     clause?: RoutingAllowedAssessment;
@@ -420,11 +445,11 @@ export async function admitRoutingDecision(
       RoutingCandidate[] | null;
     if (
       !offered ||
-      fingerprint(offered) !== decision.candidateFingerprint ||
       !offered.some(
         (c) =>
           c.conversationId === owner.conversationId &&
           c.routeId === owner.routeId &&
+          c.shopId === owner.shopId &&
           c.controlRevision === control.controlRevision,
       )
     )
@@ -444,8 +469,8 @@ export async function admitRoutingDecision(
       },
       now,
     );
-    if (fingerprint(liveCandidates) !== decision.candidateFingerprint)
-      throw new Error("ROUTING_CANDIDATE_FACTS_CHANGED");
+    if (!sameRoutingCandidateOptions(offered, liveCandidates))
+      throw new Error("ROUTING_CANDIDATE_OPTIONS_CHANGED");
     if (originalId !== id) {
       if (
         currentRow.parentProviderMessageId !== originalId ||
@@ -507,22 +532,45 @@ export async function admitRoutingDecision(
         !currentConfig ||
         priorConfig.rowId !== currentConfig.rowId ||
         priorConfig.version !== currentConfig.version ||
-        fingerprint(priorConfig.prompt) !== fingerprint(currentConfig.prompt)
+        !sameRoutingPromptRevision(priorConfig.prompt, currentConfig.prompt)
       )
         throw new Error("ROUTING_PROMPT_POLICY_CHANGED");
     }
     const originalText = textOf(original),
       currentText = textOf(currentRow);
+    // Both the routing decision and the moderation snapshots are immutable
+    // under the routing row locks. Use the persisted scores for admission;
+    // comparing their serialized floating-point representation is unnecessary.
+    const assessments = decision.assessments as unknown as {
+      original: RoutingAllowedAssessment;
+      current?: RoutingAllowedAssessment;
+      clause?: RoutingAllowedAssessment;
+    } | null;
     const frozenModeration = currentRow.moderationJson as {
       current?: Prisma.JsonValue;
     } | null;
+    const originalModeration = original.moderationJson as {
+      current?: Prisma.JsonValue;
+    } | null;
     if (
-      fingerprint(decision.assessments ?? null) !== fingerprint(assessments) ||
-      fingerprint(frozenModeration?.current ?? null) !==
-        fingerprint(
-          (originalId === id ? assessments.original : assessments.current) ??
-            null,
-        )
+      !assessments?.original ||
+      !sameRoutingAssessment(
+        assessments.original,
+        expectedAssessments.original,
+      ) ||
+      !sameRoutingAssessment(
+        assessments.current,
+        expectedAssessments.current,
+      ) ||
+      !sameRoutingAssessment(assessments.clause, expectedAssessments.clause) ||
+      !sameRoutingAssessment(
+        originalModeration?.current,
+        assessments.original,
+      ) ||
+      !sameRoutingAssessment(
+        frozenModeration?.current,
+        originalId === id ? assessments.original : assessments.current,
+      )
     )
       throw new Error("ROUTING_MODERATION_EVIDENCE_CHANGED");
     if (

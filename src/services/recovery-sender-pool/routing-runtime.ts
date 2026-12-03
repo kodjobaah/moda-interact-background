@@ -31,13 +31,17 @@ import {
   assertCurrentRoutingTemplate,
   type PreparedRoutingPrompt,
 } from "./routing-prompt.js";
+import {
+  sameRoutingCandidateOptions,
+  sameRoutingConfiguration,
+  sameRoutingTemplate,
+} from "./routing-evidence.js";
 import { readDispatchSenderSnapshot } from "./dispatch-sender.js";
 import type { SenderHandoff } from "./inbound-authority.js";
 import {
   readRoutingCandidates,
   freezeRoutingDecision,
   admitRoutingDecision,
-  fingerprint,
   textOf,
   routingAudioOf,
   readRoutingAudioSourceHash,
@@ -219,8 +223,10 @@ export class RoutingRuntime {
       return { kind: "held" as const, reason: "routing-policy-unavailable" };
     // Initial snapshot remains immutable; model edits never reinterpret a captured request.
     if (
-      fingerprint(policy.configurationSnapshot) !==
-      fingerprint(row.configurationSnapshot)
+      !sameRoutingConfiguration(
+        policy.configurationSnapshot,
+        row.configurationSnapshot,
+      )
     )
       return { kind: "held" as const, reason: "routing-policy-changed" };
     const token = randomUUID();
@@ -253,7 +259,7 @@ export class RoutingRuntime {
       let candidates =
         (row.candidatesJson as unknown as RoutingCandidate[] | null) ??
         complete;
-      if (fingerprint(candidates) !== fingerprint(complete))
+      if (!sameRoutingCandidateOptions(candidates, complete))
         return { kind: "held" as const, reason: "routing-candidates-changed" };
       if (!row.moderationJson) {
         const event = row.inputJson as unknown as WhatsAppInboundEvent;
@@ -303,7 +309,14 @@ export class RoutingRuntime {
             kind: "held" as const,
             reason: "routing-moderation-already-captured",
           };
-        row.moderationJson = frozen as unknown as Prisma.JsonValue;
+        // Read the committed moderation payload rather than serializing the
+        // provider's in-memory floating-point values a second time.
+        row.moderationJson = (
+          await this.db.recoveryBasketRoutingTurn.findUniqueOrThrow({
+            where: { inboundProviderMessageId: id },
+            select: { moderationJson: true },
+          })
+        ).moderationJson;
       }
       const capturedAudio = routingAudioOf(row);
       if (
@@ -391,10 +404,12 @@ export class RoutingRuntime {
             );
           }
         } else if (!policy.policy.enabled) {
-          const exact = selectNeutralBasket(
-            { text, routeId: row.routeId!, candidates, prompts },
-            fingerprint,
-          );
+          const exact = selectNeutralBasket({
+            text,
+            routeId: row.routeId!,
+            candidates,
+            prompts,
+          });
           if (exact) {
             classification = exact;
             parentId = exact.originalTurnId;
@@ -436,8 +451,10 @@ export class RoutingRuntime {
               );
               if (
                 !offeredPrompt ||
-                fingerprint(offeredPrompt.candidatesJson) !==
-                  fingerprint(candidates)
+                !sameRoutingCandidateOptions(
+                  offeredPrompt.candidatesJson,
+                  candidates,
+                )
               )
                 classification = {
                   ...classification,
@@ -598,11 +615,13 @@ export class RoutingRuntime {
         };
       if (
         priorDecision &&
-        fingerprint(priorDecision.template) !==
-          fingerprint(this.templateEvidence(prepared))
+        !sameRoutingTemplate(
+          priorDecision.template,
+          this.templateEvidence(prepared),
+        )
       )
         return { kind: "held" as const, reason: "routing-template-changed" };
-      const decision: FrozenRoutingDecision = priorDecision ?? {
+      let decision: FrozenRoutingDecision = priorDecision ?? {
         schemaVersion: 1,
         role: classification.role,
         currentInboundProviderMessageId: id,
@@ -613,7 +632,6 @@ export class RoutingRuntime {
           classification.confirmedPromptProviderMessageId,
         selectedAssignmentConversationId: selected?.conversationId ?? null,
         offeredOptionKey: classification.offeredOptionKey,
-        candidateFingerprint: fingerprint(frozenCandidates),
         originalTextSha256: sha256(originalText),
         currentTextSha256: sha256(text ?? ""),
         associatedMessages: {
@@ -672,7 +690,7 @@ export class RoutingRuntime {
           { ...scope, routeId: chosenRoute },
           this.now(),
         );
-        if (fingerprint(currentCandidates) !== fingerprint(frozenCandidates))
+        if (!sameRoutingCandidateOptions(currentCandidates, frozenCandidates))
           return false;
         return (
           lease?.workToken === token &&
@@ -694,11 +712,16 @@ export class RoutingRuntime {
           },
           current,
         );
-        if (fingerprint(frozen.routingDecision) !== fingerprint(decision))
+        if (frozen.kind === "existing")
           return {
             kind: "held" as const,
             reason: "routing-decision-already-frozen",
           };
+        // The committed row is authoritative. Do not reject our own successful
+        // write because JSONB normalized a provider score.
+        if (!frozen.turn.routingDecision)
+          throw new Error("ROUTING_DECISION_MISSING_AFTER_FREEZE");
+        decision = frozen.turn.routingDecision as FrozenRoutingDecision;
       }
       if (
         decision.role !== "CLARIFY" &&
@@ -722,7 +745,7 @@ export class RoutingRuntime {
         prompt: prepared,
         senderSnapshot: await this.dependencies.senderSnapshot(),
         deadlineMs: policy.policy.budget.deadlineMs,
-        moderationHash: fingerprint(row.moderationJson),
+        moderation: { id: currentAssessment.id, hash: currentAssessment.hash },
         configurationCurrent: current,
         workToken: token,
         now,
@@ -769,7 +792,6 @@ export class RoutingRuntime {
       turnId: p.inboundProviderMessageId,
       originalTurnId: p.parentProviderMessageId ?? p.inboundProviderMessageId,
       confirmedProviderMessageId: p.promptProviderMessageId!,
-      candidateFingerprint: fingerprint(candidates),
       requestToken: p.inboundProviderMessageId,
       optionKeys: candidates.map((c) => c.optionKey),
     };

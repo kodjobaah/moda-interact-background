@@ -4,7 +4,6 @@ import {
   type StructuredLogger,
 } from "@modainteract/moda-interact-shared/logging";
 import { sourceFailureFields } from "../../commerce/production-model.js";
-import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
   CommerceEnvironmentSchema,
   ResolvedCommerceModelSchema,
@@ -12,6 +11,10 @@ import {
   type ResolvedCommerceModel,
 } from "@modainteract/moda-interact-shared/commerce/model";
 import { sha256 } from "../recovery-multipart/frozen.js";
+import {
+  sameRoutingConfiguration,
+  sameRoutingResolvedModel,
+} from "./routing-evidence.js";
 import {
   resolveProductionCommerceModel,
   resolveProductionCommerceModelInTransaction,
@@ -277,10 +280,7 @@ async function readRoutingPolicyWithResolver(
         configurationSchemaVersion: entry.configurationSchemaVersion,
         configuration: entry.configuration,
       });
-      if (
-        inherited &&
-        canonicalJson(inherited.model) !== canonicalJson(resolved)
-      )
+      if (inherited && !sameRoutingResolvedModel(inherited.model, resolved))
         return null;
       model = {
         resolved,
@@ -411,8 +411,10 @@ export async function assertCurrentRoutingPolicy(
   );
   if (
     !current ||
-    canonicalJson(current.configurationSnapshot) !==
-      canonicalJson(snapshot.configurationSnapshot)
+    !sameRoutingConfiguration(
+      current.configurationSnapshot,
+      snapshot.configurationSnapshot,
+    )
   )
     throw new Error("ROUTING_POLICY_CHANGED");
 }

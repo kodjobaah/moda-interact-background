@@ -1,6 +1,7 @@
 import type { RecoveryBasketRoutingTurn } from "@prisma/client";
 import type { RoutingClassification } from "./routing-classifier.js";
 import type { RoutingCandidate } from "./routing-store.js";
+import { sameRoutingCandidateOptions } from "./routing-evidence.js";
 
 export type ConfirmedBasketPrompt = Pick<
   RecoveryBasketRoutingTurn,
@@ -27,25 +28,21 @@ export function routingOptionDisplayed(
 
 /** Scope/expiry/quote checks have already been applied by confirmedPrompts.
  * Never infer a basket from free text when semantic selection is disabled. */
-export function selectNeutralBasket(
-  input: {
-    text: string;
-    routeId: string;
-    candidates: readonly RoutingCandidate[];
-    prompts: readonly ConfirmedBasketPrompt[];
-  },
-  fingerprint: (value: unknown) => string,
-): RoutingClassification | null {
+export function selectNeutralBasket(input: {
+  text: string;
+  routeId: string;
+  candidates: readonly RoutingCandidate[];
+  prompts: readonly ConfirmedBasketPrompt[];
+}): RoutingClassification | null {
   const text = input.text.trim();
   if (!text || input.candidates.length === 0) return null;
-  const candidateFingerprint = fingerprint(input.candidates);
   const matches: RoutingClassification[] = [];
   for (const prompt of input.prompts) {
     if (
       prompt.routeId !== input.routeId ||
       prompt.promptScopeRouteId !== input.routeId ||
       !prompt.promptProviderMessageId ||
-      fingerprint(prompt.candidatesJson) !== candidateFingerprint
+      !sameRoutingCandidateOptions(prompt.candidatesJson, input.candidates)
     )
       continue;
     input.candidates.forEach((candidate, index) => {

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
-import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
   digest,
   stableJson,
@@ -140,7 +139,12 @@ async function sendFixture() {
   const value = await prompt();
   const now = new Date("2026-01-02T12:00:00Z");
   const { body, ...template } = value;
-  const moderationJson = { id: "moderation", allowed: true };
+  const text = "What is in my basket?";
+  const moderation = { id: "moderation", hash: digest(text) };
+  const moderationJson = {
+    schemaVersion: 1,
+    current: { ...moderation, scores: { hate: 0.000003373722476473661 } },
+  };
   const turn = {
     inboundProviderMessageId: "inbound",
     threadId: "thread",
@@ -157,11 +161,17 @@ async function sendFixture() {
       customerPhone: "+14155550101",
       providerAccountId: "123",
       providerPhoneNumberId: "456",
+      content: { type: "text", text },
     },
     moderationJson,
     candidatesJson: [],
     configurationSnapshot: { version: 1 },
-    routingDecision: { schemaVersion: 1, role: "CLARIFY", template },
+    routingDecision: {
+      schemaVersion: 1,
+      role: "CLARIFY",
+      template,
+      moderation: { current: moderation },
+    },
   };
   let transaction = false;
   const update = vi.fn(async ({ data }) => {
@@ -223,7 +233,7 @@ async function sendFixture() {
       providerAccountId: "123",
       providerPhoneNumberId: "999",
     },
-    moderationHash: digest(canonicalJson(moderationJson)),
+    moderation: { ...moderation },
     configurationCurrent: vi.fn(async () => true),
   };
   const noContact = vi.fn(async () => false);
@@ -255,6 +265,12 @@ describe("durable router prompt provider permit", () => {
       }),
     );
     expect((await sendRoutingPrompt(f.db, f.input, f)).kind).toBe("replay");
+    expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
+  });
+  it("dispatches despite a different numeric representation of the persisted scores", async () => {
+    const f = await sendFixture();
+    f.turn.moderationJson.current.scores.hate = 0.00000337372247647366;
+    expect((await sendRoutingPrompt(f.db, f.input, f)).kind).toBe("sent");
     expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
   });
   it("takes canonical recipient ownership before the routing row lock", async () => {
@@ -318,6 +334,7 @@ describe("durable router prompt provider permit", () => {
     "configuration",
     "template",
     "moderation",
+    "changed-text",
     "decision",
     "stop",
     "expiry",
@@ -345,7 +362,9 @@ describe("durable router prompt provider permit", () => {
                 ]
               : ([{ id: "valid" }] as never),
       );
-    if (kind === "moderation") f.input.moderationHash = "f".repeat(64);
+    if (kind === "moderation") f.input.moderation.hash = "f".repeat(64);
+    if (kind === "changed-text")
+      f.turn.inputJson.content.text = "Different question";
     if (kind === "decision")
       f.turn.routingDecision.template.localeId = "foreign";
     if (kind === "stop") f.noContact.mockResolvedValue(true);

@@ -24,10 +24,12 @@ const prompt: ConfirmedBasketPrompt = {
   candidatesJson: JSON.parse(JSON.stringify(candidates)),
 };
 const select = (text: string, prompts = [prompt], current = candidates) =>
-  selectNeutralBasket(
-    { text, routeId: "route-a", candidates: current, prompts },
-    (value) => JSON.stringify(value),
-  );
+  selectNeutralBasket({
+    text,
+    routeId: "route-a",
+    candidates: current,
+    prompts,
+  });
 
 describe("neutral exact basket selection", () => {
   it.each(["2", " prompt-question:basket-b "])(
@@ -65,6 +67,16 @@ describe("neutral exact basket selection", () => {
     expect(
       select("1", [{ ...prompt, promptProviderMessageId: null }]),
     ).toBeNull();
+  });
+  it("keeps the displayed option bound to its basket despite presentation changes", () => {
+    const current = candidates.map((candidate) => ({
+      ...candidate,
+      facts: { title: "Updated catalogue title", price: 99.99 },
+    }));
+    expect(select("2", [prompt], current)?.selectedConversationId).toBe(
+      "basket-b",
+    );
+    expect(select("2", [prompt], [...current].reverse())).toBeNull();
   });
   it("requires an unambiguous explicit selection across confirmed prompts", () => {
     const other = {

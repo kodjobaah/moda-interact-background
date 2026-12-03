@@ -14,7 +14,6 @@ import {
 import {
   admitRoutingDecision,
   deleteRoutingRetentionCohort,
-  fingerprint,
   freezeRoutingDecision,
   readRoutingCandidates,
   routingMessageId,
@@ -31,7 +30,10 @@ import { sha256 } from "../../src/services/recovery-multipart/frozen.js";
 import { moderationConfig } from "../../src/services/conversation-moderation/moderation-policy.js";
 import { RoutingRuntime } from "../../src/services/recovery-sender-pool/routing-runtime.js";
 import type { RoutingPolicySnapshot } from "../../src/services/recovery-sender-pool/routing-policy.js";
-import { readRoutingPrompt } from "../../src/services/recovery-sender-pool/routing-prompt.js";
+import {
+  readRoutingPrompt,
+  sendRoutingPrompt,
+} from "../../src/services/recovery-sender-pool/routing-prompt.js";
 import {
   digest,
   stableJson,
@@ -253,7 +255,7 @@ suite("ARCH076 R15 frozen routing association", () => {
   }
   function decision(
     row: RecoveryBasketRoutingTurn,
-    candidates: RoutingCandidate[],
+    _candidates: RoutingCandidate[],
     originalText: string,
     overrides: Partial<FrozenRoutingDecision> = {},
   ): FrozenRoutingDecision {
@@ -269,7 +271,6 @@ suite("ARCH076 R15 frozen routing association", () => {
       confirmedPromptProviderMessageId: null,
       selectedAssignmentConversationId: null,
       offeredOptionKey: null,
-      candidateFingerprint: fingerprint(candidates),
       originalTextSha256: sha256(originalText),
       currentTextSha256: sha256(currentText),
       associatedMessages: {
@@ -478,6 +479,7 @@ suite("ARCH076 R15 frozen routing association", () => {
     "TEXT",
     "DISABLED",
     "DISABLED_SAME_ROUTE",
+    "ENABLED_SAME_ROUTE",
     "AUDIO",
     "AUDIO_FOREIGN",
     "AUDIO_SOURCE_TAMPER",
@@ -601,6 +603,8 @@ suite("ARCH076 R15 frozen routing association", () => {
         async (
           input: import("../../src/services/recovery-sender-pool/routing-classifier.js").RoutingClassifierInput,
         ) => {
+          if (mode === "ENABLED_SAME_ROUTE" && !input.prompts.length)
+            return { kind: "clarify" as const, reason: "ambiguous-question" };
           const candidate = input.candidates.find(
             (c) => c.conversationId === f.first.conversation.id,
           )!;
@@ -634,11 +638,21 @@ suite("ARCH076 R15 frozen routing association", () => {
           };
         },
       );
+      const provider = {
+        sendWhatsAppText: vi.fn(async () => ({
+          providerMessageId: `confirmed-prompt-${randomUUID()}`,
+        })),
+      };
       const sendPrompt = vi.fn(
         async (
-          _database: PrismaClient,
-          input: { turnId: string; prompt: { body: string } },
+          database: PrismaClient,
+          input: Parameters<typeof sendRoutingPrompt>[1],
         ) => {
+          if (mode === "ENABLED_SAME_ROUTE" || mode === "DISABLED_SAME_ROUTE")
+            return sendRoutingPrompt(database, input, {
+              provider,
+              noContact: async () => false,
+            });
           const row = await db.recoveryBasketRoutingTurn.findUniqueOrThrow({
             where: { inboundProviderMessageId: input.turnId },
           });
@@ -657,7 +671,15 @@ suite("ARCH076 R15 frozen routing association", () => {
         },
         classify,
         audio,
-        moderate: async (text) => assessment(text),
+        moderate: async (text) => ({
+          ...assessment(text),
+          scores: {
+            hate: 0.000003373722476473661,
+            sexual: 0.00001795279693467774,
+            illicit: 0.007548325161544557,
+            violence: 0.00001088969100265545,
+          },
+        }),
         readPrompt: readRoutingPrompt,
         sendPrompt,
         shopActive: async () => true,
@@ -732,7 +754,7 @@ suite("ARCH076 R15 frozen routing association", () => {
       }
       const q1 = inbound(f, "Can it arrive Friday?");
       q1Id = q1.providerMessageId;
-      if (mode === "DISABLED_SAME_ROUTE") {
+      if (mode === "DISABLED_SAME_ROUTE" || mode === "ENABLED_SAME_ROUTE") {
         const scope = { ...f.scope, routeId: f.first.sender.routeId };
         expect(await runtime.accept(q1, scope, enqueue)).toMatchObject({
           kind: "sent",
@@ -751,6 +773,7 @@ suite("ARCH076 R15 frozen routing association", () => {
           options.findIndex(
             (candidate) => candidate.conversationId === f.first.conversation.id,
           ) + 1;
+        q2Id = q1Id;
         const choice = inbound(
           f,
           String(index),
@@ -770,8 +793,13 @@ suite("ARCH076 R15 frozen routing association", () => {
           conversationId: f.first.conversation.id,
           content: "Can it arrive Friday?",
         });
-        expect(classify).not.toHaveBeenCalled();
+        expect(classify).toHaveBeenCalledTimes(
+          mode === "ENABLED_SAME_ROUTE" ? 2 : 0,
+        );
         expect(sendPrompt).toHaveBeenCalledTimes(1);
+        expect(provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
+        expect(original.promptSentAt).not.toBeNull();
+        expect(original.promptProviderMessageId).not.toBeNull();
         expect(enqueue).toHaveBeenCalledTimes(1);
         return;
       }
@@ -1541,7 +1569,7 @@ suite("ARCH076 R15 frozen routing association", () => {
       // The release either removed the assignment first, or its terminal lifecycle
       // commit removed the basket from the live offered facts before association.
       expect(String(admission.reason)).toMatch(
-        /ROUTING_CANDIDATE_(OWNER_CHANGED|FACTS_CHANGED)/,
+        /ROUTING_CANDIDATE_(OWNER_CHANGED|OPTIONS_CHANGED)/,
       );
       expect(messages).toHaveLength(0);
     }
@@ -1651,7 +1679,7 @@ suite("ARCH076 R15 frozen routing association", () => {
     ).toBe(0);
   });
 
-  it("candidate facts changed after freezing cannot resolve the stale offered basket", async () => {
+  it("current basket facts may change without losing a verified basket selection", async () => {
     const s = await star();
     await db.checkoutRecovery.update({
       where: { id: s.f.first.recovery.id },
@@ -1666,12 +1694,15 @@ suite("ARCH076 R15 frozen routing association", () => {
         s.assessments,
         current,
       ),
-    ).rejects.toThrow("ROUTING_CANDIDATE_FACTS_CHANGED");
+    ).resolves.toMatchObject({
+      kind: "admitted",
+      conversationId: s.selected.conversationId,
+    });
     expect(
       await db.conversationMessage.count({
         where: { providerMessageId: s.q1.event.providerMessageId },
       }),
-    ).toBe(0);
+    ).toBe(1);
   });
 
   it("a suspended shop cannot admit a previously frozen selection", async () => {

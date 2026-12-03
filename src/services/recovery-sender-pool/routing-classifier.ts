@@ -32,7 +32,6 @@ export type RoutingPromptEvidence = Readonly<{
   turnId: string;
   originalTurnId: string;
   confirmedProviderMessageId: string;
-  candidateFingerprint: string;
   requestToken: string;
   optionKeys: readonly string[];
 }>;

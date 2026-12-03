@@ -9,7 +9,6 @@ import {
 } from "@modainteract/moda-interact-shared/logging";
 import { sourceFailureFields } from "../../commerce/production-model.js";
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
-import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
   readPreparedWrapper,
   digest,
@@ -27,6 +26,14 @@ import {
 } from "./inbound-authority.js";
 import type { DispatchSenderSnapshot } from "./dispatch-sender.js";
 import { whatsAppService } from "../whatsapp.service.js";
+import { sha256 } from "../recovery-multipart/frozen.js";
+import { textOf } from "./routing-store.js";
+import {
+  sameRoutingModerationReference,
+  validRoutingModerationReference,
+  sameRoutingTemplate,
+  type RoutingModerationReference,
+} from "./routing-evidence.js";
 
 export type PreparedRoutingPrompt = Readonly<{
   definitionId: string;
@@ -170,7 +177,7 @@ export type RoutingPromptInput = {
   prompt: PreparedRoutingPrompt;
   senderSnapshot: DispatchSenderSnapshot;
   deadlineMs: number;
-  moderationHash: string;
+  moderation: RoutingModerationReference;
   /** SQL-only final check against the exact frozen policy/model/prompt revisions. */
   configurationCurrent: (tx: Prisma.TransactionClient) => Promise<boolean>;
   workToken?: string;
@@ -188,7 +195,7 @@ export async function sendRoutingPrompt(
   if (
     !Number.isSafeInteger(input.deadlineMs) ||
     input.deadlineMs <= 0 ||
-    !/^[a-f0-9]{64}$/.test(input.moderationHash) ||
+    !validRoutingModerationReference(input.moderation) ||
     !validPreparedEvidence(input.prompt)
   )
     return { kind: "held", reason: "invalid-prompt-evidence" };
@@ -279,10 +286,14 @@ export async function sendRoutingPrompt(
       tx,
       input.prompt,
     );
+    const assessment = (turn.moderationJson as { current?: unknown } | null)
+      ?.current;
+    const text = textOf(turn);
     if (
       !templateCurrent ||
-      turn.moderationJson === null ||
-      digest(canonicalJson(turn.moderationJson)) !== input.moderationHash
+      !sameRoutingModerationReference(assessment, input.moderation) ||
+      text === null ||
+      sha256(text) !== input.moderation.hash
     )
       return {
         kind: "held" as const,
@@ -303,8 +314,11 @@ export async function sendRoutingPrompt(
       decision.role !== "CLARIFY" ||
       turn.candidatesJson === null ||
       turn.configurationSnapshot === null ||
-      canonicalJson(decision.template ?? null) !==
-        canonicalJson(expectedTemplate)
+      !sameRoutingTemplate(decision.template, expectedTemplate) ||
+      !sameRoutingModerationReference(
+        (decision.moderation as { current?: unknown } | null)?.current,
+        input.moderation,
+      )
     )
       return { kind: "held" as const, reason: "template-evidence-mismatch" };
     let shopId: string | undefined;
