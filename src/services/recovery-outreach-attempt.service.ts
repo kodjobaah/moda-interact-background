@@ -110,6 +110,41 @@ export class RecoveryOutreachAttemptService {
     });
   }
 
+  /** The outer initial dispatcher may record a refusal before a message is
+   * prepared. It must never overwrite the lower-level owner's linked failure
+   * (especially PRE_PROVIDER_REFUSED), a confirmed send, or a closed attempt. */
+  async markInitialFailureIfOpen(input: {
+    shopId: string;
+    recoveryId: string;
+    outreachAttemptId: string;
+    reason: string;
+  }) {
+    return this.requireAttemptModel().updateMany({
+      where: {
+        id: input.outreachAttemptId,
+        checkoutRecoveryId: input.recoveryId,
+        checkoutRecovery: { shopId: input.shopId },
+        sequence: 1,
+        trigger: RecoveryOutreachTrigger.INITIAL,
+        status: {
+          in: [
+            RecoveryOutreachStatus.PENDING,
+            RecoveryOutreachStatus.CAPACITY_BLOCKED,
+          ],
+        },
+        outboundMessageId: null,
+        sentAt: null,
+        followUpDueAt: null,
+        customerRespondedAt: null,
+        closedAt: null,
+      },
+      data: {
+        status: RecoveryOutreachStatus.FAILED,
+        failureCode: input.reason,
+      },
+    });
+  }
+
   async markNoResponseIfWaiting(id: string) {
     if (!this.attemptModel) return null;
     return this.attemptModel.updateMany({

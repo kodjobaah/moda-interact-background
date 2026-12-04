@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { WhatsAppService } from "../../../src/services/whatsapp.service.js";
 import type {
+  SendImageInput,
   SendTemplateInput,
   SendTextInput,
 } from "../../../src/integration/whatsapp/types.js";
@@ -130,6 +131,9 @@ export async function startArch040BackgroundMocks(senderConfiguration?: {
     ),
     sendWhatsAppTemplate: vi.fn((input: SendTemplateInput) =>
       realProvider.sendWhatsAppTemplate(input),
+    ),
+    sendWhatsAppImage: vi.fn((input: SendImageInput) =>
+      realProvider.sendWhatsAppImage(input),
     ),
     getProviderAccountId: () => values.WHATSAPP_BUSINESS_ACCOUNT_ID,
   };

@@ -44,6 +44,58 @@ describe("OutboundAdmissionReservationService", () => {
     expect(test.database.$transaction).toHaveBeenCalledTimes(2);
   });
 
+  it("restarts initial admission after a transaction closes during the attempt lookup", async () => {
+    const test = admissionHarness({ recoveryLinked: true });
+    const error = new Prisma.PrismaClientKnownRequestError(
+      "Transaction API error: Transaction not found.",
+      { code: "P2028", clientVersion: "test" },
+    );
+    test.transaction.recoveryOutreachAttempt.findFirst
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue({ id: "attempt-1" });
+    await expect(
+      test.reservation.reserve({
+        ...baseAdmissionInput,
+        senderType: "AUTOMATION",
+        idempotencyKey: "recovery-outreach:attempt-1",
+        recoveryCreditSourceKey: "recovery:shop-1:attempt-1",
+        initialOutreach: {
+          shopId: "shop-1",
+          recoveryId: "recovery-1",
+          outreachAttemptId: "attempt-1",
+        },
+      }),
+    ).resolves.toMatchObject({ kind: "admitted", messageId: "message-1" });
+    expect(test.database.$transaction).toHaveBeenCalledTimes(2);
+    expect(
+      test.transaction.recoveryOutreachAttempt.findFirst,
+    ).toHaveBeenCalledTimes(2);
+    expect(test.transaction.usageEvent.findUnique).toHaveBeenCalledTimes(2);
+    expect(test.transaction.conversationMessage.create).toHaveBeenCalledTimes(1);
+    expect(test.transaction.usageEvent.create).toHaveBeenCalledTimes(1);
+    expect(test.providerMock.sendWhatsAppTemplate).not.toHaveBeenCalled();
+  });
+
+  it("rereads durable usage after a lost transaction result without creating a second message", async () => {
+    const test = admissionHarness();
+    const error = new Prisma.PrismaClientKnownRequestError(
+      "Transaction API error: Transaction not found.",
+      { code: "P2028", clientVersion: "test" },
+    );
+    test.database.$transaction.mockRejectedValueOnce(error);
+    // Simulate durable evidence becoming visible between attempts.
+    test.transaction.usageEvent.findUnique.mockResolvedValue({
+      sourceId: "message-existing",
+    });
+    await expect(test.reservation.reserve(baseAdmissionInput)).resolves.toEqual(
+      { kind: "suppressed", reason: "duplicate" },
+    );
+    expect(test.database.$transaction).toHaveBeenCalledTimes(2);
+    expect(test.transaction.conversationMessage.create).not.toHaveBeenCalled();
+    expect(test.transaction.usageEvent.create).not.toHaveBeenCalled();
+    expect(test.providerMock.sendWhatsAppTemplate).not.toHaveBeenCalled();
+  });
+
   it("finds an existing durable admission by idempotency key", async () => {
     const test = admissionHarness({
       existing: { sourceId: "message-existing" },

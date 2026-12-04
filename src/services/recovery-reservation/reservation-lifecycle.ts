@@ -1,5 +1,23 @@
-import { Prisma, UsageReservationStatus } from "@prisma/client";
+import { UsageReservationStatus } from "@prisma/client";
 import type { UsageReservation } from "@prisma/client";
+import {
+  createLogger,
+  type StructuredLogger,
+} from "@modainteract/moda-interact-shared/logging";
+import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
+import { initialOutreachDiagnostic } from "../recovery-delivery-retry/error-diagnostic.js";
+import {
+  isReplayableRecoveryTransactionError,
+  recoveryTransactionBackoffMs,
+  transactionFailureDetails,
+  waitForRecoveryTransactionReplay,
+} from "../recovery-delivery-retry/transaction-resilience.js";
+
+export {
+  RecoveryReservationConcurrencyConflict,
+  isRecoveryReservationUniqueConflict,
+  isRecoveryReservationRetryableConflict,
+} from "./transaction-conflicts.js";
 
 export const DEFAULT_RECOVERY_RESERVATION_TRANSACTION_RETRIES = 3;
 
@@ -8,8 +26,6 @@ export type RecoveryReservationReplayKind =
   | "already-committed"
   | "already-released"
   | "already-ambiguous";
-
-export class RecoveryReservationConcurrencyConflict extends Error {}
 
 type ReservationErrorFactory = (message: string) => Error;
 
@@ -105,38 +121,49 @@ export function recoveryReservationTransitionDecision(
   return { kind: "apply" };
 }
 
-export function isRecoveryReservationUniqueConflict(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === "P2002"
-  );
-}
-
-export function isRecoveryReservationRetryableConflict(
-  error: unknown,
-): boolean {
-  return (
-    error instanceof RecoveryReservationConcurrencyConflict ||
-    (error instanceof Prisma.PrismaClientKnownRequestError &&
-      (error.code === "P2002" || error.code === "P2034"))
-  );
-}
-
+/** Only for an entire database-only transaction with durable replay checks.
+ * A retry must create a fresh transaction, never reuse an expired client or
+ * replay a provider dispatch. Keep the original error if replay is exhausted.
+ */
 export async function withRecoveryReservationRetry<T>(input: {
   operation: () => Promise<T>;
   maxRetries: number;
   createRetryLimitError: ReservationErrorFactory;
+  operationName?: string;
+  retryLogger?: Pick<StructuredLogger, "warn" | "error">;
 }): Promise<T> {
-  for (let attempt = 0; attempt < input.maxRetries; attempt += 1) {
+  for (let attempt = 1; attempt <= input.maxRetries; attempt += 1) {
+    const startedAt = performance.now();
     try {
       return await input.operation();
     } catch (error) {
-      if (
-        !isRecoveryReservationRetryableConflict(error) ||
-        attempt === input.maxRetries - 1
-      ) {
+      if (!isReplayableRecoveryTransactionError(error)) throw error;
+      const logger =
+        input.retryLogger ??
+        createLogger({
+          serviceName: "moda-recovery-worker",
+          environment: resolveDeploymentEnvironmentName(),
+        });
+      const fields = {
+        operation: input.operationName ?? "recovery-reservation",
+        transactionAttempt: attempt,
+        maxAttempts: input.maxRetries,
+        transactionElapsedMs: Math.round(performance.now() - startedAt),
+        ...transactionFailureDetails(error),
+        sourceError: initialOutreachDiagnostic(error),
+      };
+      if (attempt === input.maxRetries) {
+        logger.error("recovery.reservation.transaction_retry_exhausted", fields);
         throw error;
       }
+      const retryBackoffMs = recoveryTransactionBackoffMs(attempt, error);
+      logger.warn("recovery.reservation.transaction_retry", {
+        ...fields,
+        retryBackoffMs,
+      });
+      // No transaction is held while waiting. The next callback re-reads
+      // ownership, policy and the exact idempotency/source key.
+      await waitForRecoveryTransactionReplay(retryBackoffMs);
     }
   }
   throw input.createRetryLimitError("Reservation retry limit exceeded");

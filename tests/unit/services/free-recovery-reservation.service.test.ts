@@ -311,6 +311,44 @@ describe("FreeRecoveryReservationService", () => {
     expect(transaction).toHaveBeenCalledTimes(2);
   });
 
+  it("replays the same credit source after a closed transaction without reserving twice", async () => {
+    const { service, database, transaction, state } = createHarness(
+      policy,
+      "WOOCOMMERCE",
+    );
+    const error = new Prisma.PrismaClientKnownRequestError(
+      "Transaction already closed: A batch query cannot be executed on an expired transaction.",
+      { code: "P2028", clientVersion: "test" },
+    );
+    transaction.usageReservation.findUnique.mockRejectedValueOnce(error);
+    await expect(
+      service.reserve({ shopId: "shop-1", sourceKey: "recovery:expired" }),
+    ).resolves.toMatchObject({ kind: "reserved" });
+    expect(database.$transaction).toHaveBeenCalledTimes(2);
+    expect(transaction.usageReservation.findUnique).toHaveBeenCalledTimes(2);
+    expect(transaction.usageReservation.create).toHaveBeenCalledTimes(1);
+    expect(state.counter.reservedQuantity).toBe(1);
+  });
+
+  it("reuses the durable credit source if a transaction response was lost", async () => {
+    const { service, database, transaction, state } = createHarness();
+    const error = new Prisma.PrismaClientKnownRequestError(
+      "Transaction API error: Transaction not found.",
+      { code: "P2028", clientVersion: "test" },
+    );
+    const input = { shopId: "shop-1", sourceKey: "recovery:lost-result" };
+    // Model a lost transaction result after the exact reservation committed.
+    await service.reserve(input);
+    database.$transaction.mockRejectedValueOnce(error);
+    await expect(service.reserve(input)).resolves.toMatchObject({
+      kind: "already-reserved",
+      reservation: { id: "reservation-1" },
+    });
+    expect(database.$transaction).toHaveBeenCalledTimes(3);
+    expect(transaction.usageReservation.create).toHaveBeenCalledTimes(1);
+    expect(state.counter.reservedQuantity).toBe(1);
+  });
+
   it("replays the winning same-source reservation after a P2002 loser conflict", async () => {
     const { service, database, transaction, state } = createHarness();
     const conflict = new Prisma.PrismaClientKnownRequestError(

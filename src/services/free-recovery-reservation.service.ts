@@ -527,6 +527,7 @@ export class FreeRecoveryReservationService {
     return withRecoveryReservationRetry({
       operation,
       maxRetries: this.maxRetries,
+      operationName: "free-recovery-reservation",
       createRetryLimitError: (message) =>
         new FreeRecoveryReservationError(message),
     });

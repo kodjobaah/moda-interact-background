@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { setTimeout as delay } from "node:timers/promises";
-import { isRecoveryReservationRetryableConflict } from "../recovery-reservation/reservation-lifecycle.js";
+import { isRecoveryReservationRetryableConflict } from "../recovery-reservation/transaction-conflicts.js";
 import { initialOutreachDiagnostic } from "./error-diagnostic.js";
 
 /** Only use for database-only, replayable owners. Never wrap provider calls,

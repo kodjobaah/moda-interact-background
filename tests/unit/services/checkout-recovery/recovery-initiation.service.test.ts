@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   attempt: {
     getOrCreate: vi.fn(),
     markStatus: vi.fn(),
+    markInitialFailureIfOpen: vi.fn(),
     markWaitingAfterConfirmedSend: vi.fn(),
   },
   initialOutreachFinalizer: { finalizeConfirmedInitial: vi.fn() },
@@ -270,6 +271,7 @@ beforeEach(() => {
   });
   mocks.attempt.getOrCreate.mockResolvedValue(attempt);
   mocks.attempt.markStatus.mockResolvedValue(undefined);
+  mocks.attempt.markInitialFailureIfOpen.mockResolvedValue({ count: 1 });
   mocks.attempt.markWaitingAfterConfirmedSend.mockResolvedValue({ count: 1 });
   mocks.initialOutreachFinalizer.finalizeConfirmedInitial.mockResolvedValue({
     outcome: "created",
@@ -821,6 +823,52 @@ describe("RecoveryInitiationService", () => {
         failureCode: "PROVIDER_FAILURE",
       },
     );
+  });
+
+  it.each([0, 1])(
+    "records a final refusal only through the guarded attempt transition (count=%s)",
+    async (count) => {
+      mocks.outbound.resumeInitialTemplate.mockResolvedValue({
+        kind: "suppressed",
+        reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+      });
+      mocks.attempt.markInitialFailureIfOpen.mockResolvedValue({ count });
+      const { service, billing } = createInitiation();
+
+      await expect(service.handleCheckoutCreated(event)).resolves.toEqual(
+        recovery,
+      );
+      expect(billing.releaseBeforeProvider).toHaveBeenCalledWith(admission);
+      expect(mocks.attempt.markInitialFailureIfOpen).toHaveBeenCalledOnce();
+      expect(mocks.attempt.markInitialFailureIfOpen).toHaveBeenCalledWith({
+        shopId: recovery.shopId,
+        recoveryId: recovery.id,
+        outreachAttemptId: attempt.id,
+        reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+      });
+      expect(mocks.attempt.markStatus).not.toHaveBeenCalled();
+      expect(billing.settleConfirmedInitialOutreach).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains the ordinary failure transition when reservation itself is refused", async () => {
+    mocks.outbound.reserve.mockResolvedValue({
+      kind: "suppressed",
+      reason: "normal-cap-reached",
+    });
+    const { service, billing } = createInitiation();
+
+    await service.handleCheckoutCreated(event);
+
+    expect(billing.releaseBeforeProvider).toHaveBeenCalledWith(admission);
+    expect(mocks.outbound.resumeInitialTemplate).not.toHaveBeenCalled();
+    expect(mocks.attempt.markInitialFailureIfOpen).toHaveBeenCalledWith({
+      shopId: recovery.shopId,
+      recoveryId: recovery.id,
+      outreachAttemptId: attempt.id,
+      reason: "normal-cap-reached",
+    });
+    expect(mocks.attempt.markStatus).not.toHaveBeenCalled();
   });
 
   it("finalizes a duplicate only when its durable message is confirmed", async () => {

@@ -127,6 +127,7 @@ export function mockShopifyInitialOutreachCatalogue(line: {
   variantId: string;
   title: string;
   price: string;
+  selectedOptions?: ReadonlyArray<{ name: string; value: string }>;
 }) {
   requireDisposableInfrastructure();
   vi.stubEnv("COMMERCE_MCP_URL", "http://127.0.0.1:1/api/mcp");
@@ -175,6 +176,9 @@ export function mockShopifyInitialOutreachCatalogue(line: {
           productId: line.productId,
           variantId: line.variantId,
           title: line.title,
+          ...(line.selectedOptions !== undefined
+            ? { selectedOptions: line.selectedOptions }
+            : {}),
           unitPrice: line.price,
           currency: "GBP",
           available: true,

@@ -755,6 +755,7 @@ export class PaidIncludedRecoveryReservationService {
     return withRecoveryReservationRetry({
       operation,
       maxRetries: this.maxRetries,
+      operationName: "paid-included-recovery-reservation",
       createRetryLimitError: (message) =>
         new PaidIncludedRecoveryReservationError(message),
     });

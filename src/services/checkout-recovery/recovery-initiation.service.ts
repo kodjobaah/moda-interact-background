@@ -1050,8 +1050,17 @@ export class RecoveryInitiationService {
         }
       }
       await this.billingService.releaseBeforeProvider(billingAdmission);
-      await recoveryOutreachAttemptService.markStatus(attempt.id, "FAILED", {
-        failureCode: result.reason,
+      // The final send boundary may already have closed and linked a durable
+      // refusal. Preserve that authoritative disposition for replay and repair.
+      const updated =
+        await recoveryOutreachAttemptService.markInitialFailureIfOpen({
+          ...initialScope,
+          reason: result.reason,
+        });
+      this.logProgressOutcome("recovery.initial_outreach.send_refused", {
+        ...initialScope,
+        reason: result.reason,
+        attemptFailureWritten: updated.count === 1,
       });
       return recovery;
     }

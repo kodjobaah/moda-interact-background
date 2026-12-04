@@ -569,6 +569,7 @@ export class PromotionalRecoveryReservationService {
     return withRecoveryReservationRetry({
       operation,
       maxRetries: this.maxRetries,
+      operationName: "promotional-recovery-reservation",
       createRetryLimitError: (message) =>
         new PromotionalRecoveryReservationError(message),
     });

@@ -30,7 +30,10 @@ import type {
   OutboundAdmissionResult,
 } from "./outbound-whatsapp-admission.types.js";
 
-const MAX_TRANSACTION_RETRIES = 3;
+import {
+  DEFAULT_RECOVERY_RESERVATION_TRANSACTION_RETRIES,
+  withRecoveryReservationRetry,
+} from "../recovery-reservation/reservation-lifecycle.js";
 import { PENDING_AUTOMATED_WHATSAPP_CONTENT as PENDING_CONTENT } from "./outbound-whatsapp-admission.types.js";
 
 type AdmissionDatabase = Pick<
@@ -58,7 +61,7 @@ export class OutboundAdmissionReservationService {
     private readonly database: AdmissionDatabase = prisma,
     createPolicyResolver: PolicyResolverFactory = (client) =>
       new EffectiveBillingPolicyResolver(client),
-    private readonly maxRetries = MAX_TRANSACTION_RETRIES,
+    private readonly maxRetries = DEFAULT_RECOVERY_RESERVATION_TRANSACTION_RETRIES,
     createPostContractPolicyResolver: PostContractPolicyResolverFactory = (
       client,
     ) => new PostContractRecoveryPolicyResolver(client),
@@ -602,21 +605,12 @@ export class OutboundAdmissionReservationService {
   }
 
   private async withRetry<T>(operation: () => Promise<T>): Promise<T> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < this.maxRetries; attempt += 1) {
-      try {
-        return await operation();
-      } catch (error) {
-        lastError = error;
-        if (
-          !isSerializationConflict(error) ||
-          attempt === this.maxRetries - 1
-        ) {
-          throw error;
-        }
-      }
-    }
-    throw lastError;
+    return withRecoveryReservationRetry({
+      operation,
+      maxRetries: this.maxRetries,
+      operationName: "outbound-admission-reservation",
+      createRetryLimitError: (message) => new Error(message),
+    });
   }
 }
 
@@ -641,11 +635,4 @@ function validateInput(input: OutboundAdmissionInput): void {
       "Outbound WhatsApp admission requires shopId, conversationId and idempotencyKey",
     );
   }
-}
-
-function isSerializationConflict(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === "P2034"
-  );
 }

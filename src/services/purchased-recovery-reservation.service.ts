@@ -638,6 +638,7 @@ export class PurchasedRecoveryReservationService {
     return withRecoveryReservationRetry({
       operation,
       maxRetries: this.maxRetries,
+      operationName: "purchased-recovery-reservation",
       createRetryLimitError: (message) =>
         new PurchasedRecoveryReservationError(message),
     });

@@ -221,6 +221,97 @@ describe("recovery reservation lifecycle primitives", () => {
     expect(operation).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    "Transaction API error: Transaction not found.",
+    "Transaction already closed: A batch query cannot be executed on an expired transaction. The timeout for this transaction was 5000 ms, however 6113 ms passed since the start of the transaction.",
+  ])("replays a recognized closed transaction in a fresh operation: %s", async (message) => {
+    const error = new Prisma.PrismaClientKnownRequestError(message, {
+      code: "P2028",
+      clientVersion: "test",
+    });
+    const operation = vi
+      .fn()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce("reserved");
+    const retryLogger = { warn: vi.fn(), error: vi.fn() };
+    await expect(
+      withRecoveryReservationRetry({
+        operation,
+        maxRetries: 3,
+        createRetryLimitError: createError,
+        operationName: "test-reservation",
+        retryLogger,
+      }),
+    ).resolves.toBe("reserved");
+    expect(operation).toHaveBeenCalledTimes(2);
+    expect(retryLogger.warn).toHaveBeenCalledWith(
+      "recovery.reservation.transaction_retry",
+      expect.objectContaining({
+        operation: "test-reservation",
+        transactionAttempt: 1,
+        maxAttempts: 3,
+        transactionFailureKind: expect.stringMatching(/not-found|expired/),
+        sourceError: expect.objectContaining({ code: "P2028" }),
+        retryBackoffMs: expect.any(Number),
+      }),
+    );
+    expect(retryLogger.error).not.toHaveBeenCalled();
+  });
+
+  it("preserves the exact final P2028 and logs the timeout rather than suppressing delivery", async () => {
+    const expired = new Prisma.PrismaClientKnownRequestError(
+      "Transaction already closed: A batch query cannot be executed on an expired transaction. The timeout for this transaction was 5000 ms, however 6113 ms passed since the start of the transaction.",
+      { code: "P2028", clientVersion: "test" },
+    );
+    const operation = vi.fn().mockRejectedValue(expired);
+    const retryLogger = { warn: vi.fn(), error: vi.fn() };
+    await expect(
+      withRecoveryReservationRetry({
+        operation,
+        maxRetries: 2,
+        createRetryLimitError: createError,
+        retryLogger,
+      }),
+    ).rejects.toBe(expired);
+    expect(operation).toHaveBeenCalledTimes(2);
+    expect(retryLogger.warn).toHaveBeenCalledTimes(1);
+    expect(retryLogger.error).toHaveBeenCalledWith(
+      "recovery.reservation.transaction_retry_exhausted",
+      expect.objectContaining({
+        transactionAttempt: 2,
+        prismaTimeoutMs: 5000,
+        prismaElapsedMs: 6113,
+        sourceError: expect.objectContaining({ code: "P2028" }),
+      }),
+    );
+  });
+
+  it("does not replay unrecognized P2028 or integrity violations", async () => {
+    for (const error of [
+      new Prisma.PrismaClientKnownRequestError(
+        "unsupported transaction operation",
+        { code: "P2028", clientVersion: "test" },
+      ),
+      new Prisma.PrismaClientKnownRequestError("foreign key violation", {
+        code: "P2003",
+        clientVersion: "test",
+      }),
+    ]) {
+      const operation = vi.fn().mockRejectedValue(error);
+      const retryLogger = { warn: vi.fn(), error: vi.fn() };
+      await expect(
+        withRecoveryReservationRetry({
+          operation,
+          maxRetries: 3,
+          createRetryLimitError: createError,
+          retryLogger,
+        }),
+      ).rejects.toBe(error);
+      expect(operation).toHaveBeenCalledTimes(1);
+      expect(retryLogger.warn).not.toHaveBeenCalled();
+    }
+  });
+
   it("preserves the caller-specific retry-limit error when retries are disabled", async () => {
     await expect(
       withRecoveryReservationRetry({
