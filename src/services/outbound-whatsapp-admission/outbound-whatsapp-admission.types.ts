@@ -1,4 +1,5 @@
 import type { MessageSenderType } from "@prisma/client";
+import type { DeliveryOutcome } from "./outbound-message-delivery/delivery-outcome.js";
 
 export type OutboundAdmissionInput = {
   shopId: string;
@@ -25,8 +26,13 @@ export type OutboundAdmissionResult =
       terminal: boolean;
       deliveryState?: "pending";
       executionScope?: "general" | "recovery";
+      deliveryOutcome?: DeliveryOutcome;
     }
-  | { kind: "suppressed"; reason: OutboundSuppressionReason };
+  | {
+      kind: "suppressed";
+      reason: OutboundSuppressionReason;
+      deliveryOutcome?: DeliveryOutcome;
+    };
 
 export type OutboundSuppressionReason =
   | import("../../domain/recovery-recipient-retry-window.js").RecipientRetryDeferral

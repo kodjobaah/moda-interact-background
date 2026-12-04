@@ -1,6 +1,7 @@
 import { isRecipientRetryDeferral } from "../../../domain/recovery-recipient-retry-window.js";
 import type { OutboundSuppressionReason } from "../outbound-whatsapp-admission.types.js";
 import type { SuppressedOutbound } from "./contracts.js";
+import { suppressed } from "./delivery-outcome.js";
 import type { DeliveryContext } from "./dependencies.js";
 
 type FinalPermitScope =
@@ -47,8 +48,9 @@ export async function resolveFinalPermitRefusal(
   messageId: string,
   reason: string,
   scope: FinalPermitScope,
+  sourceReasonCode?: string,
 ): Promise<SuppressedOutbound> {
   const policy = classifyFinalPermitRefusal(reason, scope);
   if (policy.cleanupPrepared) await ctx.failPrepared(messageId);
-  return { kind: "suppressed", reason: policy.reason };
+  return suppressed(policy.reason, sourceReasonCode ?? reason, "final_permit");
 }

@@ -274,7 +274,11 @@ describe("scoped initial template diagnostics", () => {
         ...wooScope,
         attemptId,
       }),
-    ).resolves.toEqual({ kind: "suppressed", reason });
+    ).resolves.toMatchObject({
+      kind: "suppressed",
+      reason,
+      deliveryOutcome: { disposition: "DEFERRED", reasonCode: reason },
+    });
     expect(fail).not.toHaveBeenCalled();
     expect(test.providerMock.sendWhatsAppTemplate).not.toHaveBeenCalled();
     expect(test.database.usageEvent.deleteMany).not.toHaveBeenCalled();
@@ -324,7 +328,11 @@ describe("scoped initial template diagnostics", () => {
           recoveryCreditSourceKey: "fixture-credit",
         },
       ),
-    ).resolves.toEqual({ kind: "suppressed", reason });
+    ).resolves.toMatchObject({
+      kind: "suppressed",
+      reason,
+      deliveryOutcome: { disposition: "DEFERRED", reasonCode: reason },
+    });
     expect(fail).not.toHaveBeenCalled();
     expect(test.providerMock.sendWhatsAppTemplate).not.toHaveBeenCalled();
     expect(test.database.usageEvent.deleteMany).not.toHaveBeenCalled();
@@ -485,9 +493,13 @@ describe("OutboundMessageDeliveryService", () => {
       }),
     );
     expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
-    expect(decision).toEqual({
+    expect(decision).toMatchObject({
       kind: "suppressed",
       reason: "conversation-invalid",
+      deliveryOutcome: {
+        disposition: "PROHIBITED",
+        reasonCode: "MODERATION_BLOCKED",
+      },
     });
     expect(test.database.conversationMessage.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -557,7 +569,14 @@ describe("OutboundMessageDeliveryService", () => {
         to: "+447400123456",
         text: "Don't send this",
       }),
-    ).resolves.toEqual({ kind: "suppressed", reason: "conversation-invalid" });
+    ).resolves.toMatchObject({
+      kind: "suppressed",
+      reason: "conversation-invalid",
+      deliveryOutcome: {
+        reasonCode: "local-no-contact",
+        disposition: "PROHIBITED",
+      },
+    });
     expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
     expect(
       test.transaction.conversationMessage.updateMany,
@@ -649,7 +668,14 @@ describe("OutboundMessageDeliveryService", () => {
               templateName: "changed",
               languageCode: "en",
             });
-      expect(result).toEqual({ kind: "suppressed", reason: "duplicate" });
+      expect(result).toMatchObject({
+        kind: "suppressed",
+        reason: "duplicate",
+        deliveryOutcome: {
+          disposition: "RECONCILE",
+          providerDispatchState: "UNKNOWN",
+        },
+      });
       expect(test.database.conversationMessage.update).not.toHaveBeenCalled();
       expect(test.database.usageEvent.deleteMany).not.toHaveBeenCalled();
       expect(test.moderationMock.assessText).not.toHaveBeenCalled();
@@ -672,7 +698,14 @@ describe("OutboundMessageDeliveryService", () => {
         to: "+447400123456",
         text: "Prepared text",
       }),
-    ).toEqual({ kind: "suppressed", reason: "duplicate" });
+    ).toMatchObject({
+      kind: "suppressed",
+      reason: "duplicate",
+      deliveryOutcome: {
+        reasonCode: "already-admitted-or-sent",
+        disposition: "RECONCILE",
+      },
+    });
     expect(generalFence.admitFinalSend).toHaveBeenCalledOnce();
     expect(test.database.usageEvent.deleteMany).not.toHaveBeenCalled();
     expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
@@ -718,7 +751,14 @@ describe("OutboundMessageDeliveryService", () => {
         to: "+447400123456",
         text: "Stale response",
       }),
-    ).toEqual({ kind: "suppressed", reason: "duplicate" });
+    ).toMatchObject({
+      kind: "suppressed",
+      reason: "duplicate",
+      deliveryOutcome: {
+        reasonCode: "PREPARATION_WRITE_REFUSED",
+        disposition: "RECONCILE",
+      },
+    });
     expect(test.database.usageEvent.deleteMany).not.toHaveBeenCalled();
     expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
   });
@@ -844,7 +884,14 @@ describe("OutboundMessageDeliveryService", () => {
         to: "+15551234567",
         text: "Recovery reply",
       }),
-    ).resolves.toEqual({ kind: "suppressed", reason: "conversation-invalid" });
+    ).resolves.toMatchObject({
+      kind: "suppressed",
+      reason: "conversation-invalid",
+      deliveryOutcome: {
+        reasonCode: "RECOVERY_OWNER_UNAVAILABLE",
+        disposition: "REPAIR_REQUIRED",
+      },
+    });
     expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
   });
 
@@ -1092,7 +1139,14 @@ describe("OutboundMessageDeliveryService", () => {
         to: "+15551234567",
         text: "Hello",
       }),
-    ).resolves.toEqual({ kind: "suppressed", reason: "subscription-frozen" });
+    ).resolves.toMatchObject({
+      kind: "suppressed",
+      reason: "subscription-frozen",
+      deliveryOutcome: {
+        disposition: "DEFERRED",
+        reasonCode: "SUBSCRIPTION_FROZEN",
+      },
+    });
 
     expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
     expect(
@@ -1125,7 +1179,14 @@ describe("OutboundMessageDeliveryService", () => {
         templateName: "recovery",
         languageCode: "en",
       }),
-    ).resolves.toEqual({ kind: "suppressed", reason: "contract-required" });
+    ).resolves.toMatchObject({
+      kind: "suppressed",
+      reason: "contract-required",
+      deliveryOutcome: {
+        disposition: "DEFERRED",
+        reasonCode: "CONTRACT_REQUIRED",
+      },
+    });
 
     expect(test.providerMock.sendWhatsAppTemplate).not.toHaveBeenCalled();
     expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();

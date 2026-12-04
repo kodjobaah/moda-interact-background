@@ -50,7 +50,7 @@ async function createRecoveryTurnBoundary(
     update: { aiResponseDelayMinutes: options.delayMinutes },
   });
   await f.changeOwner("HUMAN", "AI", 1);
-  await f.addInitialOutreach();
+  const allowance = await f.addFundedInitialAllowance();
   const conversation = new ConversationService();
   const inbound = await conversation.receiveMessage({
     conversationId: f.conversationId,
@@ -100,6 +100,7 @@ async function createRecoveryTurnBoundary(
             senderType: "AGENT",
             status: "PENDING",
             content: "Pending model reply",
+            allowanceBlockId: allowance.id,
           },
         });
         return {
@@ -258,7 +259,9 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
   }, 120_000);
 
   it("live AI outbound sender refuses an old revision even after takeover and Resume AI", async () => {
-    const f = await humanDispatchFixture("stale-ai-reply");
+    const f = await humanDispatchFixture("stale-ai-reply", {
+      pooledSender: true,
+    });
     try {
       // AI turn starts at revision 2. HUMAN takes over at 3; Resume AI at 4
       // must not revive the response generated under revision 2.
@@ -298,9 +301,13 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
         text: "Stale model answer",
         expectedControlRevision: originalRevision,
       });
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         kind: "suppressed",
         reason: "conversation-invalid",
+        deliveryOutcome: {
+          disposition: "SUPERSEDED",
+          reasonCode: "stale-control-revision",
+        },
       });
       expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
       expect(f.durableEligibility).not.toHaveBeenCalled();
@@ -317,7 +324,9 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
   }, 60_000);
 
   it("keeps the recovery AI deadline frozen across newer inbound and executes only when due", async () => {
-    const f = await humanDispatchFixture("bg002-recovery-delay");
+    const f = await humanDispatchFixture("bg002-recovery-delay", {
+      pooledSender: true,
+    });
     const turn = await createRecoveryTurnBoundary(f, { delayMinutes: 1 });
     try {
       const acceleratedDeadline = new Date(Date.now() + 3_000);
@@ -374,7 +383,9 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
   }, 45_000);
 
   it("rejects a recovery permit when newer inbound commits during the final ownership await", async () => {
-    const f = await humanDispatchFixture("bg002-final-inbound-fence");
+    const f = await humanDispatchFixture("bg002-final-inbound-fence", {
+      pooledSender: true,
+    });
     let releaseFinalCheck!: () => void;
     let signalFinalCheck!: () => void;
     const finalCheck = new Promise<void>((resolve) => {
@@ -407,7 +418,12 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
         conversationId: f.conversationId,
         observedVersion: turn.inbound.version,
       });
-      await finalCheck;
+      await Promise.race([
+        finalCheck,
+        processing.then(() => {
+          throw new Error("Turn completed before the expected race boundary");
+        }),
+      ]);
       const newer = await turn.conversation.receiveMessage({
         conversationId: f.conversationId,
         providerMessageId: `arch054-racing-inbound-${randomUUID()}`,
@@ -442,7 +458,9 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
   }, 60_000);
 
   it("rejects a recovery permit when newer inbound commits during outbound moderation", async () => {
-    const f = await humanDispatchFixture("bg002-moderation-inbound-fence");
+    const f = await humanDispatchFixture("bg002-moderation-inbound-fence", {
+      pooledSender: true,
+    });
     let releaseModeration!: () => void;
     let signalModeration!: () => void;
     const moderationReached = new Promise<void>((resolve) => {
@@ -466,7 +484,12 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
         conversationId: f.conversationId,
         observedVersion: turn.inbound.version,
       });
-      await moderationReached;
+      await Promise.race([
+        moderationReached,
+        processing.then(() => {
+          throw new Error("Turn completed before the expected race boundary");
+        }),
+      ]);
       const newer = await turn.conversation.receiveMessage({
         conversationId: f.conversationId,
         providerMessageId: `arch054-moderation-inbound-${randomUUID()}`,
@@ -496,7 +519,9 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
   }, 60_000);
 
   it("keeps a permit that commits before a later inbound message", async () => {
-    const f = await humanDispatchFixture("bg002-permit-wins-inbound-race");
+    const f = await humanDispatchFixture("bg002-permit-wins-inbound-race", {
+      pooledSender: true,
+    });
     let releaseProvider!: () => void;
     let signalProvider!: () => void;
     const providerReached = new Promise<void>((resolve) => {
@@ -516,7 +541,12 @@ suite("ARCH-040 HUMAN and AI control handover regression", () => {
         conversationId: f.conversationId,
         observedVersion: turn.inbound.version,
       });
-      await providerReached;
+      await Promise.race([
+        providerReached,
+        processing.then(() => {
+          throw new Error("Turn completed before the expected race boundary");
+        }),
+      ]);
       const prepared = await f.db.conversationMessage.findFirstOrThrow({
         where: {
           conversationId: f.conversationId,

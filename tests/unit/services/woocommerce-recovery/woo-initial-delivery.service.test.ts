@@ -188,7 +188,11 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
           template,
           wooScope,
         ),
-      ).toEqual({ kind: "suppressed", reason });
+      ).toMatchObject({
+        kind: "suppressed",
+        reason,
+        deliveryOutcome: { reasonCode: reason },
+      });
       expect(f.admitFinalSend).toHaveBeenCalledOnce();
       expect(f.sendWhatsAppTemplate).not.toHaveBeenCalled();
       expect(f.failPrepared).toHaveBeenCalledWith("message-1");
@@ -226,7 +230,14 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
         template,
         wooScope,
       ),
-    ).toEqual({ kind: "suppressed", reason: "duplicate" });
+    ).toMatchObject({
+      kind: "suppressed",
+      reason: "duplicate",
+      deliveryOutcome: {
+        disposition: "RECONCILE",
+        reasonCode: "already-admitted-or-sent",
+      },
+    });
     expect(f.failPrepared).not.toHaveBeenCalled();
     expect(f.sendWhatsAppTemplate).not.toHaveBeenCalled();
   });
@@ -274,9 +285,10 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
       template,
       wooScope,
     );
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       kind: "suppressed",
       reason: "normal-cap-reached",
+      deliveryOutcome: { reasonCode: "normal-cap-reached" },
     });
     expect(f.failPrepared).toHaveBeenCalled();
     expect(f.sendWhatsAppTemplate).not.toHaveBeenCalled();
@@ -306,9 +318,13 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
       to: template.to,
       text: "Merchant reply",
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       kind: "suppressed",
       reason: "conversation-invalid",
+      deliveryOutcome: {
+        disposition: "PROHIBITED",
+        reasonCode: "local-no-contact",
+      },
     });
     expect(f.generalFence.admitFinalSend).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -337,9 +353,13 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
       text: "AI recovery reply",
       expectedControlRevision: 3,
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       kind: "suppressed",
       reason: "conversation-invalid",
+      deliveryOutcome: {
+        disposition: "PROHIBITED",
+        reasonCode: "local-no-contact",
+      },
     });
     expect(f.recoveryFence.admitFinalSend).toHaveBeenCalledWith(
       expect.objectContaining({

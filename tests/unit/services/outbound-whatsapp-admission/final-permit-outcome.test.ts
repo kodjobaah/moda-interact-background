@@ -70,7 +70,11 @@ describe("final permit refusal compatibility", () => {
             reason,
             scope,
           ),
-        ).resolves.toEqual({ kind: "suppressed", reason: outwardReason });
+        ).resolves.toMatchObject({
+          kind: "suppressed",
+          reason: outwardReason,
+          deliveryOutcome: { reasonCode: reason, stage: "final_permit" },
+        });
         if (cleanup) {
           expect(failPrepared).toHaveBeenCalledExactlyOnceWith("message-1");
         } else {

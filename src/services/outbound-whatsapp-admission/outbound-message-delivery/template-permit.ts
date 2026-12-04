@@ -3,6 +3,7 @@ import type { SenderPermit, TemplateDispatchState } from "./contracts.js";
 import type { DeliveryContext } from "./dependencies.js";
 import { deliveryLogger } from "./logging.js";
 import { fenceProviderSend } from "./final-admission.js";
+import { classifyRefusal } from "./delivery-outcome.js";
 import { resolveFinalPermitRefusal } from "./final-permit-outcome.js";
 
 export async function admitTemplateDispatch(
@@ -65,6 +66,7 @@ export async function admitTemplateDispatch(
           ...retry,
           stage: "woo_final_permit",
           reason: permit.reason,
+          deliveryOutcome: classifyRefusal(permit.reason, "final_permit"),
         });
       return resolveFinalPermitRefusal(
         ctx,
@@ -143,6 +145,7 @@ export async function admitTemplateDispatch(
           ...retry,
           stage: "shopify_final_permit",
           reason: fenced.reason,
+          deliveryOutcome: fenced.deliveryOutcome,
         });
       return fenced;
     }

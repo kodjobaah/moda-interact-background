@@ -1,8 +1,12 @@
 import { moderationConfig } from "../../conversation-moderation/moderation-policy.js";
+import { suppressed } from "./delivery-outcome.js";
+import { initialOutreachDiagnostic } from "../../recovery-delivery-retry/error-diagnostic.js";
+import type { SuppressedOutbound } from "./contracts.js";
 import { OutboundPreparationRetryError } from "./contracts.js";
 import type { DeliveryContext } from "./dependencies.js";
 import { deliveryLogger } from "./logging.js";
 
+/** Null means allowed; a refusal preserves its original moderation evidence. */
 export async function approvePreparedOutbound(
   ctx: Pick<DeliveryContext, "database" | "moderation">,
   input: {
@@ -12,7 +16,7 @@ export async function approvePreparedOutbound(
     outboundText: string;
     initial?: boolean;
   },
-): Promise<boolean> {
+): Promise<SuppressedOutbound | null> {
   try {
     const message = await ctx.database.conversationMessage.findUnique({
       where: { id: input.messageId },
@@ -23,7 +27,11 @@ export async function approvePreparedOutbound(
       message.content !== input.outboundText ||
       (message.senderType !== "AGENT" && message.senderType !== "AUTOMATION")
     )
-      return false;
+      return suppressed(
+        "conversation-invalid",
+        "MODERATION_SUBJECT_INVALID",
+        "moderation",
+      );
     const subject = {
       kind:
         message.senderType === "AGENT"
@@ -46,13 +54,34 @@ export async function approvePreparedOutbound(
         outcome.assessmentId,
         outcome.retryAt,
       );
-    return (
+    if (outcome.kind === "retry")
+      return suppressed(
+        "conversation-invalid",
+        "MODERATION_RETRY",
+        "moderation",
+      );
+    if (outcome.kind === "block" || outcome.kind === "review_required")
+      return suppressed(
+        "conversation-invalid",
+        outcome.kind === "block"
+          ? "MODERATION_BLOCKED"
+          : "MODERATION_REVIEW_REQUIRED",
+        "moderation",
+        outcome.reasonCode,
+      );
+    if (
       outcome.kind === "allow" &&
       (await ctx.moderation.requireCurrentAllowance({
         subject,
         effectiveText: input.outboundText,
         policyVersion,
       }))
+    )
+      return null;
+    return suppressed(
+      "conversation-invalid",
+      "MODERATION_ALLOWANCE_STALE",
+      "moderation",
     );
   } catch (error) {
     // Woo technical dependency failures must retry; only an explicit
@@ -62,6 +91,7 @@ export async function approvePreparedOutbound(
         shopId: input.shopId,
         conversationId: input.conversationId,
         errorType: error instanceof Error ? error.name : "unknown",
+        sourceError: initialOutreachDiagnostic(error),
       });
     // A moderation dependency exception is not a customer refusal. Propagate
     // for retry, with the existing pre-permit cleanup in the caller.

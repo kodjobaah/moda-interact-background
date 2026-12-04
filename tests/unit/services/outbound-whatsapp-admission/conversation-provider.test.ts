@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchConversation } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/conversation-provider.js";
+import { deliveryLogger } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/logging.js";
 import { markSent } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/receipt.js";
 
 vi.mock(
   "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/receipt.js",
   () => ({ markSent: vi.fn() }),
+);
+
+vi.mock(
+  "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/logging.js",
+  () => ({ deliveryLogger: { error: vi.fn() } }),
 );
 
 const sender = {
@@ -42,6 +48,7 @@ function fixture() {
 
 beforeEach(() => {
   vi.mocked(markSent).mockReset().mockResolvedValue(undefined);
+  vi.mocked(deliveryLogger.error).mockClear();
 });
 
 describe("conversation provider dispatch", () => {
@@ -54,6 +61,13 @@ describe("conversation provider dispatch", () => {
       messageId: input.messageId,
       terminal: false,
       executionScope: "general",
+      deliveryOutcome: {
+        disposition: "ACCEPTED",
+        nextAction: "TRACK_RECEIPTS",
+        reasonCode: "PROVIDER_ACCEPTED",
+        providerDispatchState: "ACCEPTED",
+        stage: "receipt",
+      },
     });
     expect(provider.sendWhatsAppText).toHaveBeenCalledExactlyOnceWith({
       to: input.to,
@@ -117,6 +131,16 @@ describe("conversation provider dispatch", () => {
       error,
     );
     expect(markSent).not.toHaveBeenCalled();
+    expect(deliveryLogger.error).toHaveBeenCalledWith(
+      "outbound.conversation.send.failed",
+      expect.objectContaining({
+        deliveryOutcome: expect.objectContaining({
+          disposition: "RECONCILE",
+          providerDispatchState: "UNKNOWN",
+        }),
+        sourceError: expect.objectContaining({ message: "provider error" }),
+      }),
+    );
   });
 
   it("propagates reconciliation errors without writing a receipt", async () => {
@@ -128,6 +152,15 @@ describe("conversation provider dispatch", () => {
     afterProviderError.mockRejectedValueOnce(error);
     await expect(dispatchConversation(ctx, input, sender)).rejects.toBe(error);
     expect(markSent).not.toHaveBeenCalled();
+    expect(deliveryLogger.error).toHaveBeenCalledWith(
+      "outbound.conversation.reconciliation.failed",
+      expect.objectContaining({
+        sendError: expect.objectContaining({ message: "provider error" }),
+        reconciliationError: expect.objectContaining({
+          message: "reconciliation error",
+        }),
+      }),
+    );
   });
 
   it("does not classify a receipt failure as a provider rejection", async () => {
@@ -137,5 +170,15 @@ describe("conversation provider dispatch", () => {
     await expect(dispatchConversation(ctx, input, sender)).rejects.toBe(error);
     expect(provider.sendWhatsAppText).toHaveBeenCalledOnce();
     expect(afterProviderError).not.toHaveBeenCalled();
+    expect(deliveryLogger.error).toHaveBeenCalledWith(
+      "outbound.conversation.send.failed",
+      expect.objectContaining({
+        deliveryOutcome: expect.objectContaining({
+          disposition: "RECONCILE",
+          providerDispatchState: "ACCEPTED",
+          reasonCode: "RECEIPT_PERSISTENCE_FAILED",
+        }),
+      }),
+    );
   });
 });

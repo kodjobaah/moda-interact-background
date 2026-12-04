@@ -522,9 +522,10 @@ suite(
             },
             template,
           ),
-        ).toEqual({
+        ).toMatchObject({
           kind: "suppressed",
           reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+          deliveryOutcome: { reasonCode: "TEMPLATE_REGISTRATION_UNAVAILABLE" },
         });
         expect(f.providerHttpRequests).toHaveLength(0);
         expect(aimock.journal()).toHaveLength(0);

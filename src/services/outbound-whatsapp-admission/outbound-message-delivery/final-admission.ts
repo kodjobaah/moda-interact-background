@@ -12,6 +12,7 @@ import type {
 } from "./contracts.js";
 import type { DeliveryContext } from "./dependencies.js";
 import { deliveryLogger } from "./logging.js";
+import { suppressed } from "./delivery-outcome.js";
 import { resolveFinalPermitRefusal } from "./final-permit-outcome.js";
 
 export async function revalidateBeforeProvider(
@@ -29,10 +30,11 @@ export async function revalidateBeforeProvider(
   if (execution.allowed) return null;
 
   await ctx.failPrepared(admission.messageId);
-  return {
-    kind: "suppressed",
-    reason: suppressionReason(execution.reason),
-  };
+  return suppressed(
+    suppressionReason(execution.reason),
+    execution.reason,
+    "eligibility",
+  );
 }
 
 /** Both general and recovery sends must commit a final Shop-ordered permit
@@ -55,21 +57,37 @@ export async function fenceProviderSend(
     input.initialOutreach &&
     ownership?.recoveryId !== input.initialOutreach.recoveryId
   )
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "INITIAL_RECOVERY_OWNERSHIP_MISMATCH",
+      "final_permit",
+    );
   if (!ownership) {
     if (input.deliveryPlan?.kind === "BRAND_IMAGE") {
       await ctx.failPrepared(input.messageId);
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "BRAND_MEDIA_OWNER_UNAVAILABLE",
+        "final_permit",
+      );
     }
     if (input.productContextUpdate) {
       await ctx.failPrepared(input.messageId);
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "PRODUCT_CONTEXT_OWNER_UNAVAILABLE",
+        "final_permit",
+      );
     }
     // A recovery-scoped reservation may not bypass the recovery consent/STOP
     // fence merely because ownership resolution returned no row.
     if (input.executionScope === "recovery") {
       await ctx.failPrepared(input.messageId);
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "RECOVERY_OWNER_UNAVAILABLE",
+        "final_permit",
+      );
     }
     const permit = await ctx.generalFence.admitFinalSend({
       shopId: input.shopId,
@@ -95,6 +113,7 @@ export async function fenceProviderSend(
       input.messageId,
       permit.reason,
       "general",
+      permit.sourceReasonCode,
     );
   }
   const message = await ctx.database.conversationMessage.findUnique({
@@ -106,7 +125,11 @@ export async function fenceProviderSend(
     (message.senderType !== "AGENT" && message.senderType !== "AUTOMATION")
   ) {
     await ctx.failPrepared(input.messageId);
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "PREPARED_MESSAGE_SENDER_INVALID",
+      "final_permit",
+    );
   }
   let proactive: RecoveryMarketingPermit | undefined;
   if (input.template) {
@@ -148,16 +171,17 @@ export async function fenceProviderSend(
         reasonCode: permission.reason,
       });
       await ctx.failPrepared(input.messageId);
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed("conversation-invalid", permission.reason, "consent");
     }
     // BG007's legacy HUMAN sender can still use its own provider verifier
     // until it migrates. Automated recovery *must* carry BG001 registration.
     if (!input.template.registration) {
       await ctx.failPrepared(input.messageId);
-      return {
-        kind: "suppressed",
-        reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
-      };
+      return suppressed(
+        "TEMPLATE_REGISTRATION_UNAVAILABLE",
+        "TEMPLATE_REGISTRATION_UNAVAILABLE",
+        "final_permit",
+      );
     }
     proactive = {
       verifiedCategory: "MARKETING",

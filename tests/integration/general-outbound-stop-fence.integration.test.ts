@@ -1,9 +1,19 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OutboundMessageDeliveryService } from "../../src/services/outbound-whatsapp-admission/outbound-message-delivery.service.js";
 import { GeneralOutboundSendFenceService } from "../../src/services/outbound-whatsapp-admission/general-outbound-send-fence.service.js";
 import { writeLocalStop } from "../../src/services/whatsapp-contact-opt-out/stop-writer.js";
+import { platformConsumerConfiguration } from "../../src/services/platform-configuration/consumers.js";
+import type {
+  BackgroundReadableKey,
+  ConfigurationSnapshot,
+} from "../../src/services/platform-configuration/contracts.js";
+
+const fixtureSender = {
+  providerAccountId: "945001",
+  providerPhoneNumberId: "945002",
+};
 
 const url = process.env.TEST_DATABASE_URL;
 const describeWithDatabase =
@@ -28,6 +38,57 @@ function deferred() {
 describeWithDatabase(
   "ARCH-045 general WhatsApp send / STOP Shop-lock ordering",
   () => {
+    let restoreSenderConfiguration: (() => void) | undefined;
+
+    beforeAll(async () => {
+      const db = new PrismaClient({ datasourceUrl: url! });
+      try {
+        // Keep the real SQL configuration-version and membership checks.
+        // Only the credential reader is fixture-backed, as in the pooled
+        // recovery dispatch integration harness.
+        const row = await db.platformConfiguration.upsert({
+          where: {
+            environment_key: { environment: "test", key: "messaging.sender" },
+          },
+          create: {
+            environment: "test",
+            key: "messaging.sender",
+            value: { fixture: true },
+          },
+          update: {},
+        });
+        const readConfiguration = platformConsumerConfiguration.read.bind(
+          platformConsumerConfiguration,
+        );
+        const senderRead = vi
+          .spyOn(platformConsumerConfiguration, "read")
+          .mockImplementation(
+            async <K extends BackgroundReadableKey>(
+              key: K,
+            ): Promise<ConfigurationSnapshot<K>> => {
+              if (key === "messaging.sender") {
+                return {
+                  key,
+                  rowId: row.id,
+                  version: row.version,
+                  value: {
+                    accessToken: "disposable-stop-fence-fixture",
+                    businessAccountId: fixtureSender.providerAccountId,
+                    phoneNumberId: fixtureSender.providerPhoneNumberId,
+                  },
+                } as ConfigurationSnapshot<K>;
+              }
+              return readConfiguration(key);
+            },
+          );
+        restoreSenderConfiguration = () => senderRead.mockRestore();
+      } finally {
+        await db.$disconnect();
+      }
+    });
+
+    afterAll(() => restoreSenderConfiguration?.());
+
     it.each(["text", "template"])(
       "does not dispatch a general %s after STOP commits first",
       async (kind) => {
@@ -157,7 +218,12 @@ describeWithDatabase(
             at: new Date(),
           });
           operations.push(stop);
-          await stopLockedShop.promise;
+          await Promise.race([
+            stopLockedShop.promise,
+            stop.then(() => {
+              throw new Error("STOP completed before acquiring the Shop lock");
+            }),
+          ]);
 
           const admission = {
             kind: "admitted" as const,
@@ -180,15 +246,24 @@ describeWithDatabase(
                   languageCode: "en",
                 });
           operations.push(send);
-          await sendAttemptedShopLock.promise;
+          await Promise.race([
+            sendAttemptedShopLock.promise,
+            send.then(() => {
+              throw new Error("Send completed before attempting the Shop lock");
+            }),
+          ]);
           // The provider is not called while STOP still holds the Shop row.
           expect(provider.sendWhatsAppText).not.toHaveBeenCalled();
           expect(provider.sendWhatsAppTemplate).not.toHaveBeenCalled();
           releaseStop.resolve();
           expect((await stop).changed).toBe(1);
-          expect(await send).toEqual({
+          expect(await send).toMatchObject({
             kind: "suppressed",
             reason: "conversation-invalid",
+            deliveryOutcome: {
+              disposition: "PROHIBITED",
+              reasonCode: "local-no-contact",
+            },
           });
           expect(provider.sendWhatsAppText).not.toHaveBeenCalled();
           expect(provider.sendWhatsAppTemplate).not.toHaveBeenCalled();
@@ -267,6 +342,7 @@ describeWithDatabase(
         ).toEqual({
           kind: "suppressed",
           reason: "invalid-scope",
+          sourceReasonCode: "GENERAL_PREPARED_CONTENT_CHANGED",
         });
         expect(
           (
@@ -275,7 +351,10 @@ describeWithDatabase(
             })
           ).providerDispatchKey,
         ).toBeNull();
-        expect(await fence.admitFinalSend(input)).toEqual({ kind: "admitted" });
+        expect(await fence.admitFinalSend(input)).toEqual({
+          kind: "admitted",
+          sender: fixtureSender,
+        });
         const admitted = await db.conversationMessage.findUniqueOrThrow({
           where: { id: message.id },
         });
@@ -326,7 +405,14 @@ describeWithDatabase(
             to: phone,
             text: "Unapproved retry body",
           }),
-        ).toEqual({ kind: "suppressed", reason: "duplicate" });
+        ).toMatchObject({
+          kind: "suppressed",
+          reason: "duplicate",
+          deliveryOutcome: {
+            disposition: "RECONCILE",
+            providerDispatchState: "UNKNOWN",
+          },
+        });
         expect(provider.sendWhatsAppText).not.toHaveBeenCalled();
         expect(provider.sendWhatsAppTemplate).not.toHaveBeenCalled();
         expect(

@@ -32,6 +32,8 @@ import {
 import { approvePreparedOutbound } from "./moderation.js";
 import { revalidateBeforeProvider } from "./final-admission.js";
 import { admitTemplateDispatch } from "./template-permit.js";
+import { suppressed } from "./delivery-outcome.js";
+import type { SuppressedOutbound } from "./contracts.js";
 import { dispatchTemplate } from "./template-provider.js";
 
 function describeTemplateDispatch(
@@ -99,14 +101,22 @@ export async function sendPreparedTemplateInternal(
       !input.recoveryCreditSourceKey ||
       admission.executionScope !== "recovery")
   )
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "INITIAL_ADMISSION_SCOPE_INVALID",
+      "preparation",
+    );
   if (await hasCompletedPreparation(ctx, admission.messageId))
-    return { kind: "suppressed", reason: "duplicate" };
+    return suppressed("duplicate", "duplicate", "preparation");
   // The Woo initial recovery MUST send an approved Marketing template. Never
   // substitute the hard-limit terminal TEXT message on this path.
   if (initial && admission.terminal) {
     await ctx.failPrepared(admission.messageId);
-    return { kind: "suppressed", reason: "normal-cap-reached" };
+    return suppressed(
+      "normal-cap-reached",
+      "normal-cap-reached",
+      "eligibility",
+    );
   }
   const suppression = await revalidateBeforeProvider(ctx, admission);
   if (suppression) return suppression;
@@ -118,10 +128,11 @@ export async function sendPreparedTemplateInternal(
     !input.templateRegistration
   ) {
     await ctx.failPrepared(admission.messageId);
-    return {
-      kind: "suppressed",
-      reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
-    };
+    return suppressed(
+      "TEMPLATE_REGISTRATION_UNAVAILABLE",
+      "TEMPLATE_REGISTRATION_UNAVAILABLE",
+      "preparation",
+    );
   }
   if (
     input.templateRegistration &&
@@ -132,10 +143,11 @@ export async function sendPreparedTemplateInternal(
         (await ctx.getProviderAccountId()))
   ) {
     await ctx.failPrepared(admission.messageId);
-    return {
-      kind: "suppressed",
-      reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
-    };
+    return suppressed(
+      "TEMPLATE_REGISTRATION_UNAVAILABLE",
+      "TEMPLATE_REGISTRATION_IDENTITY_MISMATCH",
+      "preparation",
+    );
   }
   // DATABASE-005 has no structured automated-template columns: persist the
   // *exact* deterministic template/parameter input as the prepared message
@@ -156,7 +168,11 @@ export async function sendPreparedTemplateInternal(
     : null;
   if (frozenNotice === "INVALID") {
     await ctx.failPrepared(admission.messageId);
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "FROZEN_NOTICE_INVALID",
+      "preparation",
+    );
   }
   if (frozenNotice) {
     outboundText = frozenNotice.body;
@@ -179,7 +195,11 @@ export async function sendPreparedTemplateInternal(
     );
     if (preparedTerminal === null) {
       await ctx.failPrepared(admission.messageId);
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "RECOVERY_FREEFORM_PREPARATION_UNAVAILABLE",
+        "preparation",
+      );
     }
     outboundText = preparedTerminal.body;
     recoveryShopHeader = preparedTerminal.recoveryShopHeader;
@@ -227,7 +247,11 @@ export async function sendPreparedTemplateInternal(
       !(await frozenBrandPlanCurrent(noticePlan, ctx.logoResolver))
     ) {
       await ctx.failPrepared(admission.messageId);
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "BRAND_MEDIA_STALE",
+        "preparation",
+      );
     }
   }
   if (!admission.terminal) {
@@ -238,9 +262,10 @@ export async function sendPreparedTemplateInternal(
       deliveryLogger.error("outbound.template.preparation.failed", {
         ...identity,
         stage: "preparation",
-        ...(initial
-          ? { sourceError: initialOutreachDiagnostic(error) }
-          : { errorType: error instanceof Error ? error.name : "unknown" }),
+        ...(!initial
+          ? { errorType: error instanceof Error ? error.name : "unknown" }
+          : {}),
+        sourceError: initialOutreachDiagnostic(error),
       });
       // Known local validation failures are refusals, not retryable provider
       // faults. Unexpected exceptions are always logged and propagated so
@@ -258,7 +283,11 @@ export async function sendPreparedTemplateInternal(
           "automated_template_input_too_large",
         ].includes(error.message);
       if (wooScope || !invalidTemplateInput) throw error;
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        error instanceof Error ? error.message : "TEMPLATE_PREPARATION_INVALID",
+        "preparation",
+      );
     }
   }
   if (
@@ -272,10 +301,10 @@ export async function sendPreparedTemplateInternal(
       noticePolicy,
     ))
   )
-    return { kind: "suppressed", reason: "duplicate" };
-  let moderationAllowed: boolean;
+    return suppressed("duplicate", "PREPARATION_WRITE_REFUSED", "preparation");
+  let moderationRefusal: SuppressedOutbound | null;
   try {
-    moderationAllowed = await approvePreparedOutbound(ctx, {
+    moderationRefusal = await approvePreparedOutbound(ctx, {
       shopId: admission.shopId,
       conversationId: admission.conversationId,
       messageId: admission.messageId,
@@ -313,9 +342,9 @@ export async function sendPreparedTemplateInternal(
     }
     throw error;
   }
-  if (!moderationAllowed) {
+  if (moderationRefusal) {
     await ctx.failPrepared(admission.messageId);
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return moderationRefusal;
   }
   if (retry)
     deliveryLogger.debug("recovery.delivery_retry.offer_prepared", {

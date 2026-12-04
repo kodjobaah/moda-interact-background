@@ -10,6 +10,7 @@ import type { PreparedConversationInput } from "./contracts.js";
 import type { DeliveryContext } from "./dependencies.js";
 import { hasCompletedPreparation } from "./message-preparation.js";
 import { approvePreparedOutbound } from "./moderation.js";
+import { suppressed } from "./delivery-outcome.js";
 import { revalidateBeforeProvider } from "./final-admission.js";
 
 type MultipartInput = {
@@ -97,7 +98,11 @@ export async function sendMultipartConversation(
       conversationId,
       unpreparedOnly: true,
     });
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "MULTIPART_SCOPE_INVALID",
+      "multipart",
+    );
   }
   const engine =
     ctx.multipart ??
@@ -146,20 +151,24 @@ export async function sendMultipartConversation(
       conversationId,
     }))
   )
-    return { kind: "suppressed", reason: "duplicate" };
+    return suppressed("duplicate", "PREPARATION_WRITE_REFUSED", "multipart");
   await engine.freeze(source);
-  if (
-    !(await approvePreparedOutbound(ctx, {
-      shopId,
-      conversationId,
-      messageId,
-      outboundText: text,
-    }))
-  )
-    return { kind: "suppressed", reason: "conversation-invalid" };
+  const moderationRefusal = await approvePreparedOutbound(ctx, {
+    shopId,
+    conversationId,
+    messageId,
+    outboundText: text,
+  });
+  if (moderationRefusal) return moderationRefusal;
   const outcome = await engine.continue(messageId);
   return outcome === "failed" || outcome === "cancelled"
-    ? { kind: "suppressed", reason: "conversation-invalid" }
+    ? suppressed(
+        "conversation-invalid",
+        outcome === "failed"
+          ? "MULTIPART_OUTCOME_FAILED"
+          : "MULTIPART_OUTCOME_CANCELLED",
+        "multipart",
+      )
     : {
         kind: "admitted",
         shopId,

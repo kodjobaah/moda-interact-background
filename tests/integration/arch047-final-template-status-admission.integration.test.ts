@@ -162,9 +162,13 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
           recoveryCreditSourceKey: seeded.input.recoveryCreditSourceKey,
         },
       );
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         kind: "suppressed",
         reason: "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+        deliveryOutcome: {
+          disposition: "DEFERRED",
+          reasonCode: "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+        },
       });
       expect(sendWhatsAppTemplate).not.toHaveBeenCalled();
       expect(

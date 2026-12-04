@@ -28,6 +28,7 @@ import {
   fenceProviderSend,
   revalidateBeforeProvider,
 } from "./final-admission.js";
+import { suppressed } from "./delivery-outcome.js";
 import { dispatchConversation } from "./conversation-provider.js";
 import { sendMultipartConversation } from "./multipart-conversation.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
@@ -95,7 +96,7 @@ export async function sendPreparedConversation(
     });
   // A replay/uncertain permit is immutable even if a newly supplied plan is invalid.
   if (await hasCompletedPreparation(ctx, messageId))
-    return { kind: "suppressed", reason: "duplicate" };
+    return suppressed("duplicate", "duplicate", "preparation");
   const parsed =
     deliveryPlan === undefined
       ? undefined
@@ -106,7 +107,11 @@ export async function sendPreparedConversation(
       conversationId,
       unpreparedOnly: true,
     });
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "INVALID_DELIVERY_PLAN",
+      "preparation",
+    );
   }
   let plan = parsed?.success ? parsed.data : undefined;
   if (
@@ -129,7 +134,11 @@ export async function sendPreparedConversation(
       conversationId,
       unpreparedOnly: true,
     });
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "PRESENTATION_BINDING_INVALID",
+      "preparation",
+    );
   }
   if (plan?.kind === "BRAND_IMAGE") {
     // Billing scope is not relationship authority: normal contracts use general
@@ -146,7 +155,7 @@ export async function sendPreparedConversation(
         conversationId,
         unpreparedOnly: true,
       });
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed("conversation-invalid", decision.reason, "preparation");
     }
   }
   const suppression = await revalidateBeforeProvider(ctx, {
@@ -165,7 +174,11 @@ export async function sendPreparedConversation(
   });
   if (frozen === "INVALID") {
     await ctx.failPrepared(messageId);
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "FROZEN_PRESENTATION_INVALID",
+      "preparation",
+    );
   }
   if (frozen) {
     // An explicitly supplied, conflicting plan is not a replay of this root.
@@ -175,7 +188,11 @@ export async function sendPreparedConversation(
       frozen.plan &&
       canonicalJson(plan) !== canonicalJson(frozen.plan)
     )
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "FROZEN_PRESENTATION_CONFLICT",
+        "preparation",
+      );
     outboundText = frozen.body;
     plan = frozen.plan;
     recoveryShopHeader = frozen.header;
@@ -203,7 +220,11 @@ export async function sendPreparedConversation(
     );
     if (preparedTerminal === null) {
       await ctx.failPrepared(messageId);
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "RECOVERY_FREEFORM_PREPARATION_UNAVAILABLE",
+        "preparation",
+      );
     }
     outboundText = preparedTerminal.body;
     recoveryShopHeader = preparedTerminal.recoveryShopHeader;
@@ -250,7 +271,11 @@ export async function sendPreparedConversation(
         conversationId,
         unpreparedOnly: true,
       });
-      return { kind: "suppressed", reason: "conversation-invalid" };
+      return suppressed(
+        "conversation-invalid",
+        "BRAND_MEDIA_BINDING_INVALID",
+        "preparation",
+      );
     }
   }
   if (
@@ -264,21 +289,24 @@ export async function sendPreparedConversation(
       brandMediaPolicy,
     ))
   )
-    return { kind: "suppressed", reason: "duplicate" };
-  if (
-    !(await approvePreparedOutbound(ctx, {
-      shopId,
-      conversationId,
-      messageId,
-      outboundText,
-    }))
-  ) {
+    return suppressed("duplicate", "PREPARATION_WRITE_REFUSED", "preparation");
+  const moderationRefusal = await approvePreparedOutbound(ctx, {
+    shopId,
+    conversationId,
+    messageId,
+    outboundText,
+  });
+  if (moderationRefusal) {
     await ctx.failPrepared(messageId);
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return moderationRefusal;
   }
   if (plan && !(await frozenBrandPlanCurrent(plan, ctx.logoResolver))) {
     await ctx.failPrepared(messageId);
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return suppressed(
+      "conversation-invalid",
+      "BRAND_MEDIA_STALE",
+      "preparation",
+    );
   }
   const fenced = await fenceProviderSend(ctx, {
     shopId,

@@ -100,9 +100,10 @@ describe("OutboundWhatsAppAdmissionService", () => {
       templateName: "recovery",
       languageCode: "en",
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       kind: "suppressed",
       reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+      deliveryOutcome: { reasonCode: "TEMPLATE_REGISTRATION_UNAVAILABLE" },
     });
     expect(test.postContractResolver.resolve).toHaveBeenCalledWith("shop-1");
     expect(test.executionEligibility.evaluate).toHaveBeenCalledWith(

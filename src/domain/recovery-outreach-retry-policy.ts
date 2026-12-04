@@ -93,6 +93,20 @@ const repairCodes = new Set([
 ]);
 const noAutomaticRetryCodes = new Set(["131021", "131026", "131050"]);
 
+/** Provider-code classification only. This does not grant a retry. */
+export function classifyRecoveryOutreachProviderCode(
+  providerCode: string | null,
+) {
+  if (providerCode && noAutomaticRetryCodes.has(providerCode))
+    return "DO_NOT_RETRY";
+  if (providerCode === "131049") return "MARKETING_HOLD";
+  if (providerCode && temporaryServiceCodes.has(providerCode))
+    return "TEMPORARY";
+  if (providerCode && rateLimitCodes.has(providerCode)) return "RATE_LIMIT";
+  if (providerCode && repairCodes.has(providerCode)) return "REPAIR";
+  return "REVIEW";
+}
+
 /** The stored marketing policy is retained for existing rows and readers.
  * Only an exact 131049 hold becomes time-actionable; other holds stay closed.
  */
@@ -136,7 +150,8 @@ export function decideRecoveryOutreachRetry(
 ): RecoveryOutreachRetryDecision {
   if (!Number.isFinite(failedAt.getTime()))
     return { policy: "REVIEW_REQUIRED", notBeforeAt: null };
-  if (providerCode && noAutomaticRetryCodes.has(providerCode))
+  const category = classifyRecoveryOutreachProviderCode(providerCode);
+  if (category === "DO_NOT_RETRY")
     return { policy: "DO_NOT_RETRY", notBeforeAt: null };
   // Missing, invalid or disabled recycling never creates an eligible retry.
   // This decision does not gate the caller's credit compensation.
@@ -146,7 +161,7 @@ export function decideRecoveryOutreachRetry(
   ) {
     return { policy: "REVIEW_REQUIRED", notBeforeAt: null };
   }
-  if (providerCode === "131049") {
+  if (category === "MARKETING_HOLD") {
     if (!Number.isSafeInteger(retryOrdinal) || retryOrdinal < 1)
       return { policy: "REVIEW_REQUIRED", notBeforeAt: null };
     return cooldown(
@@ -156,19 +171,19 @@ export function decideRecoveryOutreachRetry(
         2 ** (retryOrdinal - 1),
     );
   }
-  if (providerCode && temporaryServiceCodes.has(providerCode))
+  if (category === "TEMPORARY")
     return cooldown(
       "AFTER_COOLDOWN",
       failedAt,
       config.recoveryDeliveryTemporaryRetryDelayMinutes,
     );
-  if (providerCode && rateLimitCodes.has(providerCode))
+  if (category === "RATE_LIMIT")
     return cooldown(
       "AFTER_COOLDOWN",
       failedAt,
       config.recoveryDeliveryRateLimitRetryDelayMinutes,
     );
-  if (providerCode && repairCodes.has(providerCode))
+  if (category === "REPAIR")
     return { policy: "REPAIR_REQUIRED", notBeforeAt: null };
   return { policy: "REVIEW_REQUIRED", notBeforeAt: null };
 }

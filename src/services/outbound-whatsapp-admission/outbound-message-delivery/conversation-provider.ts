@@ -2,6 +2,13 @@ import type { ConversationMediaDeliveryPlan } from "@modainteract/moda-interact-
 import type { WhatsAppSenderIdentity } from "../../../integration/whatsapp/types.js";
 import type { OutboundAdmissionResult } from "../outbound-whatsapp-admission.types.js";
 import type { DeliveryContext } from "./dependencies.js";
+import { initialOutreachDiagnostic } from "../../recovery-delivery-retry/error-diagnostic.js";
+import { deliveryLogger } from "./logging.js";
+import {
+  acceptedOutcome,
+  classifyProviderFailure,
+  receiptFailureOutcome,
+} from "./delivery-outcome.js";
 import { markSent } from "./receipt.js";
 
 type ConversationDispatch = {
@@ -55,10 +62,39 @@ export async function dispatchConversation(
             ...(replyToProviderMessageId ? { replyToProviderMessageId } : {}),
           });
   } catch (error) {
-    await ctx.providerFailure.afterProviderError(messageId, to, error);
+    deliveryLogger.error("outbound.conversation.send.failed", {
+      shopId,
+      conversationId,
+      messageId,
+      deliveryOutcome: classifyProviderFailure(error),
+      sourceError: initialOutreachDiagnostic(error),
+    });
+    try {
+      await ctx.providerFailure.afterProviderError(messageId, to, error);
+    } catch (reconciliationError) {
+      deliveryLogger.error("outbound.conversation.reconciliation.failed", {
+        shopId,
+        conversationId,
+        messageId,
+        sendError: initialOutreachDiagnostic(error),
+        reconciliationError: initialOutreachDiagnostic(reconciliationError),
+      });
+      throw reconciliationError;
+    }
     throw error;
   }
-  await markSent(ctx, conversationId, messageId, result.providerMessageId);
+  try {
+    await markSent(ctx, conversationId, messageId, result.providerMessageId);
+  } catch (error) {
+    deliveryLogger.error("outbound.conversation.send.failed", {
+      shopId,
+      conversationId,
+      messageId,
+      deliveryOutcome: receiptFailureOutcome(),
+      sourceError: initialOutreachDiagnostic(error),
+    });
+    throw error;
+  }
   return {
     kind: "admitted",
     shopId,
@@ -66,5 +102,6 @@ export async function dispatchConversation(
     conversationId,
     terminal,
     executionScope,
+    deliveryOutcome: acceptedOutcome(),
   };
 }

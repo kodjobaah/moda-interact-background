@@ -26,6 +26,7 @@ export type GeneralSendPermit =
         | "local-no-contact"
         | "already-admitted-or-sent"
         | "stale-inbound-version";
+      sourceReasonCode?: string;
     };
 
 /** Final, durable admission for prepared NON-recovery text and template sends.
@@ -77,7 +78,11 @@ export class GeneralOutboundSendFenceService {
           input.shopId,
         );
         if (conversations.length !== 1)
-          return { kind: "suppressed", reason: "invalid-scope" };
+          return {
+            kind: "suppressed",
+            reason: "invalid-scope",
+            sourceReasonCode: "GENERAL_CONVERSATION_SCOPE_INVALID",
+          };
         if (
           input.expectedInboundVersion !== undefined &&
           conversations[0]!.inboundVersion !== input.expectedInboundVersion
@@ -89,10 +94,13 @@ export class GeneralOutboundSendFenceService {
           (input.expectedInboundVersion === undefined ||
             input.expectedControlRevision === undefined ||
             conversations[0]!.controlMode !== "AI" ||
-            conversations[0]!.controlRevision !==
-              input.expectedControlRevision)
+            conversations[0]!.controlRevision !== input.expectedControlRevision)
         )
-          return { kind: "suppressed", reason: "invalid-scope" };
+          return {
+            kind: "suppressed",
+            reason: "invalid-scope",
+            sourceReasonCode: "GENERAL_TURN_SCOPE_INVALID",
+          };
         if (input.deliveryPlan) {
           const now = new Date();
           const inbound = await tx.conversationMessage.findFirst({
@@ -108,7 +116,11 @@ export class GeneralOutboundSendFenceService {
             select: { createdAt: true },
           });
           if (!customerWindow(inbound?.createdAt ?? null, now).open)
-            return { kind: "suppressed", reason: "invalid-scope" };
+            return {
+              kind: "suppressed",
+              reason: "invalid-scope",
+              sourceReasonCode: "customer-window-closed",
+            };
         }
         const messages = await tx.$queryRawUnsafe<
           Array<{
@@ -130,7 +142,11 @@ export class GeneralOutboundSendFenceService {
           input.conversationId,
         );
         if (!messages.length)
-          return { kind: "suppressed", reason: "invalid-scope" };
+          return {
+            kind: "suppressed",
+            reason: "invalid-scope",
+            sourceReasonCode: "GENERAL_MESSAGE_SCOPE_INVALID",
+          };
         if (
           messages[0]!.status !== "PENDING" ||
           messages[0]!.providerDispatchKey ||
@@ -140,7 +156,11 @@ export class GeneralOutboundSendFenceService {
         // A different concurrent preparation must not replace the content that
         // passed moderation. The message lock protects this equality through admit.
         if (messages[0]!.content !== input.expectedContent)
-          return { kind: "suppressed", reason: "invalid-scope" };
+          return {
+            kind: "suppressed",
+            reason: "invalid-scope",
+            sourceReasonCode: "GENERAL_PREPARED_CONTENT_CHANGED",
+          };
 
         if (
           input.deliveryPlan &&
@@ -157,7 +177,11 @@ export class GeneralOutboundSendFenceService {
               input.presentationReceipt,
             ))
         )
-          return { kind: "suppressed", reason: "invalid-scope" };
+          return {
+            kind: "suppressed",
+            reason: "invalid-scope",
+            sourceReasonCode: "invalid-presentation",
+          };
         if (
           await hasLocalNoContact(tx, {
             shopId: input.shopId,
@@ -174,7 +198,12 @@ export class GeneralOutboundSendFenceService {
           recipient: input.recipient,
           recovery: false,
         });
-        if (!sender) return { kind: "suppressed", reason: "invalid-scope" };
+        if (!sender)
+          return {
+            kind: "suppressed",
+            reason: "invalid-scope",
+            sourceReasonCode: "sender-assignment-unavailable",
+          };
         const dispatchKey = `arch045-general-${createHash("sha256").update(input.messageId).digest("hex")}`;
         const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
           `

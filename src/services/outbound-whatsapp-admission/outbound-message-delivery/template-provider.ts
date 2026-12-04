@@ -4,6 +4,11 @@ import { initialOutreachDiagnostic } from "../outbound-provider-failure.service.
 import type { TemplateDispatchState } from "./contracts.js";
 import type { DeliveryContext } from "./dependencies.js";
 import { deliveryLogger } from "./logging.js";
+import {
+  acceptedOutcome,
+  classifyProviderFailure,
+  receiptFailureOutcome,
+} from "./delivery-outcome.js";
 import { markSent } from "./receipt.js";
 
 export async function dispatchTemplate(
@@ -66,12 +71,21 @@ export async function dispatchTemplate(
       deliveryLogger.error("recovery.delivery_retry.dispatch_failed", {
         ...retry,
         stage: "provider_http",
+        deliveryOutcome: classifyProviderFailure(error),
         sourceError: initialOutreachDiagnostic(error),
       });
     if (initial)
       deliveryLogger.error("outbound.initial.send.failed", {
         ...identity,
         stage: "provider_http",
+        deliveryOutcome: classifyProviderFailure(error),
+        sourceError: initialOutreachDiagnostic(error),
+      });
+    if (!initial && !retry)
+      deliveryLogger.error("outbound.template.send.failed", {
+        ...identity,
+        stage: "provider_http",
+        deliveryOutcome: classifyProviderFailure(error),
         sourceError: initialOutreachDiagnostic(error),
       });
     try {
@@ -97,6 +111,11 @@ export async function dispatchTemplate(
           { cause: reconciliationError },
         );
       }
+      deliveryLogger.error("outbound.template.reconciliation.failed", {
+        ...identity,
+        sendError: initialOutreachDiagnostic(error),
+        reconciliationError: initialOutreachDiagnostic(reconciliationError),
+      });
       throw reconciliationError;
     }
     throw error;
@@ -113,12 +132,21 @@ export async function dispatchTemplate(
       deliveryLogger.error("recovery.delivery_retry.dispatch_failed", {
         ...retry,
         stage: "receipt_persistence",
+        deliveryOutcome: receiptFailureOutcome(),
         sourceError: initialOutreachDiagnostic(error),
       });
     if (initial)
       deliveryLogger.error("outbound.initial.send.failed", {
         ...identity,
         stage: "receipt_persistence",
+        deliveryOutcome: receiptFailureOutcome(),
+        sourceError: initialOutreachDiagnostic(error),
+      });
+    if (!initial && !retry)
+      deliveryLogger.error("outbound.template.send.failed", {
+        ...identity,
+        stage: "receipt_persistence",
+        deliveryOutcome: receiptFailureOutcome(),
         sourceError: initialOutreachDiagnostic(error),
       });
     throw error;
@@ -130,5 +158,5 @@ export async function dispatchTemplate(
       deliveryConfirmed: false,
       stage: "receipt_persisted",
     });
-  return admission;
+  return { ...admission, deliveryOutcome: acceptedOutcome() };
 }
