@@ -2,7 +2,50 @@
  * Only known recoverable preparation failures are eligible. Identity,
  * consent, checkout expiry and provider-outcome conflicts are not included.
  */
+const INITIAL_TEMPLATE_PERMIT_DEFERRALS = new Set<string>([
+  "TEMPLATE_REGISTRATION_UNAVAILABLE",
+  "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+  "TEMPLATE_PROVIDER_STATUS_STALE",
+]);
+
+/** Scheduling hint for the original logical initial only. A fresh durable
+ * admission inspection and all normal final checks are still required. */
+export function isOriginalInitialTemplatePermitDeferral(
+  reason: string,
+  attemptId: string | undefined,
+): boolean {
+  return (
+    typeof attemptId === "string" &&
+    /^[A-Za-z0-9_-]+$/.test(attemptId) &&
+    !attemptId.startsWith("retry_") &&
+    INITIAL_TEMPLATE_PERMIT_DEFERRALS.has(reason)
+  );
+}
+
+/** Require the precise final-permit evidence, not a generic suppression or
+ * a provider failure that happens to have a similar reason. */
+export function isOriginalInitialTemplatePermitOutcome(
+  result: {
+    reason: string;
+    deliveryOutcome?: {
+      stage: string;
+      providerDispatchState: string;
+      reasonCode: string;
+    };
+  },
+  attemptId: string,
+): boolean {
+  return (
+    result.deliveryOutcome?.stage === "final_permit" &&
+    result.deliveryOutcome.providerDispatchState === "NOT_DISPATCHED" &&
+    result.deliveryOutcome.reasonCode === result.reason &&
+    isOriginalInitialTemplatePermitDeferral(result.reason, attemptId)
+  );
+}
+
 const RECOVERABLE_PREPARATION_REASONS = new Set<string>([
+  ...INITIAL_TEMPLATE_PERMIT_DEFERRALS,
+  "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
   "INITIAL_EVALUATION_MISSING",
   "CURRENT_FACTS_CHANGED",
   "INITIAL_OFFER_POLICY_CHANGED",

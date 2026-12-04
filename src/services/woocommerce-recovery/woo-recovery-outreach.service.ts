@@ -1,6 +1,7 @@
 import {
   InitialPreparationDeferred,
   isRecoverableInitialPreparation,
+  isOriginalInitialTemplatePermitOutcome,
 } from "../../domain/initial-preparation-deferral.js";
 import { isResumableInitialFundingHold } from "../../domain/deferred-initial-funding.js";
 import {
@@ -29,6 +30,7 @@ import type {
   InitialOutreachAdmissionLookup,
   InitialOutreachAdmissionScope,
 } from "../outbound-whatsapp-admission/outbound-whatsapp-admission.types.js";
+import type { DeliveryOutcome } from "../outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
 import type { ConfirmedInitialNonDelivery } from "../recovery-delivery-compensation/initial-non-delivery.js";
 import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbound-provider-failure.service.js";
 import type {
@@ -108,7 +110,10 @@ export interface WooGuardedInitialSender {
     template: WooMarketingTemplate;
     idempotencyKey: string;
     recoveryCreditSourceKey: string;
-  }): Promise<{ kind: "admitted" } | { kind: "suppressed"; reason: string }>;
+  }): Promise<
+    | { kind: "admitted" }
+    | { kind: "suppressed"; reason: string; deliveryOutcome?: DeliveryOutcome }
+  >;
   findExistingAdmission(
     idempotencyKey: string,
   ): Promise<PersistedMessage | null>;
@@ -705,28 +710,30 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
           let billing: Awaited<
             ReturnType<WooOutreachDependencies["billing"]["admit"]>
           >;
-          if (preparedMessageId) {
-            const retained =
-              await this.deps.billing.revalidateExistingInitialOutreach({
-                ...creditIdentity,
-                outboundMessageId: preparedMessageId,
-              });
-            if (retained.kind === "admitted")
-              billing = { kind: "admitted", admission: retained.admission };
-            else if (
-              retained.kind === "held" &&
-              isResumableInitialFundingHold(retained.reason)
-            ) {
-              billing = await this.deps.billing.resumePreparedInitialOutreach({
-                ...creditIdentity,
-                outboundMessageId: preparedMessageId,
-              });
-            } else
-              throw new Error(
-                `WOO_INITIAL_PREPARED_CREDIT_HELD:${retained.kind === "held" ? retained.reason : "absent"}`,
-              );
-          } else {
+          const retained =
+            await this.deps.billing.revalidateExistingInitialOutreach({
+              ...creditIdentity,
+              outboundMessageId: preparedMessageId,
+            });
+          if (retained.kind === "admitted") {
+            billing = { kind: "admitted", admission: retained.admission };
+          } else if (
+            preparedMessageId &&
+            retained.kind === "held" &&
+            isResumableInitialFundingHold(retained.reason)
+          ) {
+            billing = await this.deps.billing.resumePreparedInitialOutreach({
+              ...creditIdentity,
+              outboundMessageId: preparedMessageId,
+            });
+          } else if (!preparedMessageId && retained.kind === "absent") {
             billing = await this.deps.billing.admit(creditIdentity);
+          } else {
+            // An existing but unusable source is not permission to reserve a
+            // second credit. Match Shopify's fail-closed preflight.
+            throw new Error(
+              `WOO_INITIAL_${preparedMessageId ? "PREPARED" : "UNPREPARED"}_CREDIT_HELD:${retained.kind === "held" ? retained.reason : "absent"}`,
+            );
           }
           if (billing.kind === "blocked") {
             if (preparedMessageId) {
@@ -813,22 +820,18 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             return this.dispatchOutcome(state, "deferred", revalidated.reason);
           billing = revalidated;
           if (selected.template.admissionToken) {
-            let offerAdmissionValid: boolean;
-            try {
-              offerAdmissionValid = await this.deps.templates.validateAdmission(
+            // Match Shopify: an unavailable or stale offer is a pre-permit
+            // preparation problem. Retain the same reservation. Unexpected
+            // validation errors propagate to the existing failed-job owner.
+            const offerAdmissionValid =
+              await this.deps.templates.validateAdmission(
                 selected.template.admissionToken,
                 AbortSignal.timeout(15_000),
               );
-            } catch (error) {
-              await this.releaseOrThrow(billing.admission, error, state);
-              throw error;
-            }
             if (!offerAdmissionValid) {
-              await this.deps.billing.releaseBeforeProvider(billing.admission);
-              return this.dispatchOutcome(
+              return this.deferPreparation(
                 state,
-                "suppressed",
-                "offer-source-changed",
+                "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
               );
             }
           }
@@ -867,6 +870,14 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             this.key(attempt.id),
           );
           if (result.kind === "suppressed") {
+            if (isOriginalInitialTemplatePermitOutcome(result, attempt.id)) {
+              if (
+                !message ||
+                !(await this.isPreparedAdmission(fresh, attempt, message.id))
+              )
+                throw new Error("WOO_INITIAL_PROVIDER_OUTCOME_UNCERTAIN");
+              return this.deferPreparation(state, result.reason);
+            }
             if (isRecipientRetryDeferral(result.reason)) {
               const now = new Date();
               const window = { kind: "held" as const, reason: result.reason };

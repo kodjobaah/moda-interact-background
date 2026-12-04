@@ -1,6 +1,7 @@
 import {
   InitialPreparationDeferred,
   isRecoverableInitialPreparation,
+  isOriginalInitialTemplatePermitOutcome,
 } from "../../domain/initial-preparation-deferral.js";
 import { isResumableInitialFundingHold } from "../../domain/deferred-initial-funding.js";
 import {
@@ -919,8 +920,12 @@ export class RecoveryInitiationService {
             AbortSignal.timeout(15_000),
           );
         if (!offerAdmissionValid) {
-          await this.billingService.releaseBeforeProvider(billingAdmission);
-          return recovery;
+          // No provider permit has been requested. Keep the exact reservation
+          // for the same logical initial, rather than leaving a released
+          // reservation that the existing preflight cannot resume.
+          throw new InitialPreparationDeferred(
+            "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
+          );
         }
       }
       const templateInput = {
@@ -979,6 +984,23 @@ export class RecoveryInitiationService {
     }
 
     if (result.kind === "suppressed") {
+      if (isOriginalInitialTemplatePermitOutcome(result, attempt.id)) {
+        // The refusal describes this invocation, not every concurrent send.
+        // Never release funding or reopen a terminal attempt on this evidence.
+        const progress =
+          await outboundWhatsAppAdmissionService.inspectInitialOutreachAdmission(
+            initialScope,
+          );
+        if (progress.kind !== "prepared") {
+          throw new InitialOutreachHeldError(
+            recovery.id,
+            progress.kind === "held"
+              ? progress.reason
+              : "provider-outcome-unknown",
+          );
+        }
+        throw new InitialPreparationDeferred(result.reason);
+      }
       // Preserve the prepared message and usage identity. A confirmed cooldown
       // releases its unused funding inside the final SQL permit transaction.
       if (isRecipientRetryDeferral(result.reason)) {

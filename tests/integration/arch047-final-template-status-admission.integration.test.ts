@@ -111,8 +111,8 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
 
       // Exercise the ACTUAL provider-delivery adapter after the real SQL deny,
       // not a mock that merely pretends to dispatch when a permit succeeds.
-      // Its existing failure adapter drops unadmitted usage, without changing
-      // the separately owned recovery-credit reservation/compensation policy.
+      // Retain the original unadmitted message and funding when template
+      // reconciliation is pending, without weakening the real SQL fence.
       const sendWhatsAppTemplate = vi.fn(async () => ({
         providerMessageId: "forbidden",
       }));
@@ -171,29 +171,17 @@ disposable("ARCH-047 BG003/BG006 SQL permit revocation and replay", () => {
         },
       });
       expect(sendWhatsAppTemplate).not.toHaveBeenCalled();
+      await expectUnadmittedAndUncharged(sender, seeded);
       expect(
-        await sender.conversationMessage.findUniqueOrThrow({
-          where: { id: seeded.input.messageId },
+        await sender.recoveryOutreachAttempt.findUniqueOrThrow({
+          where: { id: seeded.input.attemptId },
         }),
       ).toMatchObject({
-        status: "FAILED",
-        providerDispatchKey: null,
-        providerDispatchAdmittedAt: null,
+        status: "PENDING",
+        outboundMessageId: null,
+        sentAt: null,
+        closedAt: null,
       });
-      expect(
-        await sender.usageEvent.count({
-          where: { idempotencyKey: seeded.input.idempotencyKey },
-        }),
-      ).toBe(0);
-      const counter = await sender.shopEntitlementCounter.findUniqueOrThrow({
-        where: {
-          shopId_counter: {
-            shopId: seeded.shopId,
-            counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-          },
-        },
-      });
-      expect(counter.committedQuantity).toBe(0);
     } finally {
       releaseGet.resolve();
       await Promise.allSettled(operations);

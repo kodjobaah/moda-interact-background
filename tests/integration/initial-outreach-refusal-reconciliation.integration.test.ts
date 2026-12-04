@@ -41,154 +41,138 @@ integration("Initial outreach refusal reconciliation", () => {
     }
   }, 60_000);
 
-  it.each(["stop", "changed-product"] as const)(
-    "preserves the Shopify pre-provider refusal after late %s and blocks re-entry",
-    async (refusal) => {
-      const f = await h.seedDetected("SHOPIFY");
-      const scope = {
-        shopId: f.shop.id,
-        recoveryId: f.recovery.id,
-        outreachAttemptId: f.attempt.id,
-      };
-      const before = h.provider.requests.length;
-      const ports = installInitialWorkerPorts({
-        db,
-        h,
-        f,
-        fault: "none",
-        logo: false,
-        afterAllowedModeration: async () => {
-          if (refusal === "stop") {
-            await writeLocalStop(db, {
-              shopId: f.shop.id,
-              canonical: recipient,
-              eventId: randomUUID(),
-              at: new Date(),
-            });
-          } else {
-            await db.checkoutRecovery.update({
-              where: { id: f.recovery.id },
-              data: {
-                lineItems: [{ ...f.lineItems[0]!, variantId: "changed-variant" }],
-              },
-            });
-          }
+  it("preserves the Shopify pre-provider refusal after late STOP and blocks re-entry", async () => {
+    const f = await h.seedDetected("SHOPIFY");
+    const scope = {
+      shopId: f.shop.id,
+      recoveryId: f.recovery.id,
+      outreachAttemptId: f.attempt.id,
+    };
+    const before = h.provider.requests.length;
+    const ports = installInitialWorkerPorts({
+      db,
+      h,
+      f,
+      fault: "none",
+      logo: false,
+      afterAllowedModeration: async () => {
+        await writeLocalStop(db, {
+          shopId: f.shop.id,
+          canonical: recipient,
+          eventId: randomUUID(),
+          at: new Date(),
+        });
+      },
+    });
+    let worker: ReturnType<typeof h.startWorker> | undefined;
+    try {
+      worker = h.startWorker();
+      await worker.waitUntilReady();
+      await h.dispatch(f);
+      expect(ports.preparations).toHaveLength(1);
+      expect(ports.assessments).toHaveLength(1);
+      expect(ports.resume).toHaveBeenCalledTimes(1);
+      expect(await ports.resume.mock.results[0]?.value).toMatchObject({
+        kind: "suppressed",
+        reason: "conversation-invalid",
+      });
+      const messageId = ports.assessments[0]!;
+      const failed = await db.recoveryOutreachAttempt.findUniqueOrThrow({
+        where: { id: f.attempt.id },
+      });
+      expect(failed).toMatchObject({
+        status: "FAILED",
+        failureCode: "PRE_PROVIDER_REFUSED",
+        outboundMessageId: messageId,
+        sentAt: null,
+        followUpDueAt: null,
+      });
+      expect(failed.closedAt).not.toBeNull();
+      expect(
+        await outboundWhatsAppAdmissionService.inspectInitialOutreachAdmission(
+          scope,
+        ),
+      ).toMatchObject({
+        kind: "failed",
+        disposition: "pre-permit-refused",
+        message: {
+          id: messageId,
+          status: "FAILED",
+          providerMessageId: null,
+          providerDispatchKey: null,
+          providerDispatchAdmittedAt: null,
+          providerDispatchControlRevision: null,
+          sentAt: null,
+          deliveredAt: null,
+          readAt: null,
+          failedAt: null,
+          providerFailureCode: null,
         },
       });
-      let worker: ReturnType<typeof h.startWorker> | undefined;
-      try {
-        worker = h.startWorker();
-        await worker.waitUntilReady();
-        await h.dispatch(f);
-        expect(ports.preparations).toHaveLength(1);
-        expect(ports.assessments).toHaveLength(1);
-        expect(ports.resume).toHaveBeenCalledTimes(1);
-        expect(await ports.resume.mock.results[0]?.value).toMatchObject({
-          kind: "suppressed",
-          reason:
-            refusal === "stop"
-              ? "conversation-invalid"
-              : "TEMPLATE_REGISTRATION_UNAVAILABLE",
-        });
-        const messageId = ports.assessments[0]!;
-        const failed = await db.recoveryOutreachAttempt.findUniqueOrThrow({
+      await expect(
+        checkoutRecoveryService.continueInitialOutreach({
+          shopId: scope.shopId,
+          recoveryId: scope.recoveryId,
+        }),
+      ).resolves.toEqual({
+        kind: "blocked",
+        recoveryId: f.recovery.id,
+        reason: "pre-permit-refused",
+      });
+      // Re-enter the durable continuation once more. It must not create a
+      // new prepared message, send, reserve capacity, or change the failure.
+      await expect(
+        checkoutRecoveryService.continueInitialOutreach({
+          shopId: scope.shopId,
+          recoveryId: scope.recoveryId,
+        }),
+      ).resolves.toMatchObject({
+        kind: "blocked",
+        reason: "pre-permit-refused",
+      });
+      expect(ports.resume).toHaveBeenCalledTimes(1);
+      expect(ports.preparations).toHaveLength(1);
+      expect(ports.assessments).toHaveLength(1);
+      expect(h.provider.requests).toHaveLength(before);
+      expect(
+        await db.recoveryOutreachAttempt.findUniqueOrThrow({
           where: { id: f.attempt.id },
-        });
-        expect(failed).toMatchObject({
-          status: "FAILED",
-          failureCode: "PRE_PROVIDER_REFUSED",
-          outboundMessageId: messageId,
-          sentAt: null,
-          followUpDueAt: null,
-        });
-        expect(failed.closedAt).not.toBeNull();
-        expect(
-          await outboundWhatsAppAdmissionService.inspectInitialOutreachAdmission(
-            scope,
-          ),
-        ).toMatchObject({
-          kind: "failed",
-          disposition: "pre-permit-refused",
-          message: {
-            id: messageId,
-            status: "FAILED",
-            providerMessageId: null,
-            providerDispatchKey: null,
-            providerDispatchAdmittedAt: null,
-            providerDispatchControlRevision: null,
-            sentAt: null,
-            deliveredAt: null,
-            readAt: null,
-            failedAt: null,
-            providerFailureCode: null,
-          },
-        });
-        await expect(
-          checkoutRecoveryService.continueInitialOutreach({
-            shopId: scope.shopId,
-            recoveryId: scope.recoveryId,
-          }),
-        ).resolves.toEqual({
-          kind: "blocked",
-          recoveryId: f.recovery.id,
-          reason: "pre-permit-refused",
-        });
-        // Re-enter the durable continuation once more. It must not create a
-        // new prepared message, send, reserve capacity, or change the failure.
-        await expect(
-          checkoutRecoveryService.continueInitialOutreach({
-            shopId: scope.shopId,
-            recoveryId: scope.recoveryId,
-          }),
-        ).resolves.toMatchObject({
-          kind: "blocked",
-          reason: "pre-permit-refused",
-        });
-        expect(ports.resume).toHaveBeenCalledTimes(1);
-        expect(ports.preparations).toHaveLength(1);
-        expect(ports.assessments).toHaveLength(1);
-        expect(h.provider.requests).toHaveLength(before);
-        expect(
-          await db.recoveryOutreachAttempt.findUniqueOrThrow({
-            where: { id: f.attempt.id },
-          }),
-        ).toEqual(failed);
-        expect(
-          await db.recoveryOutreachAttempt.count({
-            where: { checkoutRecoveryId: f.recovery.id },
-          }),
-        ).toBe(1);
-        expect(
-          await db.conversationMessage.count({
-            where: { conversationId: f.conversation.id, direction: "OUTBOUND" },
-          }),
-        ).toBe(1);
-        expect(
-          await db.usageEvent.count({
-            where: { idempotencyKey: `recovery-outreach:${f.attempt.id}` },
-          }),
-        ).toBe(0);
-        expect(
-          await db.usageReservation.count({
-            where: { shopId: f.shop.id },
-          }),
-        ).toBe(1);
-        expect(
-          await db.usageReservation.count({
-            where: { shopId: f.shop.id, status: "RELEASED" },
-          }),
-        ).toBe(1);
-        await expectCredits(db, f.shop.id, 0, 0);
+        }),
+      ).toEqual(failed);
+      expect(
+        await db.recoveryOutreachAttempt.count({
+          where: { checkoutRecoveryId: f.recovery.id },
+        }),
+      ).toBe(1);
+      expect(
+        await db.conversationMessage.count({
+          where: { conversationId: f.conversation.id, direction: "OUTBOUND" },
+        }),
+      ).toBe(1);
+      expect(
+        await db.usageEvent.count({
+          where: { idempotencyKey: `recovery-outreach:${f.attempt.id}` },
+        }),
+      ).toBe(0);
+      expect(
+        await db.usageReservation.count({
+          where: { shopId: f.shop.id },
+        }),
+      ).toBe(1);
+      expect(
+        await db.usageReservation.count({
+          where: { shopId: f.shop.id, status: "RELEASED" },
+        }),
+      ).toBe(1);
+      await expectCredits(db, f.shop.id, 0, 0);
+    } finally {
+      try {
+        await worker?.close();
       } finally {
-        try {
-          await worker?.close();
-        } finally {
-          ports.restore();
-        }
+        ports.restore();
       }
-    },
-    120_000,
-  );
+    }
+  }, 120_000);
 
   it("records an unlinked initial failure only for the owning open attempt", async () => {
     const f = await h.seedDetected("SHOPIFY");

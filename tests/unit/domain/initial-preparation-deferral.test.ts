@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   InitialPreparationDeferred,
   isRecoverableInitialPreparation,
+  isOriginalInitialTemplatePermitDeferral,
+  isOriginalInitialTemplatePermitOutcome,
 } from "../../../src/domain/initial-preparation-deferral.js";
 import { createRecoveryCapacityResumePreparationSuccessor } from "../../../src/domain/recovery-capacity-resume.js";
 import { isTargetedRecoveryWakeup } from "../../../src/services/checkout-recovery/recovery-capacity-resume-maturity.js";
@@ -36,6 +38,88 @@ describe("initial preparation deferral", () => {
   ])("never classifies %s as preparation retry", (reason) => {
     expect(isRecoverableInitialPreparation(reason)).toBe(false);
     expect(() => new InitialPreparationDeferred(reason)).toThrow();
+  });
+
+  it.each([
+    "TEMPLATE_REGISTRATION_UNAVAILABLE",
+    "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+    "TEMPLATE_PROVIDER_STATUS_STALE",
+  ])(
+    "preserves only original initial template permit refusals: %s",
+    (reason) => {
+      const deliveryOutcome = {
+        stage: "final_permit",
+        providerDispatchState: "NOT_DISPATCHED",
+        reasonCode: reason,
+      };
+      const result = { reason, deliveryOutcome };
+      expect(isOriginalInitialTemplatePermitDeferral(reason, "attempt-1")).toBe(
+        true,
+      );
+      expect(isOriginalInitialTemplatePermitOutcome(result, "attempt-1")).toBe(
+        true,
+      );
+      expect(isOriginalInitialTemplatePermitOutcome(result, "retry_1")).toBe(
+        false,
+      );
+      expect(
+        isOriginalInitialTemplatePermitOutcome({ reason }, "attempt-1"),
+      ).toBe(false);
+      expect(
+        isOriginalInitialTemplatePermitOutcome(
+          {
+            reason,
+            deliveryOutcome: { ...deliveryOutcome, stage: "preparation" },
+          },
+          "attempt-1",
+        ),
+      ).toBe(false);
+      expect(
+        isOriginalInitialTemplatePermitOutcome(
+          {
+            reason,
+            deliveryOutcome: {
+              ...deliveryOutcome,
+              providerDispatchState: "UNKNOWN",
+            },
+          },
+          "attempt-1",
+        ),
+      ).toBe(false);
+      expect(
+        isOriginalInitialTemplatePermitOutcome(
+          {
+            reason,
+            deliveryOutcome: {
+              ...deliveryOutcome,
+              reasonCode: "local-no-contact",
+            },
+          },
+          "attempt-1",
+        ),
+      ).toBe(false);
+      expect(new InitialPreparationDeferred(reason).reason).toBe(reason);
+    },
+  );
+
+  it("defers a stale offer without treating other admission denials as template deferrals", () => {
+    expect(
+      new InitialPreparationDeferred("OFFER_SOURCE_CHANGED_BEFORE_PERMIT")
+        .reason,
+    ).toBe("OFFER_SOURCE_CHANGED_BEFORE_PERMIT");
+    for (const reason of [
+      "local-no-contact",
+      "stored-consent-denied",
+      "terminal-recovery",
+      "already-admitted-or-sent",
+      "recipient-retry-cooldown",
+      "normal-cap-reached",
+      "TEMPLATE_REGISTRATION_IDENTITY_MISMATCH",
+    ]) {
+      expect(isOriginalInitialTemplatePermitDeferral(reason, "attempt-1")).toBe(
+        false,
+      );
+    }
   });
 
   it("generates a targeted successor distinct from the active job", () => {

@@ -205,7 +205,7 @@ function makeFixture() {
     billing: {
       revalidateExistingInitialOutreach: vi
         .fn()
-        .mockResolvedValue({ kind: "held", reason: "lineage-conflict" }),
+        .mockResolvedValue({ kind: "absent" }),
       resumePreparedInitialOutreach: vi.fn().mockResolvedValue({
         kind: "blocked",
         reason: "reservation-in-flight",
@@ -1153,16 +1153,55 @@ describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {
     expect(f.send).not.toHaveBeenCalled();
   });
 
-  it("suppresses a prepared promotion when F3 source admission changes", async () => {
+  it("defers a stale offer and reuses the exact reservation on re-entry", async () => {
     const f = makeFixture();
     f.validateAdmission.mockResolvedValueOnce(false);
     expect(await f.service.processInitial("recovery")).toEqual({
-      kind: "suppressed",
-      reason: "offer-source-changed",
+      kind: "preparation-deferred",
+      reason: "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
+      dueAtMs: expect.any(Number),
     });
-    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.release).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled();
     expect(f.select).toHaveBeenCalledOnce();
+    vi.mocked(
+      f.deps.billing.revalidateExistingInitialOutreach,
+    ).mockResolvedValue({
+      kind: "admitted",
+      admission: f.admission,
+      reservationId: "credit",
+    });
+    expect(await f.service.processInitial("recovery")).toEqual({
+      kind: "sent",
+      attemptId: "attempt-1",
+    });
+    expect(f.admit).toHaveBeenCalledOnce();
+    expect(f.initialCreates).toBe(1);
+    expect(f.send).toHaveBeenCalledOnce();
+    expect(f.release).not.toHaveBeenCalled();
+  });
+
+  it("propagates the original offer validation error without releasing funding", async () => {
+    const f = makeFixture();
+    const error = new Error("offer validation unavailable");
+    f.validateAdmission.mockRejectedValueOnce(error);
+    await expect(f.service.processInitial("recovery")).rejects.toBe(error);
+    expect(f.release).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.markFailed).not.toHaveBeenCalled();
+  });
+
+  it("does not reserve another credit when an existing unprepared source is held", async () => {
+    const f = makeFixture();
+    vi.mocked(
+      f.deps.billing.revalidateExistingInitialOutreach,
+    ).mockResolvedValue({ kind: "held", reason: "reservation-not-reserved" });
+    await expect(f.service.processInitial("recovery")).rejects.toThrow(
+      "WOO_INITIAL_UNPREPARED_CREDIT_HELD:reservation-not-reserved",
+    );
+    expect(f.admit).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.release).not.toHaveBeenCalled();
   });
   it("cancels and releases only the pre-permit attempt of a resumed Woo recovery", async () => {
     const f = makeFixture();
@@ -1491,13 +1530,13 @@ describe("marketing hold on a new Woo initial outreach", () => {
 describe("late Woo original marketing admission refusal", () => {
   it("retains the prepared admission and revalidates its credit on re-entry", async () => {
     const f = makeFixture();
-    vi.mocked(
-      f.deps.billing.revalidateExistingInitialOutreach,
-    ).mockResolvedValue({
-      kind: "admitted",
-      admission: f.admission,
-      reservationId: "credit",
-    });
+    vi.mocked(f.deps.billing.revalidateExistingInitialOutreach)
+      .mockResolvedValueOnce({ kind: "absent" })
+      .mockResolvedValue({
+        kind: "admitted",
+        admission: f.admission,
+        reservationId: "credit",
+      });
     vi.mocked(f.deps.sender.sendInitial).mockImplementationOnce(
       async (input) => {
         const message = {
@@ -1536,6 +1575,66 @@ describe("late Woo original marketing admission refusal", () => {
     expect(f.send).toHaveBeenCalledTimes(2);
     expect(f.finalize).toHaveBeenCalledOnce();
   });
+});
+
+describe("late initial template permit refusal", () => {
+  it.each(["prepared", "held"])(
+    "preserves funding when the exact admission is %s",
+    async (kind) => {
+      const f = makeFixture();
+      const reason = "TEMPLATE_PROVIDER_STATUS_UNRESOLVED";
+      const message = {
+        id: "message",
+        conversationId: "conversation",
+        status: "PENDING",
+        sentAt: null,
+      };
+      vi.mocked(f.deps.sender.sendInitial).mockImplementationOnce(
+        async (input) => {
+          f.messages.set(input.idempotencyKey, message);
+          f.inspectInitialOutreachAdmission.mockResolvedValue(
+            kind === "prepared"
+              ? { kind, message }
+              : { kind, reason: "provider-outcome-unknown" },
+          );
+          return {
+            kind: "suppressed",
+            reason,
+            deliveryOutcome: {
+              disposition: "DEFERRED",
+              stage: "final_permit",
+              reasonCode: reason,
+              providerDispatchState: "NOT_DISPATCHED",
+              nextAction: "RESUME_WHEN_ELIGIBLE",
+            },
+          };
+        },
+      );
+      if (kind === "held") {
+        await expect(f.service.processInitial("recovery")).rejects.toThrow(
+          "WOO_INITIAL_PROVIDER_OUTCOME_UNCERTAIN",
+        );
+      } else {
+        await expect(
+          f.service.processInitial("recovery"),
+        ).resolves.toMatchObject({ kind: "preparation-deferred", reason });
+        vi.mocked(
+          f.deps.billing.revalidateExistingInitialOutreach,
+        ).mockResolvedValue({
+          kind: "admitted",
+          admission: f.admission,
+          reservationId: "credit",
+        });
+        await expect(
+          f.service.processInitial("recovery"),
+        ).resolves.toMatchObject({ kind: "sent" });
+        expect(f.admit).toHaveBeenCalledOnce();
+        expect(f.initialCreates).toBe(1);
+      }
+      expect(f.release).not.toHaveBeenCalled();
+      expect(f.markFailed).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("deferred prepared Woo funding", () => {

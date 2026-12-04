@@ -84,6 +84,64 @@ describe("final permit refusal compatibility", () => {
     );
   }
 
+  it.each([
+    "TEMPLATE_REGISTRATION_UNAVAILABLE",
+    "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+    "TEMPLATE_PROVIDER_STATUS_STALE",
+  ])(
+    "retains only a proven original initial template refusal (%s)",
+    async (reason) => {
+      for (const scope of ["recovery-initial", "woo-initial"] as const) {
+        const failPrepared = vi.fn().mockResolvedValue(undefined);
+        await expect(
+          resolveFinalPermitRefusal(
+            { failPrepared },
+            "message-1",
+            reason,
+            scope,
+            undefined,
+            "attempt-1",
+          ),
+        ).resolves.toMatchObject({
+          reason,
+          deliveryOutcome: {
+            stage: "final_permit",
+            providerDispatchState: "NOT_DISPATCHED",
+            reasonCode: reason,
+          },
+        });
+        expect(failPrepared).not.toHaveBeenCalled();
+        await resolveFinalPermitRefusal(
+          { failPrepared },
+          "message-1",
+          reason,
+          scope,
+          undefined,
+          "retry_intent",
+        );
+        expect(failPrepared).toHaveBeenCalledExactlyOnceWith("message-1");
+      }
+    },
+  );
+
+  it.each([
+    "local-no-contact",
+    "terminal-recovery",
+    "stored-consent-denied",
+    "sender-assignment-unavailable",
+  ])("keeps cleanup unchanged for %s", async (reason) => {
+    const failPrepared = vi.fn().mockResolvedValue(undefined);
+    await resolveFinalPermitRefusal(
+      { failPrepared },
+      "message-1",
+      reason,
+      "recovery-initial",
+      undefined,
+      "attempt-1",
+    );
+    expect(failPrepared).toHaveBeenCalledExactlyOnceWith("message-1");
+  });
+
   it("propagates a cleanup failure rather than acknowledging the refusal", async () => {
     const error = new Error("cleanup failed");
     const failPrepared = vi.fn().mockRejectedValue(error);

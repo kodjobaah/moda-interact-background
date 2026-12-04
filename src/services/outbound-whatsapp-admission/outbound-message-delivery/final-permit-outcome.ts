@@ -1,3 +1,4 @@
+import { isOriginalInitialTemplatePermitDeferral } from "../../../domain/initial-preparation-deferral.js";
 import { isRecipientRetryDeferral } from "../../../domain/recovery-recipient-retry-window.js";
 import type { OutboundSuppressionReason } from "../outbound-whatsapp-admission.types.js";
 import type { SuppressedOutbound } from "./contracts.js";
@@ -49,8 +50,17 @@ export async function resolveFinalPermitRefusal(
   reason: string,
   scope: FinalPermitScope,
   sourceReasonCode?: string,
+  initialAttemptId?: string,
 ): Promise<SuppressedOutbound> {
   const policy = classifyFinalPermitRefusal(reason, scope);
-  if (policy.cleanupPrepared) await ctx.failPrepared(messageId);
+  // Only an original initial template permit has a dedicated preparation
+  // wakeup. Preserve its exact pending message and usage for safe re-entry.
+  // Physical retries and other sends keep their existing cleanup semantics.
+  const retainOriginalInitial =
+    (scope === "recovery-initial" || scope === "woo-initial") &&
+    (sourceReasonCode === undefined || sourceReasonCode === reason) &&
+    isOriginalInitialTemplatePermitDeferral(reason, initialAttemptId);
+  if (policy.cleanupPrepared && !retainOriginalInitial)
+    await ctx.failPrepared(messageId);
   return suppressed(policy.reason, sourceReasonCode ?? reason, "final_permit");
 }

@@ -175,7 +175,7 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
     "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
     "TEMPLATE_PROVIDER_STATUS_STALE",
   ])(
-    "suppresses the SQL final-fence %s result before any Meta send",
+    "retains the original pending message after SQL final-fence %s without a Meta send",
     async (reason) => {
       const f = harness();
       f.admitFinalSend.mockResolvedValueOnce({
@@ -195,7 +195,7 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
       });
       expect(f.admitFinalSend).toHaveBeenCalledOnce();
       expect(f.sendWhatsAppTemplate).not.toHaveBeenCalled();
-      expect(f.failPrepared).toHaveBeenCalledWith("message-1");
+      expect(f.failPrepared).not.toHaveBeenCalled();
     },
   );
 

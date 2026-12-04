@@ -144,6 +144,24 @@ describe("ARCH-046-BACKGROUND-004 Woo initial sender adapter", () => {
     );
   });
 
+  it("preserves the delivery outcome from the final template permit", async () => {
+    const f = harness();
+    const reason = "TEMPLATE_PROVIDER_STATUS_STALE";
+    const result = {
+      kind: "suppressed",
+      reason,
+      deliveryOutcome: {
+        disposition: "DEFERRED",
+        stage: "final_permit",
+        reasonCode: reason,
+        providerDispatchState: "NOT_DISPATCHED",
+        nextAction: "RESUME_WHEN_ELIGIBLE",
+      },
+    };
+    f.sendPreparedWooInitialTemplate.mockResolvedValueOnce(result as never);
+    expect(await f.service.sendInitial(input)).toEqual(result);
+  });
+
   it("rejects terminal, ambiguous or unavailable order evidence before reservation", async () => {
     const f = harness();
     f.read.mockResolvedValueOnce({

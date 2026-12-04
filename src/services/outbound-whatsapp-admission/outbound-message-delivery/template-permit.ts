@@ -73,6 +73,8 @@ export async function admitTemplateDispatch(
         admission.messageId,
         permit.reason,
         "woo-initial",
+        undefined,
+        wooScope.attemptId,
       );
     }
     dispatchSender = permit.sender;

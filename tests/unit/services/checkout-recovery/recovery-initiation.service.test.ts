@@ -1110,7 +1110,7 @@ describe("RecoveryInitiationService", () => {
     ).toHaveBeenCalledOnce();
   });
 
-  it("releases billing and skips Meta when F3 offer admission detects source churn", async () => {
+  it("defers with the same funding when late offer admission detects source churn", async () => {
     // The IMAGE preparation completed and produced a verified immutable URL,
     // but current price admission is stale. Prepared media is not send authority.
     mocks.automated.prepare.mockResolvedValueOnce({
@@ -1152,10 +1152,15 @@ describe("RecoveryInitiationService", () => {
     mocks.automated.validateAdmission.mockResolvedValueOnce(false);
     const { service, billing } = createInitiation();
 
-    await service.handleCheckoutCreated(event);
+    await expect(service.handleCheckoutCreated(event)).rejects.toMatchObject({
+      name: "InitialPreparationDeferred",
+      reason: "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
+    });
 
     expect(mocks.automated.validateAdmission).toHaveBeenCalledOnce();
-    expect(billing.releaseBeforeProvider).toHaveBeenCalledWith(admission);
+    expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+    expect(mocks.outbound.reserve).not.toHaveBeenCalled();
+    expect(mocks.outbound.resumeInitialTemplate).not.toHaveBeenCalled();
     expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
     expect(billing.commitSuccessfulInitiation).not.toHaveBeenCalled();
     expect(
@@ -1164,7 +1169,60 @@ describe("RecoveryInitiationService", () => {
     expect(mocks.prisma.checkoutRecovery.updateMany).not.toHaveBeenCalled();
     expect(mocks.attempt.markWaitingAfterConfirmedSend).not.toHaveBeenCalled();
     expect(billing.handleProviderFailure).not.toHaveBeenCalled();
+
+    // Simulate the retained reservation returned by the existing SQL preflight
+    // on the next execution. The worker must not request another credit.
+    vi.mocked(billing.revalidateExistingInitialOutreach).mockResolvedValue({
+      kind: "admitted",
+      admission: admission as never,
+      reservationId: "reservation-1",
+    });
+    await service.handleCheckoutCreated(event);
+    expect(billing.admit).toHaveBeenCalledOnce();
+    expect(mocks.outbound.reserve).toHaveBeenCalledOnce();
+    expect(mocks.outbound.resumeInitialTemplate).toHaveBeenCalledOnce();
+    expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
   });
+
+  it.each(["prepared", "held", "confirmed"])(
+    "does not release or close an initial after a stale permit with %s evidence",
+    async (kind) => {
+      const reason = "TEMPLATE_PROVIDER_STATUS_STALE";
+      mocks.outbound.resumeInitialTemplate.mockResolvedValue({
+        kind: "suppressed",
+        reason,
+        deliveryOutcome: {
+          disposition: "DEFERRED",
+          reasonCode: reason,
+          providerDispatchState: "NOT_DISPATCHED",
+          stage: "final_permit",
+          nextAction: "RESUME_WHEN_ELIGIBLE",
+        },
+      });
+      const message = { ...confirmedMessage, status: "PENDING", sentAt: null };
+      mocks.outbound.inspectInitialOutreachAdmission
+        .mockResolvedValueOnce({ kind: "absent" })
+        .mockResolvedValueOnce(
+          kind === "held"
+            ? { kind, reason: "provider-outcome-unknown" }
+            : {
+                kind,
+                message: kind === "confirmed" ? confirmedMessage : message,
+              },
+        );
+      const { service, billing } = createInitiation();
+      await expect(service.handleCheckoutCreated(event)).rejects.toMatchObject({
+        name:
+          kind === "prepared"
+            ? "InitialPreparationDeferred"
+            : "InitialOutreachHeldError",
+        reason: kind === "prepared" ? reason : "provider-outcome-unknown",
+      });
+      expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+      expect(mocks.attempt.markInitialFailureIfOpen).not.toHaveBeenCalled();
+      expect(billing.settleConfirmedInitialOutreach).not.toHaveBeenCalled();
+    },
+  );
 
   it("repairs initial follow-up scheduling for an already-sent recovery", async () => {
     const dueAt = new Date("2026-09-17T10:00:00Z");

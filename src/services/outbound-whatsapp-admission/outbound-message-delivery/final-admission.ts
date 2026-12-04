@@ -267,5 +267,7 @@ export async function fenceProviderSend(
     input.messageId,
     permit.reason,
     input.initialOutreach ? "recovery-initial" : "recovery",
+    undefined,
+    input.initialOutreach?.outreachAttemptId,
   );
 }

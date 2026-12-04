@@ -6,6 +6,7 @@ import { outboundWhatsAppAdmissionService } from "../outbound-whatsapp-admission
 import { OutboundMessageDeliveryService } from "../outbound-whatsapp-admission/outbound-message-delivery.service.js";
 import { canonicalWhatsAppSender } from "../whatsapp-contact-opt-out/phone.js";
 import type { WooObservedOrderStateReader } from "./contracts.js";
+import type { DeliveryOutcome } from "../outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
 import type { WooGuardedInitialSender } from "./woo-recovery-outreach.service.js";
 
 type ExistingAdmission = Pick<
@@ -169,6 +170,7 @@ export class WooGuardedInitialSenderService implements WooGuardedInitialSender {
           recovery.id,
           input.attemptId,
           result.reason,
+          result.deliveryOutcome,
         );
       return { kind: "admitted" };
     } catch (error) {
@@ -188,14 +190,20 @@ export class WooGuardedInitialSenderService implements WooGuardedInitialSender {
     recoveryId: string,
     attemptId: string,
     reason: string,
+    deliveryOutcome?: DeliveryOutcome,
   ) {
     this.log.warn("woocommerce.recovery.initial.permit.suppressed", {
       shopId,
       recoveryId,
       attemptId,
       reason,
+      ...(deliveryOutcome ? { deliveryOutcome } : {}),
     });
-    return { kind: "suppressed" as const, reason };
+    return {
+      kind: "suppressed" as const,
+      reason,
+      ...(deliveryOutcome ? { deliveryOutcome } : {}),
+    };
   }
 }
 
