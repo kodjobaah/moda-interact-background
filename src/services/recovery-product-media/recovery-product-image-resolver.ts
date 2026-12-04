@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import type { OutreachCompositeProductSourceV1 } from "@modainteract/moda-interact-shared/commerce/presentation/node";
+import { isInitialOutreachIdentity } from "../../domain/recovery-outreach-identity.js";
+import { basketContainsOutreachProduct } from "./outreach-composite-product.js";
 import { performance } from "node:perf_hooks";
 import type { PrismaClient } from "@prisma/client";
 import type { infer as Infer } from "zod";
@@ -86,12 +89,15 @@ export type OutreachProductImageRequest = Readonly<{
   checkoutRecoveryId: string;
   outreachAttemptId: string;
   generation: number;
+  /** Explicit stage for the composite path; the original product-header path remains sequence one. */
+  stage?: "INITIAL" | "FOLLOW_UP";
   productId: string;
   variantId: string | null;
 }>;
 
 export type PreparedOutreachProductMedia = Readonly<{
   result: OutreachProductMediaResult;
+  compositeSource?: OutreachCompositeProductSourceV1;
   /** Re-check tenant, generation, attempt recipient and source identity just before frozen header binding. */
   validateBeforeBinding(): Promise<boolean>;
 }>;
@@ -622,6 +628,26 @@ export class RecoveryProductImageResolver {
     };
     return {
       result: ready,
+      ...(input.stage
+        ? {
+            compositeSource: {
+              shopId: input.shopId,
+              platform: context.platform,
+              checkoutRecoveryId: input.checkoutRecoveryId,
+              outreachAttemptId: input.outreachAttemptId,
+              generation: input.generation,
+              productId: ready.productId,
+              variantId: ready.variantId,
+              preparedAt: ready.preparedAt.toISOString(),
+              objectKey: ready.objectKey,
+              contentSha256: ready.contentSha256,
+              contentType: ready.contentType,
+              byteLength: image.sizeBytes,
+              width: ready.width,
+              height: ready.height,
+            },
+          }
+        : {}),
       validateBeforeBinding: async () => {
         const current = await this.readCurrentContext(input);
         return Boolean(
@@ -770,7 +796,7 @@ export class RecoveryProductImageResolver {
       }),
       this.database.checkoutRecovery.findUnique({
         where: { id: input.checkoutRecoveryId },
-        select: { id: true, shopId: true, generation: true },
+        select: { id: true, shopId: true, generation: true, lineItems: true },
       }),
       this.database.recoveryOutreachAttempt.findUnique({
         where: { id: input.outreachAttemptId },
@@ -779,6 +805,7 @@ export class RecoveryProductImageResolver {
           checkoutRecoveryId: true,
           recipient: true,
           sequence: true,
+          trigger: true,
           status: true,
           outboundMessageId: true,
           sentAt: true,
@@ -796,7 +823,16 @@ export class RecoveryProductImageResolver {
       !attempt ||
       attempt.id !== input.outreachAttemptId ||
       attempt.checkoutRecoveryId !== input.checkoutRecoveryId ||
-      attempt.sequence !== 1 ||
+      (input.stage === "INITIAL"
+        ? !isInitialOutreachIdentity(attempt)
+        : input.stage === "FOLLOW_UP"
+          ? attempt.sequence !== 2 ||
+            !["NO_RESPONSE_FOLLOW_UP", "POST_WINDOW_FOLLOW_UP"].includes(
+              attempt.trigger,
+            )
+          : attempt.sequence !== 1) ||
+      (input.stage !== undefined &&
+        !basketContainsOutreachProduct(recovery.lineItems, input)) ||
       !attempt.recipient ||
       !ALLOWED_ATTEMPT_STATUSES.has(attempt.status) ||
       attempt.outboundMessageId !== null ||

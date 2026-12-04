@@ -106,6 +106,7 @@ const recovery = {
     {
       id: "attempt-1",
       sequence: 1,
+      recipient: "15551234567",
       status: "WAITING_FOR_RESPONSE",
       sentAt,
       followUpDueAt: dueAt,
@@ -498,7 +499,7 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
   });
 
   it.each(["PROVIDER_UNAVAILABLE", "PROVIDER_DRIFT", "NO_APPROVED_ASSIGNMENT"])(
-    "refuses %s before claiming sequence two or reserving credits",
+    "releases the claimed sequence two on %s before reserving credits",
     async (reason) => {
       setRecovery();
       mocks.automated.prepare.mockResolvedValue({
@@ -510,7 +511,12 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
         kind: "suppressed",
         reason: "template-unavailable",
       });
-      expect(mocks.claim.claimSequenceTwo).not.toHaveBeenCalled();
+      expect(mocks.claim.claimSequenceTwo).toHaveBeenCalledOnce();
+      expect(mocks.claim.releaseScheduledClaim).toHaveBeenCalledWith({
+        recoveryId: recovery.id,
+        attemptId: attempt.id,
+        initiationKey: `scheduled-no-response:${recovery.id}`,
+      });
       expect(billing.admit).not.toHaveBeenCalled();
       expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
     },
@@ -643,8 +649,10 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
       recoveryId: recovery.id,
       sequence: 1,
       policy: {},
+      recipient: expect.anything(),
     });
-    expect(mocks.claim.claimSequenceTwo).not.toHaveBeenCalled();
+    expect(mocks.claim.claimSequenceTwo).toHaveBeenCalledOnce();
+    expect(mocks.claim.releaseScheduledClaim).toHaveBeenCalledOnce();
   });
 
   it("does not read or send sequence two when durable claim denies it", async () => {
@@ -702,9 +710,11 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
       expect.objectContaining({
         stage: "FOLLOW_UP",
         conversationLanguageTag: "fr-CA",
+        mediaAttemptId: attempt.id,
       }),
     );
-    expect(mocks.claim.claimSequenceTwo).not.toHaveBeenCalled();
+    expect(mocks.claim.claimSequenceTwo).toHaveBeenCalledOnce();
+    expect(mocks.claim.releaseScheduledClaim).toHaveBeenCalledOnce();
     expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
   });
 

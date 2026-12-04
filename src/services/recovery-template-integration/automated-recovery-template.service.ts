@@ -70,6 +70,10 @@ export type AutomatedTemplateInput = Readonly<{
   conversationLanguageTag: string | null;
   customerFirstName?: string | null;
   outreachAttemptId?: string;
+  /** The claimed scheduled follow-up attempt; does not change offer verification mode. */
+  mediaAttemptId?: string;
+  /** Existing retry path cannot replay mutable media. */
+  textOnly?: boolean;
   /** Authenticated persisted merchant choice, resolved again by the preparer. */
   requestedTemplate?: Readonly<{ templateName: string; languageCode: string }>;
 }>;
@@ -920,17 +924,19 @@ export class AutomatedRecoveryTemplateService {
           };
         }
       }
-      if (input.stage === "INITIAL" && promotionTarget === "CHECKOUT") {
+      if (promotionTarget === "CHECKOUT") {
         productImageIdentity = checkoutImageProduct(recovery.lineItems);
       }
+      const mediaAttemptId =
+        input.stage === "INITIAL"
+          ? input.outreachAttemptId
+          : (input.mediaAttemptId ?? input.outreachAttemptId);
       const productImage: OutreachProductImageRequest | null =
-        input.stage === "INITIAL" &&
-        input.outreachAttemptId &&
-        productImageIdentity
+        !input.textOnly && mediaAttemptId && productImageIdentity
           ? {
               shopId: input.shopId,
               checkoutRecoveryId: input.recoveryId,
-              outreachAttemptId: input.outreachAttemptId,
+              outreachAttemptId: mediaAttemptId,
               generation: recovery.generation,
               productId: productImageIdentity.productId,
               variantId: productImageIdentity.variantId,
@@ -941,6 +947,9 @@ export class AutomatedRecoveryTemplateService {
         shopId: input.shopId,
         senderWabaId: await this.senderWaba(),
         stage: input.stage,
+        ...(input.textOnly
+          ? { selection: { kind: "TEXT_ONLY" as const } }
+          : {}),
         ...(input.requestedTemplate
           ? {
               selection: {

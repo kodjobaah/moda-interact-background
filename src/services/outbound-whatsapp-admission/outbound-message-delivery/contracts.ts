@@ -97,7 +97,7 @@ export type FenceProviderInput = {
   template?: {
     name: string;
     languageCode: string;
-    parameters?: { header: readonly string[]; body: readonly string[] };
+    parameters?: import("../../recovery-template-integration/final-template-registration.service.js").FinalTemplateParameters;
     registration?: import("../../recovery-template-integration/final-template-registration.service.js").FinalTemplateIdentity;
   };
   deliveryKind: "TEXT" | "IMAGE" | "TEMPLATE";

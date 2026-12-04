@@ -113,9 +113,7 @@ function fixture(
     overrides.components ?? standardComponents,
   );
   const rawBindings = structuredClone(overrides.bindings ?? standardBindings);
-  const initial = (overrides.stage ?? "INITIAL") === "INITIAL";
   const hasItemsSummary =
-    initial &&
     rawBindings &&
     typeof rawBindings === "object" &&
     !Array.isArray(rawBindings) &&
@@ -128,7 +126,6 @@ function fixture(
           "checkout.itemsSummary",
     );
   if (
-    initial &&
     !overrides.preserveBindings &&
     !hasItemsSummary &&
     rawBindings &&
@@ -510,9 +507,7 @@ describe("ARCH-047 BACKGROUND-001: reusable, read-only recovery template prepara
             : [
                 { type: "text", text: "Alex" },
                 { type: "text", text: "Merchant" },
-                ...(stage === "INITIAL"
-                  ? [{ type: "text", text: "1 × Saved item" }]
-                  : []),
+                { type: "text", text: "1 × Saved item" },
               ];
         expect(result).toMatchObject({
           outcome: "prepared",
@@ -1030,6 +1025,10 @@ describe("ARCH-047 BACKGROUND-001: reusable, read-only recovery template prepara
           {
             type: "header",
             parameters: [{ type: "image", image: { link: media.httpsUrl } }],
+          },
+          {
+            type: "body",
+            parameters: [{ type: "text", text: "1 × Saved item" }],
           },
         ],
       },

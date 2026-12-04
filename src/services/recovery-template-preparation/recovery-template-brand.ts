@@ -182,6 +182,10 @@ export class RecoveryVariableResolver {
     private readonly readyProductImageUrl?: string,
     private readonly validateProductImageBeforeBinding?: () => Promise<boolean>,
     private readonly shopDomain?: string,
+    private readonly readyCompositeImage?: {
+      publicUrl: string;
+      validateBeforeBinding(): Promise<boolean>;
+    },
   ) {}
 
   private brand(): Promise<ShopBrandRow | null> {
@@ -291,6 +295,14 @@ export class RecoveryVariableResolver {
   async imageHeader(role: RecoveryTemplateHeaderMediaRole): Promise<string> {
     // The role is frozen by Admin in parameterBindingsSnapshot, not guessed
     // from an original merchant URL, another field or caller preference.
+    if (role === "OUTREACH_COMPOSITE") {
+      if (
+        !this.readyCompositeImage ||
+        !(await this.readyCompositeImage.validateBeforeBinding())
+      )
+        throw new BindingUnavailable("MEDIA_NOT_READY");
+      return this.readyCompositeImage.publicUrl;
+    }
     if (role === "CHECKOUT_PRODUCT") {
       if (
         !this.readyProductImageUrl ||

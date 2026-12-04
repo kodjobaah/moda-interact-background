@@ -101,18 +101,23 @@ suite("ARCH-055 persisted follow-up ownership identity", () => {
         secondOwner,
         publicKey,
       );
-      const aLease = (
-        await first.commands.claimDueHumanCommands({
-          limit: 1,
-          now: new Date(),
-        })
-      )[0]!;
-      const bLease = (
-        await second.commands.claimDueHumanCommands({
-          limit: 1,
-          now: new Date(),
-        })
-      )[0]!;
+      // Claiming is global, not scoped to the service instance's fixture
+      // Shop. Equal creation timestamps can be ordered by the random IDs.
+      const leases = await first.commands.claimDueHumanCommands({
+        limit: 2,
+        now: new Date(),
+      });
+      expect(leases.map(({ id }) => id).sort()).toEqual(
+        [a.commandId, b.commandId].sort(),
+      );
+      const aLease = leases.find(({ id }) => id === a.commandId)!;
+      const bLease = leases.find(({ id }) => id === b.commandId)!;
+      expect(
+        await first.commands.loadClaimedCommand(a.commandId, bLease.leaseToken),
+      ).toMatchObject({ kind: "refused", reason: "invalid-lease" });
+      expect(
+        await second.commands.loadClaimedCommand(b.commandId, aLease.leaseToken),
+      ).toMatchObject({ kind: "refused", reason: "invalid-lease" });
       expect(
         await first.commands.loadClaimedCommand(a.commandId, aLease.leaseToken),
       ).toMatchObject({

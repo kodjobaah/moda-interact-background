@@ -81,6 +81,7 @@ export function selectRecoveryAssignment(input: {
   platformFallbackLanguageTag: string | null;
   headerFormat?: "TEXT" | "IMAGE";
   checkoutProductHeaderAvailable?: boolean;
+  outreachCompositeHeaderAvailable?: boolean;
   hasCustomerFirstName?: boolean;
   logger: Pick<StructuredLogger, "warn">;
 }): AssignmentSelection {
@@ -100,6 +101,15 @@ export function selectRecoveryAssignment(input: {
     }
     const byLanguage = new Map<string, AssignedVariantRow[]>();
     for (const row of input.variants) {
+      if (
+        !input.outreachCompositeHeaderAvailable &&
+        (
+          row.metaRegistration?.parameterBindingsSnapshot as {
+            headerMediaRole?: string;
+          } | null
+        )?.headerMediaRole === "OUTREACH_COMPOSITE"
+      )
+        continue;
       const format = recoveryAssignmentFormat(row);
       // Retain unclassifiable assignments for the shared eligibility checks;
       // an unlinked legacy row must not make an ambiguous slot appear unique.

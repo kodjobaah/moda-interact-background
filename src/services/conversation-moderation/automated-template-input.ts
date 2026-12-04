@@ -1,3 +1,4 @@
+import { readRecoveryPreparedOutreachCompositeImageV1 } from "@modainteract/moda-interact-shared/commerce/presentation/node";
 import type { SendTemplateInput } from "../../integration/whatsapp/types.js";
 import type { RecoveryOfferPromise } from "../recovery-template-integration/prepared-template-send.js";
 
@@ -109,6 +110,12 @@ export function prepareAutomatedTemplateInput(input: SendTemplateInput): {
         ? { dynamicUrlButton: dynamicUrlButtons[0] }
         : {}),
   };
+  const composite = input.templateRegistration?.outreachComposite;
+  const media = composite
+    ? readRecoveryPreparedOutreachCompositeImageV1(composite.image)
+    : null;
+  if (media && media.publicUrl !== input.imageHeader?.link)
+    throw new Error("OUTREACH_COMPOSITE_BINDING_MISMATCH");
   const effectiveText = JSON.stringify({
     contract: "moda.whatsapp.automated-template-parameters.v1",
     templateName: providerInput.templateName,
@@ -118,6 +125,12 @@ export function prepareAutomatedTemplateInput(input: SendTemplateInput): {
     // Only a READY derivative from BG001 may reach this branch. Keep signed
     // media URLs out of the moderation text and durable message body.
     imageHeader: input.imageHeader ? "READY_DERIVATIVE" : null,
+    ...(media
+      ? {
+          outreachCompositeIdentity: media.renderIdentitySha256,
+          outreachCompositeContent: media.contentSha256,
+        }
+      : {}),
     ...(input.recoveryPromise
       ? { recoveryPromise: input.recoveryPromise }
       : {}),

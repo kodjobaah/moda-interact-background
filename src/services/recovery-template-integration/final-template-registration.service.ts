@@ -1,3 +1,6 @@
+import { checkOutreachCompositeCurrent } from "../recovery-product-media/outreach-composite-final-check.js";
+import { decideInitialCheckoutItemsBinding } from "../recovery-template-preparation/initial-checkout-items-policy.js";
+import { formatCheckoutItemsSummary } from "../recovery-template-preparation/recovery-template-items-summary.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
   readMetaCommonReference,
@@ -27,6 +30,7 @@ export type FinalTemplateIdentity = Readonly<
     | "variantId"
     | "registrationId"
     | "commonLayout"
+    | "outreachComposite"
     | "definitionId"
     | "providerTemplateId"
     | "providerTemplateName"
@@ -41,15 +45,25 @@ export type FinalTemplateDenial =
   | "TEMPLATE_PROVIDER_STATUS_UNRESOLVED"
   | "TEMPLATE_PROVIDER_STATUS_STALE";
 
+export type FinalTemplateParameters = {
+  header: readonly string[];
+  body: readonly string[];
+  imageHeaderUrl?: string;
+};
+export type FinalTemplateContext = {
+  conversationId: string;
+  recoveryId: string;
+  parameters?: FinalTemplateParameters;
+  attemptId?: string;
+  recipient?: string;
+  actor?: "HUMAN" | "AUTOMATION" | "AGENT";
+};
+
 export type FinalTemplateEligibility = (
   transaction: SqlTransaction,
   identity: FinalTemplateIdentity,
   now: Date,
-  context?: {
-    conversationId: string;
-    recoveryId: string;
-    parameters?: { header: readonly string[]; body: readonly string[] };
-  },
+  context?: FinalTemplateContext,
 ) => Promise<FinalTemplateDenial | null>;
 
 const MAX_APPROVAL_AGE_MS = 60 * 60_000;
@@ -89,6 +103,7 @@ type LockedRegistration = {
   localeStatus: string;
   localeContentHash: string | null;
   localeLanguageCode: string | null;
+  localeLanguageTag: string;
   unresolvedObservation: boolean;
 };
 
@@ -128,7 +143,7 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
       d."offerType" AS "definitionOfferType", d."providerTemplateName" AS "definitionName",
       d."category" AS "definitionCategory", d."publishedAt", d."retiredAt",
       l."status" AS "localeStatus", l."contentHash" AS "localeContentHash",
-      l."providerLanguageCode" AS "localeLanguageCode",l."localeAst",r."parameterBindingsSnapshot",
+      l."providerLanguageCode" AS "localeLanguageCode",l."languageTag" AS "localeLanguageTag",l."localeAst",r."parameterBindingsSnapshot",
       EXISTS (
         SELECT 1 FROM "whatsapp"."WhatsAppTemplateMetaEvent" e
         WHERE e."registrationId"=r."id" AND e."source"='META_WEBHOOK'
@@ -194,7 +209,10 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
       !commonTemplateParametersMatch(
         common,
         current.parameterBindingsSnapshot,
-        context.parameters,
+        context.parameters && {
+          header: context.parameters.header,
+          body: context.parameters.body,
+        },
       )
     )
       return "TEMPLATE_REGISTRATION_UNAVAILABLE";
@@ -229,6 +247,55 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
       return "TEMPLATE_REGISTRATION_UNAVAILABLE";
   } else if (template.commonLayout !== undefined)
     return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+  const stage = template.purpose.startsWith("INITIAL_")
+    ? "INITIAL"
+    : "FOLLOW_UP";
+  const role = (
+    current.parameterBindingsSnapshot as
+      { headerMediaRole?: unknown } | undefined
+  )?.headerMediaRole;
+  if (
+    role === "OUTREACH_COMPOSITE" ||
+    template.outreachComposite !== undefined
+  ) {
+    if (
+      role !== "OUTREACH_COMPOSITE" ||
+      !template.outreachComposite ||
+      !context ||
+      !template.commonLayout ||
+      !(await checkOutreachCompositeCurrent(
+        tx,
+        template,
+        current.parameterBindingsSnapshot,
+        context,
+        now,
+      ))
+    )
+      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+  }
+  // Follow-up is a reminder of the actual owning checkout, not generic copy.
+  if (stage === "FOLLOW_UP") {
+    const decision = decideInitialCheckoutItemsBinding({
+      stage,
+      parameterBindingsSnapshot: current.parameterBindingsSnapshot,
+    });
+    if (!decision.ok || decision.bodyPosition === null || !context?.parameters)
+      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+    const basket = await first<{ lineItems: unknown }>(
+      tx,
+      `SELECT "lineItems" FROM commerce."CheckoutRecovery" WHERE "id"=$1 AND "shopId"=$2 FOR SHARE`,
+      context.recoveryId,
+      template.shopId,
+    );
+    const summary =
+      basket &&
+      formatCheckoutItemsSummary(basket.lineItems, current.localeLanguageTag);
+    if (
+      !summary ||
+      context.parameters.body[decision.bodyPosition - 1] !== summary
+    )
+      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+  }
   let expectedObservedHash: string;
   try {
     expectedObservedHash = observedContentHash(

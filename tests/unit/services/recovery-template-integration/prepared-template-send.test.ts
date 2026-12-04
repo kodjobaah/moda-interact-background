@@ -217,7 +217,7 @@ describe("ARCH-047 compiled template component pass-through", () => {
     ).toThrow("INITIAL_CHECKOUT_ITEMS_BODY_INVALID");
   });
 
-  it("keeps FOLLOW_UP admission unchanged without an initial basket witness", () => {
+  it("requires the basket witness for FOLLOW_UP too", () => {
     const followUp = {
       ...base,
       purpose: "FOLLOW_UP_NO_OFFER" as const,
@@ -229,8 +229,14 @@ describe("ARCH-047 compiled template component pass-through", () => {
         ),
       },
     };
+    expect(() => templateSendFields(followUp, { kind: "NO_OFFER" })).toThrow(
+      "INITIAL_CHECKOUT_ITEMS_POSITION_INVALID",
+    );
     expect(
-      templateSendFields(followUp, { kind: "NO_OFFER" }).bodyParameters,
-    ).toBeUndefined();
+      templateSendFields(
+        { ...base, purpose: "FOLLOW_UP_NO_OFFER" },
+        { kind: "NO_OFFER" },
+      ).bodyParameters,
+    ).toEqual(templateSendFields(base, { kind: "NO_OFFER" }).bodyParameters);
   });
 });

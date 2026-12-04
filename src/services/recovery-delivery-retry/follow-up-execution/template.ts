@@ -20,6 +20,7 @@ export async function prepareFollowUpRetryTemplate(
     shopId: scope.shopId,
     recoveryId: scope.recoveryId,
     stage: "FOLLOW_UP",
+    textOnly: true,
     policy,
     conversationLanguageTag,
   });
@@ -88,6 +89,7 @@ export async function revalidateFollowUpRetryTemplate(
       shopId: scope.shopId,
       recoveryId: scope.recoveryId,
       stage: "FOLLOW_UP",
+      textOnly: true,
       policy: currentPolicy,
       conversationLanguageTag,
     });

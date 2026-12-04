@@ -163,6 +163,7 @@ export async function checkMarketingTemplate(
   context: RecoveryContext,
   now: Date,
   checkTemplate: FinalTemplateEligibility,
+  command?: LockedHumanCommand | null,
 ): Promise<SuppressedPermit | null> {
   // AUTOMATION recovery outreach must carry provider-verified Marketing
   // metadata; HUMAN_TEXT and customer-initiated AGENT replies are service
@@ -198,11 +199,25 @@ export async function checkMarketingTemplate(
       tx,
       reg,
       now,
-      ...(reg.commonLayout
+      ...(reg.commonLayout || reg.purpose.startsWith("FOLLOW_UP_")
         ? [
             {
               conversationId: context.id,
               recoveryId: context.recoveryId,
+              ...(reg.outreachComposite
+                ? {
+                    recipient: input.recipient,
+                    actor: input.senderType,
+                    ...((input.initialOutreach?.outreachAttemptId ??
+                    command?.recoveryOutreachAttemptId)
+                      ? {
+                          attemptId: (input.initialOutreach
+                            ?.outreachAttemptId ??
+                            command?.recoveryOutreachAttemptId)!,
+                        }
+                      : {}),
+                  }
+                : {}),
               ...(input.proactive.templateParameters
                 ? { parameters: input.proactive.templateParameters }
                 : {}),

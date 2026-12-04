@@ -16,7 +16,7 @@ export type SelectionSource =
   "exact" | "base" | "merchant-fallback" | "platform-fallback";
 export type BrandMediaRole = "LOGO" | "SQUARE_LOGO" | "COVER_IMAGE";
 export type RecoveryTemplateHeaderMediaRole =
-  BrandMediaRole | "CHECKOUT_PRODUCT";
+  BrandMediaRole | "CHECKOUT_PRODUCT" | "OUTREACH_COMPOSITE";
 /** For isolated tests use a fixed list; production resolves the active platform policy per preparation. */
 export type MediaApprovedHosts =
   readonly string[] | (() => Promise<readonly string[]>);
@@ -170,6 +170,7 @@ export type PreparedRecoveryTemplate = Readonly<{
   providerTemplateName: string;
   providerLanguageCode: string;
   commonLayout?: import("./recovery-template-common.js").MetaCommonIdentity;
+  outreachComposite?: import("../recovery-product-media/outreach-composite-preparation.js").PreparedOutreachComposite;
   /** Original, immutable provider-facing registration digest. */
   submittedContentHash: string;
   /** Verification digest for the frozen compiled projection. */

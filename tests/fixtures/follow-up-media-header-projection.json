@@ -1,0 +1,84 @@
+{
+  "description": "Independent frozen FOLLOW_UP IMAGE projection with mandatory checkout items summary; preserves the historical ARCH-049 vector separately.",
+  "ast": {
+    "schemaVersion": 1,
+    "family": "META_RECOVERY",
+    "sourceLanguageTag": "en",
+    "stage": "FOLLOW_UP",
+    "offerType": "NO_OFFER",
+    "header": [],
+    "body": [
+      {
+        "type": "text",
+        "value": "Hello "
+      },
+      {
+        "type": "variable",
+        "name": "customer.firstName"
+      },
+      {
+        "type": "text",
+        "value": ", your checkout at "
+      },
+      {
+        "type": "variable",
+        "name": "shop.name"
+      },
+      {
+        "type": "text",
+        "value": " is waiting for you."
+      },
+      {
+        "type": "text",
+        "value": " Your basket: "
+      },
+      {
+        "type": "variable",
+        "name": "checkout.itemsSummary"
+      }
+    ],
+    "footer": [],
+    "buttons": [],
+    "shopBrandMediaRole": "LOGO"
+  },
+  "componentsSnapshot": [
+    {
+      "type": "HEADER",
+      "format": "IMAGE"
+    },
+    {
+      "type": "BODY",
+      "text": "Hello {{1}}, your checkout at {{2}} is waiting for you. Your basket: {{3}}",
+      "example": {
+        "body_text": [
+          [
+            "Alex",
+            "Example Shop",
+            "1 × Saved item"
+          ]
+        ]
+      }
+    }
+  ],
+  "parameterBindingsSnapshot": {
+    "schemaVersion": 1,
+    "headerMediaRole": "LOGO",
+    "header": [],
+    "body": [
+      {
+        "position": 1,
+        "variable": "customer.firstName"
+      },
+      {
+        "position": 2,
+        "variable": "shop.name"
+      },
+      {
+        "position": 3,
+        "variable": "checkout.itemsSummary"
+      }
+    ],
+    "buttons": []
+  },
+  "submittedContentHash": "d69f80d2b6201f73d5537a4f8103a172e5964d3e2fde96daecd8ab62c45ebd03"
+}

@@ -13,7 +13,7 @@ export type InitialCheckoutItemsBindingDecision =
       >;
     }>;
 
-/** Enforces the v1 initial-message basket contract without replacing the
+/** Enforces the mandatory basket contract for both proactive stages without replacing the
  * frozen component digest and token checks in prepareFrozenComponents(). */
 export function decideInitialCheckoutItemsBinding(
   input: Readonly<{
@@ -21,7 +21,6 @@ export function decideInitialCheckoutItemsBinding(
     parameterBindingsSnapshot: unknown;
   }>,
 ): InitialCheckoutItemsBindingDecision {
-  if (input.stage === "FOLLOW_UP") return { ok: true, bodyPosition: null };
   const snapshot = input.parameterBindingsSnapshot;
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
     return { ok: false, reason: "BINDINGS_INVALID" };

@@ -107,6 +107,7 @@ export class OutboundSendFenceService {
             context,
             now,
             (...args) => this.checkTemplate(...args),
+            command,
           );
           if (templateDenial) return templateDenial;
           const furtherDenial = await durableEligibility(tx, input, context);

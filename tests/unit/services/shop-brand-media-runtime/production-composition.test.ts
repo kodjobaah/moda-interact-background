@@ -25,7 +25,7 @@ import type {
 const vector = JSON.parse(
   readFileSync(
     new URL(
-      "../../../fixtures/arch049-admin-media-header-projection.json",
+      "../../../fixtures/follow-up-media-header-projection.json",
       import.meta.url,
     ),
     "utf8",
@@ -147,6 +147,10 @@ function instance(
     merchantLanguageTag: "en",
     customerFirstName: "Alex",
     shopName: { shopId: "shop-1", value: "Example Shop" },
+    checkoutItems: {
+      shopId: "shop-1",
+      lineItems: [{ title: "Saved item", quantity: 1 }],
+    },
   };
   return { preparer, input, readShopBrand, logs };
 }
@@ -190,6 +194,7 @@ describe("ARCH-049-BACKGROUND-004 production RecoveryTemplatePreparer wiring", (
             parameters: [
               { type: "text", text: "Alex" },
               { type: "text", text: "Example Shop" },
+              { type: "text", text: "1 × Saved item" },
             ],
           },
         ],
@@ -208,10 +213,13 @@ describe("ARCH-049-BACKGROUND-004 production RecoveryTemplatePreparer wiring", (
   });
 
   it("does not access media config or media database for TEXT-only templates", async () => {
-    const components = [{ type: "BODY", text: "Hello {{1}}" }];
+    const components = [{ type: "BODY", text: "Hello {{1}}. Basket: {{2}}" }];
     const bindings = {
       header: [],
-      body: [{ position: 1, variable: "customer.firstName" }],
+      body: [
+        { position: 1, variable: "customer.firstName" },
+        { position: 2, variable: "checkout.itemsSummary" },
+      ],
       buttons: [],
     };
     // Admin's exact v1 frozen hash for this independent TEXT projection.
@@ -241,7 +249,13 @@ describe("ARCH-049-BACKGROUND-004 production RecoveryTemplatePreparer wiring", (
       outcome: "prepared",
       template: {
         components: [
-          { type: "body", parameters: [{ type: "text", text: "Alex" }] },
+          {
+            type: "body",
+            parameters: [
+              { type: "text", text: "Alex" },
+              { type: "text", text: "1 × Saved item" },
+            ],
+          },
         ],
       },
     });

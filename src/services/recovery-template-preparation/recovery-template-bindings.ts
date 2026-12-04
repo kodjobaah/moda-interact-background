@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { hasOutreachCompositeBindings } from "@modainteract/moda-interact-shared/recovery-template-bindings";
 import {
   BindingUnavailable,
   isSemanticKey,
@@ -32,6 +33,7 @@ const MEDIA_ROLES: readonly RecoveryTemplateHeaderMediaRole[] = [
   "SQUARE_LOGO",
   "COVER_IMAGE",
   "CHECKOUT_PRODUCT",
+  "OUTREACH_COMPOSITE",
 ];
 
 const obj = (value: unknown): value is JsonObject =>
@@ -115,6 +117,11 @@ function parseFrozenBindings(
   if (
     raw.promotionTarget !== undefined &&
     !["CHECKOUT", "ALTERNATIVE_PRODUCT"].includes(String(raw.promotionTarget))
+  )
+    return invalid();
+  if (
+    raw.headerMediaRole === "OUTREACH_COMPOSITE" &&
+    !hasOutreachCompositeBindings(raw)
   )
     return invalid();
   if (!Array.isArray(raw.buttons) || raw.buttons.length > 2) return invalid();

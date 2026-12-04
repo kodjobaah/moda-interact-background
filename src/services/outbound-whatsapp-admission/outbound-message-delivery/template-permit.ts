@@ -45,11 +45,16 @@ export async function admitTemplateDispatch(
       languageCode: input.languageCode,
       verifiedCategory: "MARKETING",
       templateRegistration: input.templateRegistration!,
-      ...(input.templateRegistration?.commonLayout
+      ...(input.templateRegistration?.commonLayout ||
+      input.templateRegistration?.purpose.startsWith("FOLLOW_UP_")
         ? {
             templateParameters: {
               header: input.textHeader ? [input.textHeader] : [],
               body: input.bodyParameters ?? [],
+              ...(input.templateRegistration?.outreachComposite &&
+              input.imageHeader
+                ? { imageHeaderUrl: input.imageHeader.link }
+                : {}),
             },
           }
         : {}),
@@ -122,11 +127,16 @@ export async function admitTemplateDispatch(
             template: {
               name: input.templateName,
               languageCode: input.languageCode,
-              ...(input.templateRegistration?.commonLayout
+              ...(input.templateRegistration?.commonLayout ||
+              input.templateRegistration?.purpose.startsWith("FOLLOW_UP_")
                 ? {
                     parameters: {
                       header: input.textHeader ? [input.textHeader] : [],
                       body: input.bodyParameters ?? [],
+                      ...(input.templateRegistration?.outreachComposite &&
+                      input.imageHeader
+                        ? { imageHeaderUrl: input.imageHeader.link }
+                        : {}),
                     },
                   }
                 : {}),

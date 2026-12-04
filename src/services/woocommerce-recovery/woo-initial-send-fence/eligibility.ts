@@ -95,6 +95,13 @@ export async function checkWooInitialEligibility(
           {
             conversationId: input.conversationId,
             recoveryId: input.recoveryId,
+            ...(registration.outreachComposite
+              ? {
+                  attemptId: input.attemptId,
+                  recipient: input.recipient,
+                  actor: "AUTOMATION" as const,
+                }
+              : {}),
             ...(input.templateParameters
               ? { parameters: input.templateParameters }
               : {}),

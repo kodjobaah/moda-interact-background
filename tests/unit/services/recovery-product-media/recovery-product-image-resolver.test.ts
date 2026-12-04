@@ -42,6 +42,11 @@ function fixture(platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY") {
     generation: 4,
     site,
     status: "PENDING",
+    sequence: 1,
+    trigger: "INITIAL",
+    lineItems: [
+      { productId: input.productId, variantId: input.variantId, quantity: 1 },
+    ],
     imageUrl: sourceUrl,
     productId: input.productId,
     variantId: input.variantId,
@@ -68,6 +73,7 @@ function fixture(platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY") {
         id: "recovery-1",
         shopId: "shop-1",
         generation: state.generation,
+        lineItems: state.lineItems,
       })),
     },
     recoveryOutreachAttempt: {
@@ -75,7 +81,8 @@ function fixture(platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY") {
         id: "attempt_1",
         checkoutRecoveryId: "recovery-1",
         recipient: "+441234567890",
-        sequence: 1,
+        sequence: state.sequence,
+        trigger: state.trigger,
         status: state.status,
         outboundMessageId: null,
         sentAt: null,
@@ -159,6 +166,38 @@ function fixture(platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY") {
 }
 
 describe("RecoveryProductImageResolver", () => {
+  it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
+    "prepares a source-bound derivative for a claimed follow-up on %s",
+    async (platform) => {
+      const f = fixture(platform);
+      f.state.sequence = 2;
+      f.state.trigger = "NO_RESPONSE_FOLLOW_UP";
+      f.image.current = await verifyEncodedBrandImage(
+        await sharp({
+          create: { width: 1125, height: 600, channels: 3, background: "#eee" },
+        })
+          .jpeg()
+          .toBuffer(),
+        "image/jpeg",
+      );
+      const prepared = await f.resolver.prepareForBinding({
+        ...input,
+        stage: "FOLLOW_UP",
+      });
+      expect(prepared.result.kind).toBe("READY");
+      expect(prepared.compositeSource).toMatchObject({
+        platform,
+        generation: input.generation,
+        productId: input.productId,
+        variantId: input.variantId,
+        outreachAttemptId: input.outreachAttemptId,
+      });
+      expect(await prepared.validateBeforeBinding()).toBe(true);
+      f.state.lineItems = [];
+      expect(await prepared.validateBeforeBinding()).toBe(false);
+    },
+  );
+
   it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
     "resolves exact current product and trusted %s identity",
     async (platform) => {

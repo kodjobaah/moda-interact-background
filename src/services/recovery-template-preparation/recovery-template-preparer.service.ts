@@ -1,4 +1,8 @@
 import {
+  prepareOutreachCompositeForBinding,
+  type PreparedOutreachComposite,
+} from "../recovery-product-media/outreach-composite-preparation.js";
+import {
   readMetaCommonReference,
   currentMetaCommonReference,
 } from "./recovery-template-common.js";
@@ -86,6 +90,7 @@ export class RecoveryTemplatePreparer {
       "prepareForBinding"
     > = createProductionRecoveryProductImageResolver,
     private readonly commonReferenceCurrent: typeof currentMetaCommonReference = currentMetaCommonReference,
+    private readonly prepareComposite: typeof prepareOutreachCompositeForBinding = prepareOutreachCompositeForBinding,
   ) {}
 
   async prepare(
@@ -124,7 +129,7 @@ export class RecoveryTemplatePreparer {
       if (
         input.selection &&
         !(
-          (input.selection.kind === "TEXT_ONLY" && input.stage === "INITIAL") ||
+          input.selection.kind === "TEXT_ONLY" ||
           (input.selection.kind === "EXACT" &&
             input.stage === "FOLLOW_UP" &&
             typeof input.selection.templateName === "string" &&
@@ -177,7 +182,9 @@ export class RecoveryTemplatePreparer {
         selectRecoveryAssignment({
           ...selectionInput,
           headerFormat,
-          checkoutProductHeaderAvailable: Boolean(input.productImage),
+          checkoutProductHeaderAvailable:
+            input.stage === "INITIAL" && Boolean(input.productImage),
+          outreachCompositeHeaderAvailable: Boolean(input.productImage),
         });
       // An explicit merchant selection chooses a format, but does not bypass
       // the shared tenant, language, greeting, approval or ambiguity checks.
@@ -238,6 +245,7 @@ export class RecoveryTemplatePreparer {
       )
         return unavailable("NO_APPROVED_ASSIGNMENT");
       let productMedia: PreparedOutreachProductMedia | undefined;
+      let outreachComposite: PreparedOutreachComposite | undefined;
 
       let selectedAssignment = selected.value;
       let registration = selectedAssignment.variant.metaRegistration!;
@@ -253,7 +261,10 @@ export class RecoveryTemplatePreparer {
         !this.resolveReadyShopBrandMedia || !this.approvedMediaHosts
           ? createProductionShopBrandMediaAdapter()
           : null;
-      const variablesFor = (readyProduct?: PreparedOutreachProductMedia) =>
+      const variablesFor = (
+        readyProduct?: PreparedOutreachProductMedia,
+        composite?: PreparedOutreachComposite,
+      ) =>
         new RecoveryVariableResolver(
           input,
           (shopId) => this.repository.readShopBrand(shopId),
@@ -270,6 +281,12 @@ export class RecoveryTemplatePreparer {
             ? readyProduct.validateBeforeBinding
             : undefined,
           shopDomain,
+          composite && readyProduct
+            ? {
+                publicUrl: composite.image.publicUrl,
+                validateBeforeBinding: readyProduct.validateBeforeBinding,
+              }
+            : undefined,
         );
       let commonLayout:
         import("./recovery-template-common.js").MetaCommonIdentity | undefined;
@@ -279,7 +296,8 @@ export class RecoveryTemplatePreparer {
         readyProduct?: PreparedOutreachProductMedia,
       ) => {
         headerAvailabilityFailure = false;
-        const variables = variablesFor(readyProduct);
+        let variables = variablesFor(readyProduct);
+        outreachComposite = undefined;
         const common = readMetaCommonReference(registration.locale.localeAst);
         if (
           common.kind === "invalid" ||
@@ -289,6 +307,42 @@ export class RecoveryTemplatePreparer {
           throw new BindingUnavailable("BINDINGS_INVALID");
         commonLayout = undefined;
         if (common.kind === "present") variables.useCommonLayout();
+        const role = (
+          registration.parameterBindingsSnapshot as {
+            headerMediaRole?: import("./recovery-template.types.js").RecoveryTemplateHeaderMediaRole;
+          } | null
+        )?.headerMediaRole;
+        if (role === "OUTREACH_COMPOSITE") {
+          verifyFrozenTemplate(registration);
+          if (common.kind !== "present" || !shopDomain)
+            throw new BindingUnavailable("BINDINGS_INVALID");
+          if (input.productImage) {
+            const compositeProduct =
+              await this.createProductImageResolver().prepareForBinding({
+                ...input.productImage,
+                stage: input.stage,
+              });
+            readyProduct = compositeProduct;
+            outreachComposite =
+              (await this.prepareComposite(
+                {
+                  input,
+                  registration,
+                  reference: common.reference,
+                  product: compositeProduct,
+                  shopName: await variables.resolve("shop.name"),
+                  shopSite: shopDomain,
+                },
+                this.logger,
+              )) ?? undefined;
+          }
+          if (!outreachComposite || !readyProduct) {
+            headerAvailabilityFailure = true;
+            throw new BindingUnavailable("MEDIA_NOT_READY");
+          }
+          variables = variablesFor(readyProduct, outreachComposite);
+          variables.useCommonLayout();
+        }
         const captureCommon = async (
           components: readonly import("./recovery-template.types.js").PreparedMetaComponent[],
         ) => {
@@ -401,12 +455,6 @@ export class RecoveryTemplatePreparer {
             ? await variables.preparedBrandMedia("COVER_IMAGE")
             : null,
         };
-        const role = (
-          registration.parameterBindingsSnapshot as {
-            headerMediaRole?:
-              "LOGO" | "SQUARE_LOGO" | "COVER_IMAGE" | "CHECKOUT_PRODUCT";
-          }
-        ).headerMediaRole;
         let headerMedia: InitialOutreachRenderInput["headerMedia"] = null;
         try {
           if (selectedFormat === "IMAGE" && role)
@@ -566,6 +614,7 @@ export class RecoveryTemplatePreparer {
         submittedContentHash: registration.submittedContentHash,
         bindingFingerprint: preparedBindings.bindingFingerprint,
         ...(commonLayout ? { commonLayout } : {}),
+        ...(outreachComposite ? { outreachComposite } : {}),
         initialCheckoutItemsBodyPosition: checkoutItemsDecision.bodyPosition,
         template: {
           name: registration.providerTemplateName,

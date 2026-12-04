@@ -620,13 +620,17 @@ export class HumanCommandDispatcherService {
         templateName: selected.send.templateName,
         languageCode: selected.send.languageCode,
         templateRegistration: registration,
-        ...(registration.commonLayout
+        ...(registration.commonLayout ||
+        registration.purpose.startsWith("FOLLOW_UP_")
           ? {
               templateParameters: {
                 header: selected.send.textHeader
                   ? [selected.send.textHeader]
                   : [],
                 body: selected.send.bodyParameters ?? [],
+                ...(registration.outreachComposite && selected.send.imageHeader
+                  ? { imageHeaderUrl: selected.send.imageHeader.link }
+                  : {}),
               },
             }
           : {}),

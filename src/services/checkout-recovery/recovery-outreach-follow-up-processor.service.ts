@@ -221,45 +221,6 @@ export class RecoveryOutreachFollowUpProcessorService {
         const currentPolicy = await recoveryPolicyService.resolve(
           recovery.shopId,
         );
-        const selected = await automatedRecoveryTemplateService.prepare({
-          shopId: recovery.shopId,
-          recoveryId,
-          stage: "FOLLOW_UP",
-          policy: currentPolicy,
-          conversationLanguageTag: recovery.conversation.languageTag ?? null,
-        });
-        if (selected.kind !== "prepared") {
-          return {
-            kind: "suppressed",
-            reason: "template-unavailable",
-          } as const;
-        }
-        const claimedNoResponse =
-          await recoveryOutreachAttemptService.markNoResponseIfWaiting(
-            initial.id,
-          );
-        if (!claimedNoResponse || claimedNoResponse.count !== 1) {
-          const currentAttempt =
-            initial.sequence === 1
-              ? await recoveryOutreachAttemptService.getOrCreate({
-                  recoveryId,
-                  sequence: 1,
-                  policy: await recoveryPolicyService.resolve(recovery.shopId),
-                  recipient: initial.recipient,
-                })
-              : await prisma.recoveryOutreachAttempt.findUnique({
-                  where: { id: initial.id },
-                });
-          if (
-            currentAttempt &&
-            (currentAttempt.status === "ENGAGED" ||
-              ("customerRespondedAt" in currentAttempt &&
-                currentAttempt.customerRespondedAt))
-          ) {
-            return { kind: "suppressed", reason: "engaged" } as const;
-          }
-          return { kind: "suppressed", reason: "already-claimed" } as const;
-        }
         // The scheduled job competes with merchant-approved templates for the
         // SAME sequence-two row. Never create an unclaimed second attempt here.
         const initiationKey = `scheduled-no-response:${recoveryId}`;
@@ -288,6 +249,69 @@ export class RecoveryOutreachFollowUpProcessorService {
           attempt.status !== "PENDING"
         )
           return { kind: "suppressed", reason: "already-claimed" } as const;
+        // Media preparation must bind the actual claimed attempt. No credit has been reserved.
+        let selected: Awaited<
+          ReturnType<typeof automatedRecoveryTemplateService.prepare>
+        >;
+        try {
+          selected = await automatedRecoveryTemplateService.prepare({
+            shopId: recovery.shopId,
+            recoveryId,
+            stage: "FOLLOW_UP",
+            policy: currentPolicy,
+            conversationLanguageTag: recovery.conversation.languageTag ?? null,
+            mediaAttemptId: attempt.id,
+          });
+        } catch (error) {
+          await this.followUpPolicy.releaseScheduledClaim({
+            recoveryId,
+            attemptId: attempt.id,
+            initiationKey,
+          });
+          throw error;
+        }
+        if (selected.kind !== "prepared") {
+          await this.followUpPolicy.releaseScheduledClaim({
+            recoveryId,
+            attemptId: attempt.id,
+            initiationKey,
+          });
+          return {
+            kind: "suppressed",
+            reason: "template-unavailable",
+          } as const;
+        }
+        const claimedNoResponse =
+          await recoveryOutreachAttemptService.markNoResponseIfWaiting(
+            initial.id,
+          );
+        if (!claimedNoResponse || claimedNoResponse.count !== 1) {
+          await this.followUpPolicy.releaseScheduledClaim({
+            recoveryId,
+            attemptId: attempt.id,
+            initiationKey,
+          });
+          const currentAttempt =
+            initial.sequence === 1
+              ? await recoveryOutreachAttemptService.getOrCreate({
+                  recoveryId,
+                  sequence: 1,
+                  policy: await recoveryPolicyService.resolve(recovery.shopId),
+                  recipient: initial.recipient,
+                })
+              : await prisma.recoveryOutreachAttempt.findUnique({
+                  where: { id: initial.id },
+                });
+          if (
+            currentAttempt &&
+            (currentAttempt.status === "ENGAGED" ||
+              ("customerRespondedAt" in currentAttempt &&
+                currentAttempt.customerRespondedAt))
+          ) {
+            return { kind: "suppressed", reason: "engaged" } as const;
+          }
+          return { kind: "suppressed", reason: "already-claimed" } as const;
+        }
         const allowanceBlockId = await this.allowance.beginFollowUp({
           shopId: recovery.shopId,
           recoveryId,

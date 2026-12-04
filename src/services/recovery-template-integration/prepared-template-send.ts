@@ -1,3 +1,4 @@
+import { readRecoveryPreparedOutreachCompositeImageV1 } from "@modainteract/moda-interact-shared/commerce/presentation/node";
 import type { SendTemplateInput } from "../../integration/whatsapp/types.js";
 import type { InitialOutreachCheckoutOfferSet } from "@modainteract/moda-interact-shared/commerce";
 import type { PreparedRecoveryTemplate } from "../recovery-template-preparation/recovery-template.types.js";
@@ -83,11 +84,7 @@ export function templateSendFields(
   let bodyCount = 0;
   let last = -1;
   for (const component of prepared.template.components) {
-    if (
-      prepared.purpose.startsWith("INITIAL_") &&
-      component.type === "body" &&
-      bodyCount > 0
-    ) {
+    if (component.type === "body" && bodyCount > 0) {
       throw new PreparedTemplateSendAdmissionError(
         "INITIAL_CHECKOUT_ITEMS_BODY_INVALID",
       );
@@ -119,7 +116,7 @@ export function templateSendFields(
       buttons.push({ index, text: component.parameters[0].text });
     }
   }
-  if (prepared.purpose.startsWith("INITIAL_")) {
+  {
     const position = prepared.initialCheckoutItemsBodyPosition;
     if (position === null || !Number.isSafeInteger(position) || position < 1) {
       throw new PreparedTemplateSendAdmissionError(
@@ -147,6 +144,17 @@ export function templateSendFields(
   ) {
     throw new Error("PREPARED_TEMPLATE_BUTTON_INVALID");
   }
+  if (prepared.outreachComposite) {
+    const receipt = readRecoveryPreparedOutreachCompositeImageV1(
+      prepared.outreachComposite.image,
+    );
+    if (
+      image !== receipt.publicUrl ||
+      receipt.provenance.registrationId !== prepared.registrationId ||
+      receipt.provenance.shopId !== prepared.shopId
+    )
+      throw new Error("OUTREACH_COMPOSITE_BINDING_MISMATCH");
+  }
   const registration: FinalTemplateIdentity = {
     shopId: prepared.shopId,
     senderWabaId: prepared.senderWabaId,
@@ -160,6 +168,9 @@ export function templateSendFields(
     submittedContentHash: prepared.submittedContentHash,
     bindingFingerprint: prepared.bindingFingerprint,
     ...(prepared.commonLayout ? { commonLayout: prepared.commonLayout } : {}),
+    ...(prepared.outreachComposite
+      ? { outreachComposite: prepared.outreachComposite }
+      : {}),
   };
   return {
     templateName: prepared.providerTemplateName,

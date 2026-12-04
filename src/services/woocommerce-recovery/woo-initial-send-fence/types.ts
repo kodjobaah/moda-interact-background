@@ -18,7 +18,7 @@ export type WooInitialFinalPermitInput = Readonly<{
   languageCode: string;
   verifiedCategory: "MARKETING";
   templateRegistration: FinalTemplateIdentity;
-  templateParameters?: { header: readonly string[]; body: readonly string[] };
+  templateParameters?: import("../../recovery-template-integration/final-template-registration.service.js").FinalTemplateParameters;
   expectedContent: string;
 }>;
 

@@ -29,7 +29,7 @@ export type RecoveryMarketingPermit = {
   templateName: string;
   languageCode: string;
   templateRegistration?: FinalTemplateIdentity;
-  templateParameters?: { header: readonly string[]; body: readonly string[] };
+  templateParameters?: import("../../recovery-template-integration/final-template-registration.service.js").FinalTemplateParameters;
 };
 export type DispatchInput = {
   /** Server-only persisted child identity; never a model payload. */
