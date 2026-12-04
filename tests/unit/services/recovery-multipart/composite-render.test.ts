@@ -267,13 +267,14 @@ describe("actual packed composite renderer through Background host", () => {
       if (result === null)
         expect(await prepare.mock.results[0]?.value).toEqual({ kind: "READY" });
       expect(result).not.toBeNull();
-      const plan = result!.plan.parts[0]!.plan;
+      if (result?.kind !== "COMPOSITE") throw Error("composite");
+      const plan = result.plan.parts[0]!.plan;
       if (plan.kind !== "COMPOSITE_IMAGE") throw Error("composite");
       expect(plan.body).toBe(boundaries.body + boundaries.footer);
       expect(plan.logicalBody).toBe(
         boundaries.header + boundaries.body + boundaries.footer,
       );
-      expect(result!.receipt.logo).toEqual(logo);
+      expect(result.receipt.logo).toEqual(logo);
       expect(plan.image.contentSha256).toBe(
         hash(objects.get(plan.image.objectKey)!.body),
       );
@@ -288,9 +289,9 @@ describe("actual packed composite renderer through Background host", () => {
       expect(meta.exif).toBeUndefined();
       expect(
         compositeTrustedContextV2(
-          result!.receipt,
+          result.receipt,
           common,
-          result!.policy,
+          result.policy,
           product ? pair : null,
         ),
       ).not.toBeNull();

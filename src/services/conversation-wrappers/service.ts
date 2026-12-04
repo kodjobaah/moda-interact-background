@@ -292,7 +292,7 @@ export class ConversationWrapperService {
             input,
             context,
             common,
-            this.dependencies,
+            { ...this.dependencies, logger: this.logger },
           )) ?? this.refuse("rejected", "PREPARED_INVALID", input)
         );
       if (input.commercePresentation) {

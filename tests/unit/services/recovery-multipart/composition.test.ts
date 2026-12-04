@@ -833,6 +833,114 @@ describe("single-bubble composite opt-in", () => {
       expect(requireFrozenMultipart(frozen)).toEqual(frozen);
     },
   );
+  it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
+    "retains a verified %s product below a text merchant header without a logo",
+    async (platform) => {
+      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
+      const f = harness(profiles[0]);
+      const p = presentation("Verified recommendation");
+      const r = await f.service.renderConversationResponse({
+        conversationId: "conversation",
+        messageIdentity: "message",
+        source: "AI",
+        responseBody: "Verified recommendation",
+        mediaDeadlineAt: Date.now() + 15000,
+        commercePresentation: {
+          ...p,
+          verifiedProducts: { ...p.verifiedProducts, platform },
+        },
+      });
+      if (r.kind !== "rendered" || !r.commonLayout || !r.multipartPlan)
+        throw Error("fixture");
+      expect(r.compositeReceipt).toBeUndefined();
+      expect(r.brandMediaPolicy).toBeUndefined();
+      expect(r.multipartPlan.parts).toEqual([
+        {
+          role: "HEADER",
+          plan: {
+            schemaVersion: 1,
+            kind: "TEXT",
+            body: r.commonLayout.boundaries.header + r.commonLayout.boundaries.footer,
+          },
+        },
+        {
+          role: "PRODUCT",
+          plan: {
+            schemaVersion: 1,
+            kind: "IMAGE",
+            image: f.image,
+            body: r.commonLayout.boundaries.body + r.commonLayout.boundaries.footer,
+          },
+        },
+      ]);
+      expect(f.mediaDependencies.prepareConversationProductImage).toHaveBeenCalledOnce();
+      const source = prepareFrozenCommonReply({
+        common: r.commonLayout,
+        preparation: {
+          plan: r.multipartPlan,
+          policyRef: null,
+          receipt: {
+            sourceKind: "MESSAGE",
+            sourceId: "message",
+            shopId: "shop",
+            conversationId: "conversation",
+            inboundVersion: 1,
+            controlRevision: 2,
+            firstPair: { productId: "selected", variantId: null },
+          },
+        },
+        messageId: "message",
+        recoveryId: "recovery",
+        recipient: "447400123456",
+        sender: { providerAccountId: "account", providerPhoneNumberId: "phone" },
+        command: null,
+        now: new Date(),
+      });
+      expect(requireFrozenMultipart(source)).toEqual(source);
+    },
+  );
+  it("keeps the already-prepared product when composite rendering is omitted", async () => {
+    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
+    const f = fixture();
+    f.prepare.mockResolvedValueOnce({
+      kind: "OMITTED",
+      reason: "HEADER_OVERFLOW",
+      stage: "TRANSFORM",
+      durationMs: 1,
+    } as never);
+    const r = await render(f, "AI", true);
+    expect(r.compositeReceipt).toBeUndefined();
+    expect(r.multipartPlan!.parts.map((part) => part.role)).toEqual([
+      "HEADER", "PRODUCT",
+    ]);
+    expect(r.multipartPlan!.parts[1]!.plan.kind).toBe("IMAGE");
+    expect(r.body).toBe(
+      r.commonLayout!.boundaries.header +
+        r.commonLayout!.boundaries.body +
+        r.commonLayout!.boundaries.footer,
+    );
+    expect(f.prepare).toHaveBeenCalledOnce();
+  });
+  it("never uses a prepared image for a different or unverified product", async () => {
+    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
+    const f = harness(profiles[0]);
+    f.mediaDependencies.prepareConversationProductImage.mockResolvedValueOnce({
+      kind: "READY", image: { ...f.image, productId: "different" },
+      stage: "READY", durationMs: 1,
+    });
+    const r = await f.service.renderConversationResponse({
+      conversationId: "conversation",
+      messageIdentity: "message",
+      source: "AI",
+      responseBody: "Verified recommendation",
+      commercePresentation: presentation("Verified recommendation"),
+      mediaDeadlineAt: Date.now() + 15000,
+    });
+    if (r.kind !== "rendered") throw Error("fixture");
+    expect(r.multipartPlan!.parts).toEqual([
+      { role: "ANSWER", plan: { schemaVersion: 1, kind: "TEXT", body: r.body } },
+    ]);
+  });
   it("compacts a sub1024 single reply against the actual saved website and long checkout footer", async () => {
     vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = fixture(),

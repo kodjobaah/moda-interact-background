@@ -1,3 +1,9 @@
+import { buildVerifiedProductFallback } from "./product-fallback.js";
+import {
+  createLogger,
+  type StructuredLogger,
+} from "@modainteract/moda-interact-shared/logging";
+import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
 import { hasCanonicalCompositeFooter } from "./common-decomposition.js";
 import { readTemplateCompositeProfile } from "./composite-profile.js";
 import { z } from "zod";
@@ -195,7 +201,12 @@ export async function currentCompositeMatches(
     ))
   );
 }
+const mediaLogger = createLogger({
+  serviceName: "moda-messaging-worker",
+  environment: resolveDeploymentEnvironmentName(),
+});
 export type CompositeDependencies = {
+  logger?: StructuredLogger;
   logoResolver?: ConversationLogoResolver;
   product?: typeof prepareConversationDelivery;
   prepare?: typeof prepareRecoveryCompositeImageV2;
@@ -207,71 +218,120 @@ export type CompositeDependencies = {
 export async function prepareCompositeReply(
   input: {
     common: CommonLayoutReceipt;
+    conversationId?: string;
+    messageIdentity?: string;
     presentedPairs: { productId: string; variantId: string | null }[];
     presentation?: CommercePresentationInput;
     deadlineAt: number;
     signal?: AbortSignal | undefined;
   },
   deps: CompositeDependencies = {},
-): Promise<{
-  plan: RecoveryCompositeMultipartDeliveryPlanV2;
-  receipt: CompositeReceipt;
-  policy: BrandMediaPolicyRef;
-} | null> {
+): Promise<
+  | {
+      kind: "COMPOSITE";
+      plan: RecoveryCompositeMultipartDeliveryPlanV2;
+      receipt: CompositeReceipt;
+      policy: BrandMediaPolicyRef;
+    }
+  | { kind: "PRODUCT_FALLBACK"; plan: RecoveryCompositeMultipartDeliveryPlanV2 }
+  | null
+> {
   const now = deps.now ?? Date.now,
     start = now();
+  const logger = deps.logger ?? mediaLogger;
+  const productRequested =
+    !!input.presentation && input.presentedPairs.length > 0;
+  let fallback: RecoveryCompositeMultipartDeliveryPlanV2 | null = null;
+  let omissionLogged = false;
+  const omit = (stage: string, reason: string) => {
+    const useProduct = fallback !== null && !input.signal?.aborted;
+    if (!omissionLogged)
+      logger.info("recovery.conversation.composite_omitted", {
+        shopId: input.common.shopId,
+        conversationId: input.conversationId,
+        messageIdentity: input.messageIdentity,
+        stage,
+        reason,
+        productRequested,
+        fallback: useProduct ? "PRODUCT_IMAGE" : "TEXT",
+        durationMs: Number.isFinite(start) && Number.isFinite(now())
+          ? Math.max(0, now() - start)
+          : 0,
+      });
+    omissionLogged = true;
+    return useProduct
+      ? { kind: "PRODUCT_FALLBACK" as const, plan: fallback! }
+      : null;
+  };
   if (
     !hasCanonicalCompositeFooter(input.common) ||
     !Number.isFinite(start) ||
     !Number.isFinite(input.deadlineAt)
   )
-    return null;
+    return omit("PLAN", "INVALID_FOOTER_OR_CLOCK");
   const budget = Math.floor(Math.min(5000, input.deadlineAt - start - 1000));
-  if (
-    !Number.isFinite(budget) ||
-    budget <= 0 ||
-    input.signal?.aborted ||
+  if (!Number.isFinite(budget) || budget <= 0 || input.signal?.aborted)
+    return omit("BUDGET", "MEDIA_DEADLINE");
+  const captionFits =
     Array.from(input.common.boundaries.body + input.common.boundaries.footer)
-      .length > 1024
-  )
-    return null;
+      .length <= 1024;
+  if (!captionFits && !productRequested)
+    return omit("PLAN", "CAPTION_TOO_LONG");
   const deadlineAt = start + budget,
     signal = input.signal
       ? AbortSignal.any([input.signal, AbortSignal.timeout(budget)])
       : AbortSignal.timeout(budget);
+  let stage = "PROFILE";
   const work = async () => {
     const selected = readTemplateCompositeProfile(input.common);
-    if (!selected || signal.aborted || now() >= deadlineAt) return null;
+    if (!selected) return omit(stage, "COMPOSITE_PROFILE_UNAVAILABLE");
+    if (signal.aborted || now() >= deadlineAt)
+      return omit(stage, "MEDIA_DEADLINE");
+    // Product verification is independent of optional merchant branding. Retain
+    // the one prepared product plan before attempting the composite. Neither
+    // a missing logo nor a later render failure may start a second media budget.
+    stage = "PRODUCT";
+    const product = productRequested
+      ? await (deps.product ?? prepareConversationDelivery)({
+          body: input.common.boundaries.footer,
+          binding: {
+            variable: "response.productImage",
+            placement: "BEFORE_BODY",
+            optional: true,
+          },
+          shopId: input.common.shopId,
+          displayedPairs: input.presentedPairs,
+          verifiedProducts: input.presentation?.verifiedProducts,
+          deadlineAt,
+          signal,
+        })
+      : null;
+    if (signal.aborted || now() >= deadlineAt)
+      return omit(stage, "MEDIA_DEADLINE");
+    if (productRequested) {
+      if (product?.plan.kind !== "IMAGE")
+        return omit(
+          product?.mediaStage ?? stage,
+          product?.mediaOmission ?? "PRODUCT_IMAGE_UNAVAILABLE",
+        );
+      fallback = buildVerifiedProductFallback({
+        common: input.common,
+        productPlan: product.plan,
+        presentedPairs: input.presentedPairs,
+        verifiedProducts: input.presentation?.verifiedProducts,
+      });
+      if (!fallback) return omit(stage, "PRODUCT_IMAGE_IDENTITY_MISMATCH");
+    }
+    if (!captionFits) return omit("PLAN", "CAPTION_TOO_LONG");
+    stage = "LOGO";
     const resolved = await (deps.logoResolver ?? resolveConversationLogo)(
       input.common.shopId,
     );
     const policy = readBrandMediaPolicyRef(resolved?.policyRef);
-    if (!resolved || !policy || signal.aborted || now() >= deadlineAt)
-      return null;
-    const product =
-      input.presentation && input.presentedPairs.length
-        ? await (deps.product ?? prepareConversationDelivery)({
-            body: input.common.boundaries.footer,
-            binding: {
-              variable: "response.productImage",
-              placement: "BEFORE_BODY",
-              optional: true,
-            },
-            shopId: input.common.shopId,
-            displayedPairs: input.presentedPairs,
-            verifiedProducts: input.presentation.verifiedProducts,
-            deadlineAt,
-            signal,
-          })
-        : null;
-    // A requested product image that cannot be proved does not silently become a logo-only product reply.
-    if (
-      input.presentation &&
-      input.presentedPairs.length &&
-      product?.plan.kind !== "IMAGE"
-    )
-      return null;
-    if (signal.aborted || now() >= deadlineAt) return null;
+    if (signal.aborted || now() >= deadlineAt)
+      return omit(stage, "MEDIA_DEADLINE");
+    if (!resolved || !policy) return omit(stage, "BRAND_LOGO_UNAVAILABLE");
+    stage = "SOURCE";
     const proof =
       product?.plan.kind === "IMAGE"
         ? (input.presentation!.verifiedProducts ?? null)
@@ -290,7 +350,8 @@ export async function prepareCompositeReply(
         input.presentedPairs[0] ?? null,
       )
     )
-      return null;
+      return omit(stage, "SOURCE_IDENTITY_INVALID");
+    stage = "RENDER_IDENTITY";
     const identity = getRecoveryCompositeRuntimeIdentityV2({
       profile: selected.profile,
       profileSha256: selected.profileSha256,
@@ -305,16 +366,16 @@ export async function prepareCompositeReply(
       fontResourceSha256: identity.fontResourceSha256,
       runtimeSha256: identity.runtimeSha256,
     };
+    stage = "CONFIGURATION";
     const [settings, credentials] = await Promise.all([
       (deps.settings ?? readShopBrandPublicMediaConfiguration)(),
       (deps.credentials ?? readR2Configuration)(),
     ]);
-    if (
-      settings.publicOrigin !== policy.publicOrigin ||
-      signal.aborted ||
-      now() >= deadlineAt
-    )
-      return null;
+    if (signal.aborted || now() >= deadlineAt)
+      return omit(stage, "MEDIA_DEADLINE");
+    if (settings.publicOrigin !== policy.publicOrigin)
+      return omit(stage, "BRAND_POLICY_MISMATCH");
+    stage = "COMPOSITE";
     const result = await (deps.prepare ?? prepareRecoveryCompositeImageV2)({
       profile: selected.profile,
       profileSha256: selected.profileSha256,
@@ -329,8 +390,10 @@ export async function prepareCompositeReply(
       signal,
       deadlineAt,
     });
-    if (result.kind !== "READY" || signal.aborted || now() >= deadlineAt)
-      return null;
+    if (signal.aborted || now() >= deadlineAt)
+      return omit(stage, "MEDIA_DEADLINE");
+    if (result.kind !== "READY") return omit(result.stage, result.reason);
+    stage = "PROVENANCE";
     const receipt: CompositeReceipt = {
       schemaVersion: 2,
       ...sources,
@@ -352,12 +415,13 @@ export async function prepareCompositeReply(
       policy,
       input.presentedPairs[0] ?? null,
     );
-    if (!finalTrusted) return null;
+    if (!finalTrusted) return omit(stage, "COMPOSITE_PROVENANCE_INVALID");
     const plan = buildRecoveryCompositeImagePlanV2(
       { image: result.image, trusted: finalTrusted },
       digest,
     );
     return {
+      kind: "COMPOSITE" as const,
       plan: buildRecoveryCompositeMultipartDeliveryPlanV2(
         { plan, trusted: finalTrusted },
         digest,
@@ -369,15 +433,22 @@ export async function prepareCompositeReply(
   let listener: (() => void) | undefined;
   try {
     return await Promise.race([
-      work(),
-      new Promise<null>((resolve) => {
-        listener = () => resolve(null);
+      work().catch((error: unknown) => {
+        logger.error("recovery.conversation.composite_failed", {
+          shopId: input.common.shopId,
+          conversationId: input.conversationId,
+          messageIdentity: input.messageIdentity,
+          stage,
+          error,
+        });
+        return omit(stage, "MEDIA_PREPARATION_FAILED");
+      }),
+      new Promise<ReturnType<typeof omit>>((resolve) => {
+        listener = () => resolve(omit(stage, "MEDIA_DEADLINE"));
         signal.addEventListener("abort", listener, { once: true });
         if (signal.aborted) listener();
       }),
     ]);
-  } catch {
-    return null;
   } finally {
     if (listener) signal.removeEventListener("abort", listener);
   }

@@ -103,6 +103,7 @@ export async function composeCommonReply(
   selected: NonNullable<ReturnType<typeof selectedCommonLayout>>,
   deps: {
     logoResolver?: ConversationLogoResolver;
+    logger?: import("@modainteract/moda-interact-shared/logging").StructuredLogger;
     mediaDependencies?: Parameters<typeof prepareConversationDelivery>[1];
     compositeDependencies?: CompositeDependencies;
   } = {},
@@ -206,6 +207,8 @@ export async function composeCommonReply(
     const prepared = await prepareCompositeReply(
       {
         common: commonLayout,
+        conversationId: input.conversationId,
+        messageIdentity: input.messageIdentity,
         presentedPairs,
         ...(mediaPresentation ? { presentation: mediaPresentation } : {}),
         deadlineAt:
@@ -216,13 +219,22 @@ export async function composeCommonReply(
       },
       {
         ...deps.compositeDependencies,
+        ...(deps.logger ? { logger: deps.logger } : {}),
+        ...(deps.mediaDependencies && !deps.compositeDependencies?.product
+          ? {
+              product: (mediaInput: Parameters<typeof prepareConversationDelivery>[0]) =>
+                prepareConversationDelivery(mediaInput, deps.mediaDependencies),
+            }
+          : {}),
         ...(deps.logoResolver ? { logoResolver: deps.logoResolver } : {}),
       },
     );
     if (prepared) {
       multipartPlan = prepared.plan;
-      brandMediaPolicy = prepared.policy;
-      compositeReceipt = prepared.receipt;
+      if (prepared.kind === "COMPOSITE") {
+        brandMediaPolicy = prepared.policy;
+        compositeReceipt = prepared.receipt;
+      }
     } else
       multipartPlan = buildRecoveryMultipartDeliveryPlan({
         parts: [
