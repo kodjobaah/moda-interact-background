@@ -1,9 +1,9 @@
-import { isRecipientRetryDeferral } from "../../../domain/recovery-recipient-retry-window.js";
 import type { WhatsAppSenderIdentity } from "../../../integration/whatsapp/types.js";
 import type { SenderPermit, TemplateDispatchState } from "./contracts.js";
 import type { DeliveryContext } from "./dependencies.js";
 import { deliveryLogger } from "./logging.js";
-import { fenceProviderSend, templateSuppression } from "./final-admission.js";
+import { fenceProviderSend } from "./final-admission.js";
+import { resolveFinalPermitRefusal } from "./final-permit-outcome.js";
 
 export async function admitTemplateDispatch(
   ctx: Pick<
@@ -66,22 +66,12 @@ export async function admitTemplateDispatch(
           stage: "woo_final_permit",
           reason: permit.reason,
         });
-      // A previously committed permit can already have reached Meta. Never
-      // roll it back or release its usage/credit on a duplicate replay.
-      if (permit.reason === "already-admitted-or-sent")
-        return { kind: "suppressed", reason: "duplicate" };
-      if (isRecipientRetryDeferral(permit.reason))
-        return { kind: "suppressed", reason: permit.reason };
-      await ctx.failPrepared(admission.messageId);
-      return {
-        kind: "suppressed",
-        reason: templateSuppression(permit.reason)
-          ? (permit.reason as
-              | "TEMPLATE_REGISTRATION_UNAVAILABLE"
-              | "TEMPLATE_PROVIDER_STATUS_UNRESOLVED"
-              | "TEMPLATE_PROVIDER_STATUS_STALE")
-          : "conversation-invalid",
-      };
+      return resolveFinalPermitRefusal(
+        ctx,
+        admission.messageId,
+        permit.reason,
+        "woo-initial",
+      );
     }
     dispatchSender = permit.sender;
   } else {

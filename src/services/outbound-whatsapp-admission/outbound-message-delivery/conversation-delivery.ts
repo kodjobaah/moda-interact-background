@@ -28,7 +28,7 @@ import {
   fenceProviderSend,
   revalidateBeforeProvider,
 } from "./final-admission.js";
-import { markSent } from "./receipt.js";
+import { dispatchConversation } from "./conversation-provider.js";
 import { sendMultipartConversation } from "./multipart-conversation.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 
@@ -298,35 +298,20 @@ export async function sendPreparedConversation(
   });
   if (fenced.kind === "suppressed") return fenced;
 
-  let result: { providerMessageId: string; providerStatus?: string };
-  try {
-    result =
-      plan && plan.kind !== "TEXT"
-        ? await ctx.provider.sendWhatsAppImage({
-            to,
-            link: plan.image.publicUrl,
-            caption: plan.body,
-            expectedSender: fenced.sender,
-            ...(replyToProviderMessageId ? { replyToProviderMessageId } : {}),
-          })
-        : await ctx.provider.sendWhatsAppText({
-            to,
-            expectedSender: fenced.sender,
-            text: outboundText,
-            ...(previewUrl !== undefined ? { previewUrl } : {}),
-            ...(replyToProviderMessageId ? { replyToProviderMessageId } : {}),
-          });
-  } catch (error) {
-    await ctx.providerFailure.afterProviderError(messageId, to, error);
-    throw error;
-  }
-  await markSent(ctx, conversationId, messageId, result.providerMessageId);
-  return {
-    kind: "admitted",
-    shopId,
-    messageId,
-    conversationId,
-    terminal,
-    executionScope,
-  };
+  return dispatchConversation(
+    ctx,
+    {
+      shopId,
+      conversationId,
+      messageId,
+      terminal,
+      executionScope,
+      to,
+      outboundText,
+      plan,
+      previewUrl,
+      replyToProviderMessageId,
+    },
+    fenced.sender,
+  );
 }

@@ -1,4 +1,3 @@
-import { isRecipientRetryDeferral } from "../../../domain/recovery-recipient-retry-window.js";
 import type {
   OutboundSendFenceService,
   RecoveryMarketingPermit,
@@ -13,11 +12,7 @@ import type {
 } from "./contracts.js";
 import type { DeliveryContext } from "./dependencies.js";
 import { deliveryLogger } from "./logging.js";
-
-export const templateSuppression = (reason: string) =>
-  reason === "TEMPLATE_REGISTRATION_UNAVAILABLE" ||
-  reason === "TEMPLATE_PROVIDER_STATUS_UNRESOLVED" ||
-  reason === "TEMPLATE_PROVIDER_STATUS_STALE";
+import { resolveFinalPermitRefusal } from "./final-permit-outcome.js";
 
 export async function revalidateBeforeProvider(
   ctx: Pick<DeliveryContext, "executionEligibility" | "failPrepared">,
@@ -95,10 +90,12 @@ export async function fenceProviderSend(
     });
     if (permit.kind === "admitted")
       return { kind: "sender", sender: permit.sender };
-    if (permit.reason === "already-admitted-or-sent")
-      return { kind: "suppressed", reason: "duplicate" };
-    await ctx.failPrepared(input.messageId);
-    return { kind: "suppressed", reason: "conversation-invalid" };
+    return resolveFinalPermitRefusal(
+      ctx,
+      input.messageId,
+      permit.reason,
+      "general",
+    );
   }
   const message = await ctx.database.conversationMessage.findUnique({
     where: { id: input.messageId },
@@ -241,20 +238,10 @@ export async function fenceProviderSend(
       reasonCode: permit.reason,
     });
   }
-  if (input.initialOutreach && isRecipientRetryDeferral(permit.reason))
-    return { kind: "suppressed", reason: permit.reason };
-  if (permit.reason === "allowance-capacity-reopened")
-    return { kind: "suppressed", reason: "allowance-capacity-reopened" };
-  if (permit.reason !== "already-admitted-or-sent") {
-    await ctx.failPrepared(input.messageId);
-  }
-  return {
-    kind: "suppressed",
-    reason: templateSuppression(permit.reason)
-      ? (permit.reason as
-          | "TEMPLATE_REGISTRATION_UNAVAILABLE"
-          | "TEMPLATE_PROVIDER_STATUS_UNRESOLVED"
-          | "TEMPLATE_PROVIDER_STATUS_STALE")
-      : "conversation-invalid",
-  };
+  return resolveFinalPermitRefusal(
+    ctx,
+    input.messageId,
+    permit.reason,
+    input.initialOutreach ? "recovery-initial" : "recovery",
+  );
 }
