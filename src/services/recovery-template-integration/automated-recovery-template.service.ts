@@ -983,6 +983,25 @@ export class AutomatedRecoveryTemplateService {
       };
       const prepared = await this.preparer.prepare(prep);
       if (prepared.outcome !== "prepared") {
+        if (
+          input.stage === "INITIAL" &&
+          !input.requestedTemplate &&
+          offerPresentation !== "NO_OFFER" &&
+          [
+            "NO_APPROVED_ASSIGNMENT",
+            "MEDIA_NOT_READY",
+            "MESSAGE_TOO_LARGE",
+          ].includes(prepared.reason)
+        ) {
+          // The preparer already tries an approved TEXT variant of the same
+          // purpose. If that cannot represent this offer, independently verify
+          // a neutral TEXT template against the same current basket evidence.
+          return await prepareFallback(
+            prepared.reason === "MEDIA_NOT_READY"
+              ? "IMAGE_UNAVAILABLE"
+              : "DISCOUNT_INVALID_OR_INCOMPATIBLE",
+          );
+        }
         return unavailable(prepared.reason);
       }
       return {

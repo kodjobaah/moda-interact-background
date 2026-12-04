@@ -174,7 +174,11 @@ export type WooOutreachEnqueueOutcome =
 
 /** A successful dispatch has a durable attempt ID; deferrals do not imply send. */
 export type WooOutreachDispatchOutcome =
-  | Readonly<{ kind: "marketing-deferred"; reason: string; dueAtMs: number }>
+  | Readonly<{
+      kind: "marketing-deferred" | "preparation-deferred";
+      reason: string;
+      dueAtMs: number;
+    }>
   | Readonly<{ kind: "sent" | "already-initialized"; attemptId: string }>
   | Readonly<{
       kind: "deferred" | "suppressed" | "failed-retryable";

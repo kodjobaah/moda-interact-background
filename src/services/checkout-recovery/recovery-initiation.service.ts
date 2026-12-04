@@ -1,3 +1,7 @@
+import {
+  InitialPreparationDeferred,
+  isRecoverableInitialPreparation,
+} from "../../domain/initial-preparation-deferral.js";
 import { isResumableInitialFundingHold } from "../../domain/deferred-initial-funding.js";
 import {
   InitialMarketingDeferred,
@@ -807,7 +811,12 @@ export class RecoveryInitiationService {
       outreachAttemptId: attempt.id,
       customerFirstName: event.customer.firstName,
     });
-    if (selected.kind !== "prepared") return recovery;
+    if (selected.kind !== "prepared") {
+      if (isRecoverableInitialPreparation(selected.reason)) {
+        throw new InitialPreparationDeferred(selected.reason);
+      }
+      return recovery;
+    }
 
     let billingAdmission: RecoveryBillingAdmission;
     if (retainedCredit.kind === "admitted") {

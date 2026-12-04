@@ -1,0 +1,47 @@
+/** An expected pre-provider scheduling outcome, not a provider retry.
+ * Only known recoverable preparation failures are eligible. Identity,
+ * consent, checkout expiry and provider-outcome conflicts are not included.
+ */
+const RECOVERABLE_PREPARATION_REASONS = new Set<string>([
+  "INITIAL_EVALUATION_MISSING",
+  "CURRENT_FACTS_CHANGED",
+  "INITIAL_OFFER_POLICY_CHANGED",
+  "NO_APPROVED_ASSIGNMENT",
+  "LEGACY_ASSIGNMENT",
+  "AMBIGUOUS_ASSIGNMENT",
+  "REGISTRATION_UNAVAILABLE",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_DRIFT",
+  "DEFINITION_UNAVAILABLE",
+  "LOCALE_UNAVAILABLE",
+  "MEDIA_NOT_READY",
+  "MESSAGE_TOO_LARGE",
+  "BINDING_VALUE_UNAVAILABLE",
+  "INITIAL_FALLBACK_TEMPLATE_UNAPPROVED",
+  "INITIAL_FALLBACK_APPROVED_BINDING_UNAVAILABLE",
+]);
+
+export function isRecoverableInitialPreparation(reason: string): boolean {
+  return RECOVERABLE_PREPARATION_REASONS.has(reason);
+}
+
+/** Re-read current checkout, eligibility, and approved template state after
+ * five minutes. The existing candidate/dispatch job owns this deferral. */
+export class InitialPreparationDeferred extends Error {
+  readonly dueAtMs: number;
+
+  constructor(
+    readonly reason: string,
+    now: Date = new Date(),
+  ) {
+    super(`Initial outreach preparation deferred: ${reason}`);
+    this.name = "InitialPreparationDeferred";
+    if (!isRecoverableInitialPreparation(reason)) {
+      throw new Error("Unsupported initial preparation deferral reason");
+    }
+    if (!Number.isFinite(now.getTime())) {
+      throw new RangeError("Invalid preparation deferral clock");
+    }
+    this.dueAtMs = now.getTime() + 5 * 60_000;
+  }
+}

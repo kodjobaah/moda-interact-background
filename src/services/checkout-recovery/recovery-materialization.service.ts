@@ -1,3 +1,4 @@
+import { InitialPreparationDeferred } from "../../domain/initial-preparation-deferral.js";
 import {
   InitialMarketingDeferred,
   initialMarketingReconsiderationAt,
@@ -50,7 +51,7 @@ export type MaturedCandidateMaterializationResult =
         | "confirmed-non-delivery";
     }
   | {
-      outcome: "deferred-marketing-cooldown";
+      outcome: "deferred-marketing-cooldown" | "deferred-initial-preparation";
       checkoutToken: string;
       dueAtMs: number;
       reason: string;
@@ -461,9 +462,16 @@ export class RecoveryMaterializationService {
         customerId,
       );
     } catch (error) {
-      if (!(error instanceof InitialMarketingDeferred)) throw error;
+      if (
+        !(error instanceof InitialMarketingDeferred) &&
+        !(error instanceof InitialPreparationDeferred)
+      )
+        throw error;
       return {
-        outcome: "deferred-marketing-cooldown",
+        outcome:
+          error instanceof InitialPreparationDeferred
+            ? "deferred-initial-preparation"
+            : "deferred-marketing-cooldown",
         checkoutToken: candidate.checkoutToken,
         dueAtMs: error.dueAtMs,
         reason: error.reason,

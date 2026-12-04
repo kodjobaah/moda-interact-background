@@ -545,7 +545,11 @@ describe("RecoveryInitiationService", () => {
         reason,
       });
       const { service, billing } = createInitiation();
-      await service.handleCheckoutCreated(event);
+      await expect(service.handleCheckoutCreated(event)).rejects.toMatchObject({
+        name: "InitialPreparationDeferred",
+        reason,
+        dueAtMs: expect.any(Number),
+      });
       expect(mocks.automated.prepare).toHaveBeenCalledWith(
         expect.objectContaining({
           shopId: "shop-1",
@@ -566,6 +570,23 @@ describe("RecoveryInitiationService", () => {
       expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    "RECOVERY_UNAVAILABLE",
+    "CHECKOUT_UNAVAILABLE",
+    "IDENTITY_MISMATCH",
+  ])("does not schedule preparation re-entry for %s", async (reason) => {
+    mocks.automated.prepare.mockResolvedValueOnce({
+      kind: "unavailable",
+      reason,
+    });
+    const { service, billing } = createInitiation();
+    await expect(service.handleCheckoutCreated(event)).resolves.toEqual(
+      recovery,
+    );
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(mocks.outbound.reserve).not.toHaveBeenCalled();
+  });
 
   it("does not use the test recipient override in production", () => {
     const previousNodeEnv = process.env.NODE_ENV;

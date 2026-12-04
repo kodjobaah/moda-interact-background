@@ -898,6 +898,13 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
       f.logger as never,
       undefined,
       f.evaluatedInitialOffers as never,
+      undefined,
+      {
+        prepare: vi.fn(async () => ({
+          kind: "BLOCKED" as const,
+          reason: "TEMPLATE_UNAPPROVED" as const,
+        })),
+      },
     );
 
     expect(
@@ -909,7 +916,10 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
         conversationLanguageTag: null,
         outreachAttemptId: "attempt-1",
       }),
-    ).toEqual({ kind: "unavailable", reason: "NO_APPROVED_ASSIGNMENT" });
+    ).toEqual({
+      kind: "unavailable",
+      reason: "INITIAL_FALLBACK_TEMPLATE_UNAPPROVED",
+    });
     expect(f.initialOffers.resolve).toHaveBeenCalledTimes(1);
   });
 
@@ -1747,6 +1757,64 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     });
     expect(f.initialFallback.prepare).not.toHaveBeenCalled();
     expect(f.preparer.prepare).not.toHaveBeenCalled();
+  });
+
+  it.each(["NO_APPROVED_ASSIGNMENT", "MEDIA_NOT_READY", "MESSAGE_TOO_LARGE"])(
+    "uses independently approved no-offer content for an unrenderable offer: %s",
+    async (reason) => {
+      const f = fixture();
+      f.setCheckoutDecision("AI_BEST_APPLICABLE", "CODE", "SAVE10");
+      f.preparer.prepare.mockResolvedValueOnce({
+        outcome: "unavailable",
+        reason,
+        purpose: "INITIAL_CODE_OFFER",
+      } as never);
+      const result = await f.service.prepare({
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        stage: "INITIAL",
+        policy: { ...policy, recoveryOfferMode: "AI_BEST_APPLICABLE" } as never,
+        conversationLanguageTag: null,
+      });
+      expect(result.kind).toBe("prepared");
+      if (result.kind !== "prepared") throw new Error("missing fallback");
+      expect(result.prepared.purpose).toBe("INITIAL_NO_OFFER");
+      expect(result.send.recoveryPromise).toEqual({ kind: "NO_OFFER" });
+      expect(result.admissionToken).toBeUndefined();
+      expect(f.initialFallback.prepare).toHaveBeenCalledOnce();
+      expect(f.initialFallback.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedGeneration: f.context.basket.generation,
+          expectedBasketFingerprint: f.context.basket.fingerprint,
+          outreachEvaluation: expect.objectContaining({
+            kind: "ready",
+            offerDecision: expect.objectContaining({
+              kind: "NO_VERIFIED_OFFER",
+            }),
+          }),
+        }),
+      );
+    },
+  );
+
+  it("does not use no-offer fallback to bypass a template identity failure", async () => {
+    const f = fixture();
+    f.setCheckoutDecision("AI_BEST_APPLICABLE", "CODE", "SAVE10");
+    f.preparer.prepare.mockResolvedValueOnce({
+      outcome: "unavailable",
+      reason: "IDENTITY_MISMATCH",
+      purpose: "INITIAL_CODE_OFFER",
+    } as never);
+    await expect(
+      f.service.prepare({
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        stage: "INITIAL",
+        policy: { ...policy, recoveryOfferMode: "AI_BEST_APPLICABLE" } as never,
+        conversationLanguageTag: null,
+      }),
+    ).resolves.toEqual({ kind: "unavailable", reason: "IDENTITY_MISMATCH" });
+    expect(f.initialFallback.prepare).not.toHaveBeenCalled();
   });
 
   it("treats incomplete media as typed unavailability, without reserving or sending", async () => {

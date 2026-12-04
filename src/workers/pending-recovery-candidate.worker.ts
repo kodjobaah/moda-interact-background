@@ -125,16 +125,24 @@ async function processWooJob(
         initial.recoveryId,
         initial.attemptId,
       );
-      if (outcome.kind === "marketing-deferred") {
+      if (
+        outcome.kind === "marketing-deferred" ||
+        outcome.kind === "preparation-deferred"
+      ) {
         await job.moveToDelayed(
           Math.max(outcome.dueAtMs, Date.now() + 1_000),
           token,
         );
-        logger.info("woocommerce.recovery.initial.marketing_deferred", {
-          ...fields,
-          reason: outcome.reason,
-          nextDueAt: new Date(outcome.dueAtMs).toISOString(),
-        });
+        logger.info(
+          outcome.kind === "preparation-deferred"
+            ? "woocommerce.recovery.initial.preparation_deferred"
+            : "woocommerce.recovery.initial.marketing_deferred",
+          {
+            ...fields,
+            reason: outcome.reason,
+            nextDueAt: new Date(outcome.dueAtMs).toISOString(),
+          },
+        );
         throw new DelayedError();
       }
       logger.info("woocommerce.recovery.job.completed", {
@@ -233,8 +241,8 @@ export function createPendingRecoveryCandidateWorker(
             const shopifyCandidate = job.data as PendingRecoveryCandidate;
             let materializationOutcome: string | undefined;
             let materializationRecoveryId: string | undefined;
-            let marketingDueAtMs: number | undefined;
-            let marketingReason: string | undefined;
+            let initialDueAtMs: number | undefined;
+            let initialDeferralReason: string | undefined;
             let materializationFailed = false;
             let materializationError: unknown;
             try {
@@ -252,9 +260,12 @@ export function createPendingRecoveryCandidateWorker(
                   },
                 );
               materializationOutcome = result.outcome;
-              if (result.outcome === "deferred-marketing-cooldown") {
-                marketingDueAtMs = result.dueAtMs;
-                marketingReason = result.reason;
+              if (
+                result.outcome === "deferred-marketing-cooldown" ||
+                result.outcome === "deferred-initial-preparation"
+              ) {
+                initialDueAtMs = result.dueAtMs;
+                initialDeferralReason = result.reason;
               }
               materializationRecoveryId =
                 "recoveryId" in result ? result.recoveryId : undefined;
@@ -278,28 +289,33 @@ export function createPendingRecoveryCandidateWorker(
               materializationError = error;
             }
 
-            if (!materializationFailed && marketingDueAtMs !== undefined) {
+            if (!materializationFailed && initialDueAtMs !== undefined) {
               if (!job.id)
                 throw new Error(
-                  "Marketing deferral requires an indexed candidate job",
+                  "Initial outreach deferral requires an indexed candidate job",
                 );
               const deferred =
                 await pendingRecoveryCandidateService.deferShopifyMarketing(
                   shopifyCandidate,
                   job.id,
-                  marketingDueAtMs,
+                  initialDueAtMs,
                   (dueAtMs) => job.moveToDelayed(dueAtMs, token),
                 );
               if (deferred === "deferred") {
-                logger.info("recovery.pending_candidate.marketing_deferred", {
-                  shopId: shopifyCandidate.shopId,
-                  checkoutDigest: checkoutDigest(
-                    shopifyCandidate.checkoutToken,
-                  ),
-                  jobId: job.id,
-                  reason: marketingReason,
-                  nextDueAt: new Date(marketingDueAtMs).toISOString(),
-                });
+                logger.info(
+                  materializationOutcome === "deferred-initial-preparation"
+                    ? "recovery.pending_candidate.preparation_deferred"
+                    : "recovery.pending_candidate.marketing_deferred",
+                  {
+                    shopId: shopifyCandidate.shopId,
+                    checkoutDigest: checkoutDigest(
+                      shopifyCandidate.checkoutToken,
+                    ),
+                    jobId: job.id,
+                    reason: initialDeferralReason,
+                    nextDueAt: new Date(initialDueAtMs).toISOString(),
+                  },
+                );
                 throw new DelayedError();
               }
               if (deferred === "superseded") return;

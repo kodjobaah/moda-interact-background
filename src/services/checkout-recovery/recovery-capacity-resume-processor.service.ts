@@ -1,5 +1,9 @@
+import { InitialPreparationDeferred } from "../../domain/initial-preparation-deferral.js";
 import { InitialMarketingDeferred } from "../../domain/recovery-recipient-retry-window.js";
-import { createRecoveryCapacityResumeMarketingSuccessor } from "../../domain/recovery-capacity-resume.js";
+import {
+  createRecoveryCapacityResumeMarketingSuccessor,
+  createRecoveryCapacityResumePreparationSuccessor,
+} from "../../domain/recovery-capacity-resume.js";
 import type { PrismaClient } from "@prisma/client";
 import type { RecoveryCheckoutSeed } from "../../events/checkout-events.js";
 import type { abandonedCheckoutLookupService } from "../abandoned-checkout-lookup.service.js";
@@ -301,10 +305,18 @@ export class RecoveryCapacityResumeProcessorService {
         admissionGate.check,
       );
     } catch (error) {
-      if (!(error instanceof InitialMarketingDeferred)) throw error;
+      if (
+        !(error instanceof InitialMarketingDeferred) &&
+        !(error instanceof InitialPreparationDeferred)
+      )
+        throw error;
+      const preparationDeferred = error instanceof InitialPreparationDeferred;
+      const successor = preparationDeferred
+        ? createRecoveryCapacityResumePreparationSuccessor
+        : createRecoveryCapacityResumeMarketingSuccessor;
       const dueAt = new Date(error.dueAtMs);
       await this.recoveryResumeScheduler.schedule(
-        createRecoveryCapacityResumeMarketingSuccessor({
+        successor({
           shopId: recovery.shopId,
           recoveryId: recovery.id,
           currentTrigger: wakeupTrigger ?? "capacity-resume",
@@ -313,7 +325,9 @@ export class RecoveryCapacityResumeProcessorService {
         dueAt,
       );
       return {
-        kind: "deferred-marketing" as const,
+        kind: preparationDeferred
+          ? ("deferred-preparation" as const)
+          : ("deferred-marketing" as const),
         reason: error.reason,
         dueAt,
       };

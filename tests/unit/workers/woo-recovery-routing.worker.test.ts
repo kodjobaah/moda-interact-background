@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DelayedError } from "bullmq";
 
 const mocked = vi.hoisted(() => ({
   processor: null as null | ((job: any) => Promise<unknown>),
@@ -191,6 +192,33 @@ describe("ARCH-048-BG005 shared maturity queue source routing", () => {
         ),
       ),
     ).rejects.toThrow();
+  });
+
+  it("retains a Woo initial dispatch job when preparation is deferred", async () => {
+    const data = {
+      source: "woocommerce",
+      recoveryId: "recovery1",
+      attemptId: "attempt1",
+    } as const;
+    const dueAtMs = Date.now() + 300_000;
+    mocked.wooDispatch.mockResolvedValueOnce({
+      kind: "preparation-deferred",
+      reason: "NO_APPROVED_ASSIGNMENT",
+      dueAtMs,
+    } as never);
+    const moveToDelayed = vi.fn(async () => undefined);
+    await expect(
+      run({
+        ...job(data, WOO_INITIAL_DISPATCH_JOB, wooInitialDispatchJobId(data)),
+        moveToDelayed,
+      } as ReturnType<typeof job>),
+    ).rejects.toBeInstanceOf(DelayedError);
+    expect(moveToDelayed).toHaveBeenCalledWith(dueAtMs, undefined);
+    expect(mocked.shopifyCleanup).not.toHaveBeenCalled();
+    expect(mocked.logger.info).not.toHaveBeenCalledWith(
+      "woocommerce.recovery.job.completed",
+      expect.anything(),
+    );
   });
 
   it("rethrows service failures without cleanup or a completed event", async () => {

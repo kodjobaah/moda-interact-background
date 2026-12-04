@@ -474,6 +474,38 @@ describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {
   });
 
   it.each([
+    "PROVIDER_UNAVAILABLE",
+    "NO_APPROVED_ASSIGNMENT",
+    "MEDIA_NOT_READY",
+  ])(
+    "defers %s before billing and reuses the initial attempt",
+    async (reason) => {
+      const f = makeFixture();
+      f.select.mockResolvedValueOnce({ kind: "unavailable", reason } as never);
+      expect(await f.service.processInitial("recovery")).toEqual({
+        kind: "preparation-deferred",
+        reason,
+        dueAtMs: expect.any(Number),
+      });
+      expect(f.admit).not.toHaveBeenCalled();
+      expect(f.send).not.toHaveBeenCalled();
+      expect(await f.service.processInitial("recovery")).toEqual({
+        kind: "sent",
+        attemptId: "attempt-1",
+      });
+      expect(f.admit).toHaveBeenCalledOnce();
+      expect(f.send).toHaveBeenCalledOnce();
+      expect(f.initialCreates).toBe(1);
+      expect(f.select).toHaveBeenLastCalledWith(
+        "woo-shop",
+        "recovery",
+        "attempt-1",
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each([
     "free",
     "paid",
     "lifetime-free",

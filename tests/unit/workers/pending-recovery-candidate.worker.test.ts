@@ -787,32 +787,40 @@ describe("pending recovery candidate worker", () => {
   });
 });
 
-describe("marketing hold deferral", () => {
-  it("moves the same BullMQ job to delayed without removing the candidate index", async () => {
-    const due = Date.now() + 60_000;
-    hoisted.cleanup.mockClear();
-    hoisted.materialize.mockResolvedValueOnce({
-      outcome: "deferred-marketing-cooldown",
-      checkoutToken: "checkout_1",
-      dueAtMs: due,
-      reason: "recipient-retry-cooldown",
-    } as never);
-    hoisted.deferMarketing.mockImplementationOnce(
-      async (_candidate, _jobId, at, move) => {
-        await move(at);
-        return "deferred";
-      },
-    );
-    const moveToDelayed = vi.fn(async () => undefined);
-    const job = {
-      name: EVALUATE_PENDING_RECOVERY_JOB,
-      id: "job-marketing",
-      data: { shopId: "shop_1", checkoutToken: "checkout_1" },
-      attemptsMade: 0,
-      moveToDelayed,
-    };
-    await expect(hoisted.processor!(job)).rejects.toBeInstanceOf(DelayedError);
-    expect(moveToDelayed).toHaveBeenCalledWith(due, undefined);
-    expect(hoisted.cleanup).not.toHaveBeenCalled();
-  });
+describe("initial outreach deferral", () => {
+  it.each([
+    ["deferred-marketing-cooldown", "recipient-retry-cooldown"],
+    ["deferred-initial-preparation", "NO_APPROVED_ASSIGNMENT"],
+  ])(
+    "moves %s to delayed without removing the candidate index",
+    async (outcome, reason) => {
+      const due = Date.now() + 60_000;
+      hoisted.cleanup.mockClear();
+      hoisted.materialize.mockResolvedValueOnce({
+        outcome,
+        checkoutToken: "checkout_1",
+        dueAtMs: due,
+        reason,
+      } as never);
+      hoisted.deferMarketing.mockImplementationOnce(
+        async (_candidate, _jobId, at, move) => {
+          await move(at);
+          return "deferred";
+        },
+      );
+      const moveToDelayed = vi.fn(async () => undefined);
+      const job = {
+        name: EVALUATE_PENDING_RECOVERY_JOB,
+        id: "job-marketing",
+        data: { shopId: "shop_1", checkoutToken: "checkout_1" },
+        attemptsMade: 0,
+        moveToDelayed,
+      };
+      await expect(hoisted.processor!(job)).rejects.toBeInstanceOf(
+        DelayedError,
+      );
+      expect(moveToDelayed).toHaveBeenCalledWith(due, undefined);
+      expect(hoisted.cleanup).not.toHaveBeenCalled();
+    },
+  );
 });

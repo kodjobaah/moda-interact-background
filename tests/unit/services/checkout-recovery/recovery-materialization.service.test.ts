@@ -1,3 +1,4 @@
+import { InitialPreparationDeferred } from "../../../../src/domain/initial-preparation-deferral.js";
 import { InitialMarketingDeferred } from "../../../../src/domain/recovery-recipient-retry-window.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingRecoveryCandidate } from "../../../../src/domain/pending-recovery-candidate.js";
@@ -668,6 +669,21 @@ describe("late recipient marketing admission refusal", () => {
     h.initiate.mockRejectedValueOnce(error);
     await expect(h.service.materialize(candidate)).resolves.toEqual({
       outcome: "deferred-marketing-cooldown",
+      checkoutToken: candidate.checkoutToken,
+      dueAtMs: error.dueAtMs,
+      reason: error.reason,
+    });
+    expect(h.initiate).toHaveBeenCalledOnce();
+  });
+});
+
+describe("initial preparation deferral", () => {
+  it("returns a delayed re-entry with the original preparation reason", async () => {
+    const h = createHarness({ marketingWindow: { kind: "ready" } });
+    const error = new InitialPreparationDeferred("NO_APPROVED_ASSIGNMENT");
+    h.initiate.mockRejectedValueOnce(error);
+    await expect(h.service.materialize(candidate)).resolves.toEqual({
+      outcome: "deferred-initial-preparation",
       checkoutToken: candidate.checkoutToken,
       dueAtMs: error.dueAtMs,
       reason: error.reason,

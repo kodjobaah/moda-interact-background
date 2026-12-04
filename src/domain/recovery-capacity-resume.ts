@@ -59,3 +59,21 @@ export function createRecoveryCapacityResumeMarketingSuccessor(input: {
     trigger: `recipient-marketing-${input.recoveryId}-${input.dueAtMs}-after-${source}`,
   };
 }
+
+/** Reuse the capacity-resume queue for an already-targeted preparation hold. */
+export function createRecoveryCapacityResumePreparationSuccessor(input: {
+  shopId: string;
+  recoveryId: string;
+  currentTrigger: string;
+  dueAtMs: number;
+}): RecoveryCapacityResumeJob {
+  const source = createHash("sha256")
+    .update(input.currentTrigger)
+    .digest("hex")
+    .slice(0, 12);
+  return {
+    shopId: input.shopId,
+    recoveryId: input.recoveryId,
+    trigger: `initial-preparation-${input.recoveryId}-${input.dueAtMs}-after-${source}`,
+  };
+}

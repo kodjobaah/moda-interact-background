@@ -1,3 +1,4 @@
+import { InitialPreparationDeferred } from "../../../../src/domain/initial-preparation-deferral.js";
 import { InitialMarketingDeferred } from "../../../../src/domain/recovery-recipient-retry-window.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecoveryCapacityResumeProcessorService } from "../../../../src/services/checkout-recovery/recovery-capacity-resume-processor.service.js";
@@ -1378,6 +1379,30 @@ describe("capacity resume recipient marketing deferral", () => {
         shopId: "shop-1",
         recoveryId: "recovery-1",
         trigger: expect.stringMatching(/^recipient-marketing-recovery-1-/),
+      },
+      new Date(held.dueAtMs),
+    );
+  });
+});
+
+describe("capacity resume initial preparation deferral", () => {
+  it("schedules a targeted preparation successor on the existing queue", async () => {
+    const h = createHarness();
+    schedule.mockClear();
+    const held = new InitialPreparationDeferred("NO_APPROVED_ASSIGNMENT");
+    h.initiate.mockRejectedValueOnce(held);
+    await expect(
+      h.service.resume("recovery-1", "credit-purchased"),
+    ).resolves.toEqual({
+      kind: "deferred-preparation",
+      reason: held.reason,
+      dueAt: new Date(held.dueAtMs),
+    });
+    expect(schedule).toHaveBeenCalledWith(
+      {
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        trigger: expect.stringMatching(/^initial-preparation-recovery-1-/),
       },
       new Date(held.dueAtMs),
     );

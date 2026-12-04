@@ -120,8 +120,9 @@ integration(
       await expect(
         a.service.processInitial(a.recoveryId),
       ).resolves.toMatchObject({
-        kind: "suppressed",
-        reason: "marketing-template-unavailable",
+        kind: "preparation-deferred",
+        reason: "DEFINITION_UNAVAILABLE",
+        dueAtMs: expect.any(Number),
       });
       expect(a.providerRequests).toBe(0);
       expect(

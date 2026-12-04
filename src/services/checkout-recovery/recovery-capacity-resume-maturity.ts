@@ -25,7 +25,8 @@ export function isTargetedRecoveryWakeup(
   return (
     isTargetedSuppressionWakeup(wakeupTrigger, recoveryId) ||
     (typeof wakeupTrigger === "string" &&
-      wakeupTrigger.startsWith(`recipient-marketing-${recoveryId}-`))
+      (wakeupTrigger.startsWith(`recipient-marketing-${recoveryId}-`) ||
+        wakeupTrigger.startsWith(`initial-preparation-${recoveryId}-`)))
   );
 }
 

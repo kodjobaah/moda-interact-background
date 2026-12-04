@@ -1,3 +1,7 @@
+import {
+  InitialPreparationDeferred,
+  isRecoverableInitialPreparation,
+} from "../../domain/initial-preparation-deferral.js";
 import { isResumableInitialFundingHold } from "../../domain/deferred-initial-funding.js";
 import {
   initialMarketingReconsiderationAt,
@@ -663,6 +667,12 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             policy,
           );
           if (
+            selected.kind === "unavailable" &&
+            isRecoverableInitialPreparation(selected.reason)
+          ) {
+            return this.deferPreparation(state, selected.reason);
+          }
+          if (
             selected.kind !== "selected" ||
             selected.template.verifiedCategory !== "MARKETING"
           )
@@ -1173,9 +1183,25 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
     return { kind, reason: reason ?? "unknown" };
   }
 
+  private deferPreparation(
+    state: RunState,
+    reason: string,
+  ): WooOutreachDispatchOutcome {
+    const deferred = new InitialPreparationDeferred(reason);
+    this.logOutcome(state, "preparation-deferred", reason);
+    return {
+      kind: "preparation-deferred",
+      reason,
+      dueAtMs: deferred.dueAtMs,
+    };
+  }
+
   private dispatchOutcome(
     state: RunState,
-    kind: Exclude<WooOutreachDispatchOutcome["kind"], "marketing-deferred">,
+    kind: Exclude<
+      WooOutreachDispatchOutcome["kind"],
+      "marketing-deferred" | "preparation-deferred"
+    >,
     reason?: string,
   ): WooOutreachDispatchOutcome {
     this.logOutcome(state, kind, reason);
