@@ -55,6 +55,7 @@ vi.mock("../../../src/services/recovery-sender-pool/inbound-writer.js", () => ({
         providerMessageId: string;
         providerAccountId: string;
         providerPhoneNumberId: string;
+        occurredAt: string;
       },
       evidence: { conversationId: string },
     ) => {
@@ -71,6 +72,7 @@ vi.mock("../../../src/services/recovery-sender-pool/inbound-writer.js", () => ({
           contentType: "AUDIO",
           transcriptionStatus: "PENDING",
           createdAt: new Date(event.occurredAt),
+          processableAt: null,
         },
       });
       return { message, duplicate: false };
@@ -259,6 +261,7 @@ describe("InboundWhatsAppAudioService", () => {
         data: expect.objectContaining({
           content: "Keep the transcript unchanged",
           transcriptionStatus: "COMPLETED",
+          processableAt: expect.any(Date),
         }),
       }),
     );
@@ -294,6 +297,7 @@ describe("InboundWhatsAppAudioService", () => {
       dispatchProviderAccountId: "waba",
       dispatchProviderPhoneNumberId: "phone",
       transcriptionStatus: "COMPLETED",
+      processableAt: new Date(event.occurredAt),
     });
     const result = await new InboundWhatsAppAudioService(
       mocks.media,
@@ -301,6 +305,20 @@ describe("InboundWhatsAppAudioService", () => {
     ).process(event, "conversation-1");
     expect(result).toEqual({ kind: "ignored" });
     expect(mocks.media.downloadAudio).not.toHaveBeenCalled();
+    expect(mocks.transcription.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("recovers a missed enqueue using the transcript readiness clock, not provider time", async () => {
+    const ready = new Date(new Date(event.occurredAt).getTime() + 60_000);
+    mocks.database.conversationMessage.findUnique.mockResolvedValue({
+      id: "message-row", conversationId: "conversation-1",
+      dispatchProviderAccountId: "waba", dispatchProviderPhoneNumberId: "phone",
+      transcriptionStatus: "COMPLETED", createdAt: new Date(event.occurredAt), processableAt: ready,
+    });
+    mocks.database.conversation.findUniqueOrThrow.mockResolvedValue({
+      inboundVersion: 3, lastProcessedVersion: 2, lastInboundAt: ready,
+    });
+    await expect(new InboundWhatsAppAudioService(mocks.media, mocks.transcription).process(event, "conversation-1")).resolves.toEqual({ kind: "completed" });
     expect(mocks.transcription.transcribe).not.toHaveBeenCalled();
   });
 

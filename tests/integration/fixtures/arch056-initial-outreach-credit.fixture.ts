@@ -48,7 +48,7 @@ export async function createInitialOutreachCreditFixture(
     create: {
       key: "checkout_recovery",
       displayName: "Checkout recovery",
-      activationMode: "ALWAYS_ENABLED",
+      activationMode: "MERCHANT_OPT_IN",
     },
     update: {},
   });
@@ -71,6 +71,11 @@ export async function createInitialOutreachCreditFixture(
       platform: provider,
       status: "ACTIVE",
     },
+  });
+  // Checkout recovery is plan-eligible but requires the merchant's explicit
+  // preference. Do not alter the shared feature's activation policy.
+  await db.shopFeaturePreference.create({
+    data: { shopId, featureId: recoveryFeature.id, enabled: true },
   });
   let subscription = await db.subscription.create({
     data: {

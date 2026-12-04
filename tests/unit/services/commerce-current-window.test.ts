@@ -56,15 +56,13 @@ it("loads only the current conversation customer window with transcript readines
     direction: "INBOUND",
     senderType: "CUSTOMER",
   });
-  expect(query.where.AND[1].OR).toEqual([
-    { contentType: { not: "AUDIO" }, createdAt: { gte: boundary } },
-    { contentType: "AUDIO", transcriptionCompletedAt: { gte: boundary } },
-  ]);
+  expect(query.where.AND[1].processableAt).toEqual({ gte: boundary });
+  expect(query.where.AND[1]).not.toHaveProperty("OR");
   expect(query.where.AND[0]).toMatchObject({
     contentType: { not: "UNSUPPORTED" },
     transcriptionStatus: { in: ["NOT_REQUIRED", "COMPLETED"] },
   });
-  expect(query.orderBy).toEqual([{ createdAt: "asc" }, { id: "asc" }]);
+  expect(query.orderBy).toEqual([{ processableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }]);
   expect(moderate).toHaveBeenCalledTimes(2);
   expect(result.currentMessages).toEqual([
     { role: "user", content: "New named subject" },
@@ -109,6 +107,7 @@ it("projects a newly admitted selection before latest identity and SQL history c
     direction: "INBOUND",
     senderType: "CUSTOMER",
     createdAt: new Date(at.getTime() - 60000),
+    processableAt: at,
   };
   const current = {
     id: "control",
@@ -116,6 +115,7 @@ it("projects a newly admitted selection before latest identity and SQL history c
     direction: "INBOUND",
     senderType: "CUSTOMER",
     createdAt: new Date(at.getTime() - 1000),
+    processableAt: at,
   };
   vi.mocked(readRoutingHistoryProjection).mockResolvedValueOnce({
     bindings: [
@@ -132,7 +132,7 @@ it("projects a newly admitted selection before latest identity and SQL history c
   } as never);
   findMany.mockReset();
   moderate.mockClear();
-  findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([current]);
+  findMany.mockResolvedValueOnce([original, current]).mockResolvedValueOnce([]);
   const result = await loadCommerceHistory("conversation", at);
   expect(result.currentMessages).toEqual([
     { role: "user", content: original.content },
@@ -174,6 +174,7 @@ it("consolidates failed and successful outreach in one moderated recovery histor
       conversationId: "conversation",
       content: "Is the discount still valid?",
       createdAt: boundary,
+      processableAt: boundary,
     },
   ]);
   findMany.mockResolvedValueOnce([pending, blocked, successful, failed]);
@@ -216,4 +217,22 @@ it("consolidates failed and successful outreach in one moderated recovery histor
       ],
     },
   });
+});
+
+it("keeps the latest admitted question current even if its provider event predates another message", async () => {
+  const boundary = new Date("2026-11-15T12:00:00Z");
+  const earlier = {
+    id: "first-ready", direction: "INBOUND", senderType: "CUSTOMER",
+    content: "first ready", createdAt: new Date(+boundary - 1000),
+    processableAt: boundary,
+  };
+  const latest = {
+    ...earlier, id: "last-ready", content: "late provider event",
+    createdAt: new Date(+boundary - 60000), processableAt: new Date(+boundary + 1),
+  };
+  findMany.mockReset();
+  findMany.mockResolvedValueOnce([latest, earlier]).mockResolvedValueOnce([]);
+  const result = await loadCommerceHistory("conversation", boundary);
+  expect(result.currentMessages).toEqual([{ role: "user", content: latest.content }]);
+  expect(result.history).toContainEqual({ role: "user", content: earlier.content });
 });

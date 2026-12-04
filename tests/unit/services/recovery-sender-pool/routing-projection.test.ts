@@ -14,6 +14,7 @@ const original = {
   direction: "INBOUND",
   senderType: "CUSTOMER",
   createdAt: new Date(1000),
+  processableAt: new Date(6000),
 };
 const selected = {
   ...original,
@@ -132,11 +133,13 @@ describe("R15 authentic Commerce projection", () => {
       f.db as never,
     );
     expect(
-      projectRoutingHistory([], projection, new Date(6000)).map(
+      projectRoutingHistory([original, selected], projection, new Date(6000)).map(
         (row) => row.content,
       ),
     ).toEqual([original.content]);
+    expect(projectRoutingHistory([], projection, new Date(6000))).toEqual([]);
     expect(projectRoutingHistory([], projection, new Date(6001))).toEqual([]);
+    expect(projectRoutingHistory([selected], projection)[0]?.createdAt).toEqual(original.createdAt);
   });
   it("ordinary numeric input without resolved routing evidence stays authentic", () => {
     const rows = projectRoutingHistory([{ ...selected, content: "2" }], {

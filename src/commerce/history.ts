@@ -29,6 +29,7 @@ const select = {
   createdAt: true,
   contentType: true,
   transcriptionCompletedAt: true,
+  processableAt: true,
   ...historyDeliverySelect,
 } as const;
 export function boundHistory(
@@ -75,22 +76,13 @@ export async function loadCommerceHistory(
         visible,
         {
           conversationId,
-          OR: [
-            {
-              contentType: { not: "AUDIO" },
-              createdAt: { gte: pendingTurnStartedAt },
-            },
-            {
-              contentType: "AUDIO",
-              transcriptionCompletedAt: { gte: pendingTurnStartedAt },
-            },
-          ],
+          processableAt: { gte: pendingTurnStartedAt },
           direction: "INBOUND",
           senderType: "CUSTOMER",
         },
       ],
     },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    orderBy: [{ processableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     select,
   });
   const ordered = projectRoutingHistory(

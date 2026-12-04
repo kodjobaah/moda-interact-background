@@ -16,6 +16,7 @@ export type RoutingHistoryRow = {
   contentType?: string;
   transcriptionStatus?: string;
   transcriptionCompletedAt?: Date | null;
+  processableAt?: Date | null;
   routingObjectiveGroup?: string;
   routingActivityAt?: Date;
   routingObjectiveOrder?: number;
@@ -54,6 +55,7 @@ const messageSelect = {
   contentType: true,
   transcriptionStatus: true,
   transcriptionCompletedAt: true,
+  processableAt: true,
 } as const;
 
 /** Read only terminal, explicitly associated decisions for this exact Conversation.
@@ -196,8 +198,14 @@ export async function readRoutingHistoryProjection(
         )
           invalid();
       } else if (decision.clause !== null) invalid();
-      const at = turn.resolvedAt;
-      if (!at || !Number.isFinite(at.getTime())) invalid();
+      const at = current!.processableAt;
+      if (
+        !turn.resolvedAt ||
+        !at ||
+        !Number.isFinite(at.getTime()) ||
+        (original && original.processableAt?.getTime() !== at.getTime())
+      )
+        invalid();
       return {
         role: decision.role as Binding["role"],
         current: current!,
@@ -228,9 +236,8 @@ export function projectRoutingHistory(
   for (const binding of projection.bindings) {
     const present =
       input.has(binding.current.id) ||
-      (!!binding.original && input.has(binding.original.id)) ||
-      (!!pendingSince && binding.at >= pendingSince);
-    if (!present) continue;
+      (!!binding.original && input.has(binding.original.id));
+    if (!present || (pendingSince && binding.at < pendingSince)) continue;
     input.delete(binding.current.id);
     if (binding.original)
       input.set(binding.original.id, {
@@ -258,20 +265,8 @@ export function projectRoutingHistory(
 export function orderRoutingHistory<T extends RoutingHistoryRow>(
   rows: T[],
 ): T[] {
-  return orderCommerceHistory(
-    rows.map((row) =>
-      row.routingActivityAt
-        ? {
-            ...row,
-            createdAt: row.routingActivityAt,
-            transcriptionCompletedAt:
-              row.contentType === "AUDIO"
-                ? row.routingActivityAt
-                : row.transcriptionCompletedAt,
-          }
-        : row,
-    ),
-  ).sort((a, b) => {
+  // Preserve authentic provider timestamps even in projected rows.
+  return orderCommerceHistory(rows).sort((a, b) => {
     const left = commerceHistoryActivityAt(a)?.getTime(),
       right = commerceHistoryActivityAt(b)?.getTime();
     if (left === undefined || right === undefined) return 0;

@@ -72,6 +72,7 @@ describe("ARCH-056 inbound transaction rollback", () => {
             conversationId: fixture.conversationId,
             providerMessageId,
             inReplyToProviderId: null,
+            occurredAt: new Date(),
             content: "rollback fixture content",
           });
         } catch (error) {
@@ -127,10 +128,11 @@ describe("ARCH-056 inbound transaction rollback", () => {
       const providerMessageId = `arch056-raced-duplicate-${fixture.suffix}`;
       const firstHasUpdatedParent = createArch056Barrier();
       const releaseFirst = createArch056Barrier();
-      const secondRequestedParent = createArch056Barrier();
+      const secondRequestedProvider = createArch056Barrier();
       const bothPreReadsCompleted = createArch056Barrier();
       let preReadCount = 0;
       let secondBackendPid = 0;
+      let secondReachedParent = false;
       const originalFindUnique = prisma.conversationMessage.findUnique.bind(
         prisma.conversationMessage,
       );
@@ -152,11 +154,20 @@ describe("ARCH-056 inbound transaction rollback", () => {
           return result;
         });
       const restoreTransactions = patchArch056Transaction(prisma, (index) => ({
-        beforeParentLock: async (tx) => {
+        beforeProviderLock: async (tx) => {
           if (index !== 1) return;
+          // Ensure the intended winner owns the provider lock before the
+          // competing transaction attempts the same provider identity.
+          await withArch056Timeout(
+            firstHasUpdatedParent.promise,
+            "duplicate race first provider lock acquired",
+          );
           const rows = await tx.$queryRaw`SELECT pg_backend_pid() AS pid`;
           secondBackendPid = Number(rows[0].pid);
-          secondRequestedParent.release();
+          secondRequestedProvider.release();
+        },
+        beforeParentLock: async () => {
+          if (index === 1) secondReachedParent = true;
         },
         afterPendingUpdate: async () => {
           if (index !== 0) return;
@@ -168,37 +179,43 @@ describe("ARCH-056 inbound transaction rollback", () => {
         },
       }));
 
+      let settled: Promise<PromiseSettledResult<unknown>[]> | undefined;
       try {
         const service = new ConversationService();
         const firstReceive = service.receiveMessage({
           conversationId: fixture.conversationId,
           providerMessageId,
           inReplyToProviderId: null,
+          occurredAt: new Date(),
           content: "single owned duplicate message",
         });
         const secondReceive = service.receiveMessage({
           conversationId: fixture.conversationId,
           providerMessageId,
           inReplyToProviderId: null,
+          occurredAt: new Date(),
           content: "losing duplicate message",
         });
+        // Attach rejection handlers before waiting on the barriers.
+        settled = Promise.allSettled([firstReceive, secondReceive]);
         await withArch056Timeout(
           firstHasUpdatedParent.promise,
           "duplicate race first helper update",
         );
         await withArch056Timeout(
-          secondRequestedParent.promise,
-          "duplicate race second parent request",
+          secondRequestedProvider.promise,
+          "duplicate race second provider identity request",
         );
         await waitForArch056LockWait(
           prisma,
           secondBackendPid,
-          "duplicate race second Conversation lock",
+          "duplicate race second provider identity lock",
         );
+        expect(secondReachedParent).toBe(false);
 
         releaseFirst.release();
         const outcomes = await withArch056Timeout(
-          Promise.allSettled([firstReceive, secondReceive]),
+          settled,
           "duplicate race transactions",
         );
         expect(
@@ -227,6 +244,7 @@ describe("ARCH-056 inbound transaction rollback", () => {
             conversationId: fixture.conversationId,
             providerMessageId,
             inReplyToProviderId: null,
+            occurredAt: new Date(),
             content: "retry duplicate",
           }),
         ).resolves.toMatchObject({
@@ -237,6 +255,9 @@ describe("ARCH-056 inbound transaction rollback", () => {
         expect((await readInboundState(fixture)).inboundVersion).toBe(1);
       } finally {
         releaseFirst.release();
+        bothPreReadsCompleted.release();
+        firstHasUpdatedParent.release();
+        await settled;
         findUniqueSpy.mockRestore();
         restoreTransactions();
       }

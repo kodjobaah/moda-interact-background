@@ -52,6 +52,15 @@ export async function persistVerifiedInbound(
         evidence.checkoutRecoveryId,
         new Date(event.occurredAt),
       );
+    const pending =
+      mode === "active" && !audio
+        ? await recordProcessableInbound(
+            tx,
+            evidence.conversationId,
+            undefined,
+            { conversationAlreadyLocked: true },
+          )
+        : null;
     const message = await tx.conversationMessage.create({
       data: {
         conversationId: evidence.conversationId,
@@ -67,6 +76,7 @@ export async function persistVerifiedInbound(
             ? "UNSUPPORTED"
             : "TEXT",
         createdAt: new Date(event.occurredAt),
+        processableAt: pending?.processableAt ?? null,
         dispatchProviderAccountId: evidence.providerAccountId,
         dispatchProviderPhoneNumberId: evidence.providerPhoneNumberId,
         ...(event.content.type === "audio"
@@ -79,26 +89,14 @@ export async function persistVerifiedInbound(
           : {}),
       },
     });
-    const c =
-      mode === "active" && !audio
-        ? await recordProcessableInbound(
-            tx,
-            evidence.conversationId,
-            new Date(),
-            { conversationAlreadyLocked: true },
-          )
-        : await tx.conversation
-            .findUniqueOrThrow({
-              where: { id: evidence.conversationId },
-              select: { inboundVersion: true },
-            })
-            .then((x) => ({ version: x.inboundVersion }));
-    if (mode === "active" && !audio)
-      await tx.$executeRawUnsafe(
-        `UPDATE whatsapp."Conversation" SET "lastInboundAt"=GREATEST("lastInboundAt",$2),"lastMessageAt"=GREATEST("lastMessageAt",$2) WHERE id=$1`,
-        evidence.conversationId,
-        new Date(),
-      );
-    return { message, version: c.version, duplicate: false };
+    const version =
+      pending?.version ??
+      (
+        await tx.conversation.findUniqueOrThrow({
+          where: { id: evidence.conversationId },
+          select: { inboundVersion: true },
+        })
+      ).inboundVersion;
+    return { message, version, duplicate: false };
   });
 }

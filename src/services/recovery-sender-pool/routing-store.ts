@@ -338,6 +338,7 @@ export async function admitRoutingDecision(
       if (
         !message ||
         message.conversationId !== currentRow.selectedConversationId ||
+        !message.processableAt ||
         sha256(message.content) !== d.originalTextSha256
       )
         throw new Error("ROUTING_REPLAY_EVIDENCE_MISSING");
@@ -350,6 +351,8 @@ export async function admitRoutingDecision(
         !currentMessage ||
         currentMessage.conversationId !== currentRow.selectedConversationId ||
         currentMessage.providerMessageId !== id ||
+        currentMessage.processableAt?.getTime() !==
+          message.processableAt.getTime() ||
         typeof d.currentTextSha256 !== "string" ||
         sha256(currentMessage.content) !== d.currentTextSha256
       )
@@ -654,6 +657,12 @@ export async function admitRoutingDecision(
         true,
         original.occurredAt,
       );
+    const pending = await recordProcessableInbound(
+      tx,
+      owner.conversationId,
+      undefined,
+      { conversationAlreadyLocked: true },
+    );
     const attachAssessment = async (
       messageId: string,
       assessment: RoutingAllowedAssessment,
@@ -714,7 +723,8 @@ export async function admitRoutingDecision(
       if (existing) {
         if (
           existing.id !== messageId ||
-          existing.conversationId !== owner.conversationId
+          existing.conversationId !== owner.conversationId ||
+          existing.processableAt?.getTime() !== pending.processableAt.getTime()
         )
           throw new Error("ROUTING_MESSAGE_OWNER_CHANGED");
         return;
@@ -744,6 +754,7 @@ export async function admitRoutingDecision(
               }
             : {}),
           createdAt: turn.occurredAt,
+          processableAt: pending.processableAt,
           dispatchProviderAccountId: owner.providerAccountId,
           dispatchProviderPhoneNumberId: owner.providerPhoneNumberId,
         },
@@ -782,16 +793,6 @@ export async function admitRoutingDecision(
           routingAudioOf(currentRow) ? "TRANSCRIPT" : "TEXT",
         );
     }
-    const pending = await recordProcessableInbound(
-      tx,
-      owner.conversationId,
-      now,
-      { conversationAlreadyLocked: true },
-    );
-    await tx.conversation.update({
-      where: { id: owner.conversationId },
-      data: { lastInboundAt: now, lastMessageAt: now },
-    });
     return {
       kind: "admitted" as const,
       conversationId: owner.conversationId,

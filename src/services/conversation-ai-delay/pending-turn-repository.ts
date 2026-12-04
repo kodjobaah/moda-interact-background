@@ -17,6 +17,8 @@ type LockedConversation = {
   inboundVersion: number;
   lastProcessedVersion: number;
   pendingTurnStartedAt: Date | null;
+  lastInboundAt: Date | null;
+  lastMessageAt: Date | null;
   recoveryId: string | null;
   recoveryShopId: string | null;
 };
@@ -24,13 +26,14 @@ type LockedConversation = {
 export async function recordProcessableInbound(
   tx: PendingTurnTransaction,
   conversationId: string,
-  pendingStartedAt: Date,
+  requestedAt: Date | undefined = undefined,
   options: { conversationAlreadyLocked?: boolean } = {},
-): Promise<{ version: number; scheduleAi: boolean }> {
+): Promise<{ version: number; scheduleAi: boolean; processableAt: Date }> {
   const rows = await tx.$queryRaw<LockedConversation[]>(Prisma.sql`
     SELECT c."id", c."type"::text AS "type", c."checkoutRecoveryId",
       c."controlMode"::text AS "controlMode", c."controlRevision",
       c."inboundVersion", c."lastProcessedVersion", c."pendingTurnStartedAt",
+      c."lastInboundAt", c."lastMessageAt",
       r."id" AS "recoveryId", r."shopId" AS "recoveryShopId"
     FROM "whatsapp"."Conversation" c
     LEFT JOIN "commerce"."CheckoutRecovery" r
@@ -51,11 +54,35 @@ export async function recordProcessableInbound(
     throw new Error("Recovery shop ownership is unavailable");
   }
 
+  // Allocate readiness under the conversation lock. A new admission must be
+  // strictly later than the previous one, including equal-millisecond arrivals
+  // and a backwards wall clock. This prevents an already completed turn from
+  // being selected again by the next inclusive readiness boundary.
+  const pendingStartedAt = new Date(
+    Math.max(
+      (requestedAt ?? new Date()).getTime(),
+      state.lastInboundAt ? state.lastInboundAt.getTime() + 1 : -Infinity,
+      state.pendingTurnStartedAt?.getTime() ?? -Infinity,
+    ),
+  );
+  if (!Number.isFinite(pendingStartedAt.getTime()))
+    throw new Error("Invalid inbound readiness timestamp");
+  const activity = {
+    lastInboundAt: pendingStartedAt,
+    lastMessageAt: new Date(
+      Math.max(
+        pendingStartedAt.getTime(),
+        state.lastMessageAt?.getTime() ?? -Infinity,
+      ),
+    ),
+  };
+
   if (state.controlMode === "HUMAN") {
     const updated = await tx.conversation.update({
       where: { id: conversationId },
       data: {
         inboundVersion: { increment: 1 },
+        ...activity,
         lastProcessedVersion: state.inboundVersion + 1,
         pendingTurnStartedAt: null,
         pendingAiNotBeforeAt: null,
@@ -66,7 +93,11 @@ export async function recordProcessableInbound(
       },
       select: { inboundVersion: true },
     });
-    return { version: updated.inboundVersion, scheduleAi: false };
+    return {
+      version: updated.inboundVersion,
+      scheduleAi: false,
+      processableAt: pendingStartedAt,
+    };
   }
 
   const opensPendingTurn = state.pendingTurnStartedAt === null;
@@ -101,10 +132,15 @@ export async function recordProcessableInbound(
     where: { id: conversationId },
     data: {
       inboundVersion: { increment: 1 },
+      ...activity,
       ...(opensPendingTurn ? { pendingTurnStartedAt: pendingStartedAt } : {}),
       ...pendingAiFields,
     },
     select: { inboundVersion: true },
   });
-  return { version: updated.inboundVersion, scheduleAi: true };
+  return {
+    version: updated.inboundVersion,
+    scheduleAi: true,
+    processableAt: pendingStartedAt,
+  };
 }

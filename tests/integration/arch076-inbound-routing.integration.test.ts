@@ -1,5 +1,6 @@
 import { processRoutedInboundMessage } from "../../src/services/whatsapp-inbound-processing.service.js";
 import { ConversationTurnProcessor } from "../../src/services/conversation-turn-processor.service.js";
+import { ModerationTurnGate } from "../../src/services/conversation-moderation/moderation-turn-gate.js";
 import { conversationService } from "../../src/services/conversation.service.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import { sha256 } from "../../src/services/recovery-multipart/frozen.js";
@@ -103,10 +104,16 @@ suite("ARCH076 exact incoming sender generations", () => {
     });
   });
   afterAll(() => db.$disconnect());
-  async function fixture(recipient: string, shopId?: string) {
+  async function fixture(
+    recipient: string,
+    shopId?: string,
+    platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY",
+  ) {
     const shop = shopId
       ? await db.shop.findUniqueOrThrow({ where: { id: shopId } })
-      : await db.shop.create({ data: { domain: `${randomUUID()}.test` } });
+      : await db.shop.create({
+          data: { domain: `${randomUUID()}.test`, platform },
+        });
     const r = await db.checkoutRecovery.create({
       data: {
         shopId: shop.id,
@@ -248,11 +255,37 @@ suite("ARCH076 exact incoming sender generations", () => {
     ).toBe("invalid");
     expect(await canProcessConversation(db, f.c.id)).toBe(false);
   });
-  it("text persistence is atomic, stamps exact pair and replay has one version", async () => {
-    const f = await fixture("447700900006"),
-      e = event(f.sender.canonicalRecipient),
+  it.each([
+    ["SHOPIFY", "447700900006"],
+    ["WOOCOMMERCE", "447700900056"],
+  ] as const)("%s text persistence is atomic, stamps readiness and replays one version", async (platform, recipient) => {
+    const f = await fixture(recipient, undefined, platform),
+      e = {
+        ...event(f.sender.canonicalRecipient),
+        occurredAt: new Date(past.getTime() + 1).toISOString(),
+      },
       r = await owner(e);
     const saved = await persistVerifiedInbound(db, e, r.evidence, "active");
+    const state = await db.conversation.findUniqueOrThrow({
+      where: { id: f.c.id },
+    });
+    expect(saved.message.createdAt).toEqual(new Date(e.occurredAt));
+    expect(saved.message.processableAt).toEqual(state.pendingTurnStartedAt);
+    expect(saved.message.processableAt).toEqual(state.lastInboundAt);
+    expect(saved.message.processableAt!.getTime()).toBeGreaterThan(
+      saved.message.createdAt.getTime(),
+    );
+    const assessText = vi.fn(async () => ({ kind: "allow" as const }));
+    const gate = new ModerationTurnGate({ assessText } as never);
+    expect(
+      await gate.moderatePending(f.c.id, state.pendingTurnStartedAt!),
+    ).toBe("allowed");
+    expect(assessText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subject: { kind: "CUSTOMER_MESSAGE", messageId: saved.message.id },
+        effectiveText: "Can it arrive Friday?",
+      }),
+    );
     const duplicate = await persistVerifiedInbound(
       db,
       { ...e, contextMessageId: randomUUID() },
@@ -261,6 +294,7 @@ suite("ARCH076 exact incoming sender generations", () => {
     );
     expect(duplicate.duplicate).toBe(true);
     expect(duplicate.version).toBe(saved.version);
+    expect(duplicate.message.processableAt).toEqual(saved.message.processableAt);
     expect(saved.message).toMatchObject({
       dispatchProviderAccountId: account,
       dispatchProviderPhoneNumberId: phone,
@@ -383,6 +417,7 @@ suite("ARCH076 exact incoming sender generations", () => {
     const saved = await persistVerifiedInbound(db, audio, r.evidence, "active");
     expect(saved.message.contentType).toBe("AUDIO");
     expect(saved.message.transcriptionStatus).toBe("PENDING");
+    expect(saved.message.processableAt).toBeNull();
     expect(saved.version).toBe(0);
     await expect(
       persistRoutingHandoff(

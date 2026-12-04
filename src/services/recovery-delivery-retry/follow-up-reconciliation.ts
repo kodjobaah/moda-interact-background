@@ -552,10 +552,18 @@ export class ScheduledFollowUpRetryReconciliationService {
         committed.provider === recovery.shop.platform,
         "follow-up retry commitment provider mismatch",
       );
-      const inbound =
-        owner.lastInboundAt && owner.lastInboundAt >= message.sentAt
-          ? owner.lastInboundAt
-          : null;
+      const response = await tx.conversationMessage.findFirst({
+        where: {
+          conversationId: owner.id,
+          direction: "INBOUND",
+          senderType: "CUSTOMER",
+          providerMessageId: { not: null },
+          createdAt: { gte: message.sentAt, lte: now },
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { createdAt: true },
+      });
+      const inbound = response?.createdAt ?? null;
       await tx.recoveryOutreachAttempt.update({
         where: { id: attemptId },
         data: {

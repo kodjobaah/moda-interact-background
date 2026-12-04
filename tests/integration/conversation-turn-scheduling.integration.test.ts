@@ -145,12 +145,14 @@ describe("ARCH-054 pending AI deadline PostgreSQL transaction", () => {
         conversationId: seeded.conversationId,
         providerMessageId: `first-${randomUUID()}`,
         inReplyToProviderId: null,
+        occurredAt: new Date(),
         content: "first fragment",
       }),
       conversation.receiveMessage({
         conversationId: seeded.conversationId,
         providerMessageId: `second-${randomUUID()}`,
         inReplyToProviderId: null,
+        occurredAt: new Date(),
         content: "second fragment",
       }),
     ]);
@@ -167,6 +169,16 @@ describe("ARCH-054 pending AI deadline PostgreSQL transaction", () => {
     expect([first.version, second.version].sort()).toEqual([1, 2]);
     expect(winner.inboundVersion).toBe(2);
     expect(winner.pendingTurnStartedAt).not.toBeNull();
+    const admittedMessages = await prisma.conversationMessage.findMany({
+      where: { conversationId: seeded.conversationId, direction: "INBOUND" },
+      orderBy: { processableAt: "asc" },
+      select: { processableAt: true },
+    });
+    expect(admittedMessages).toHaveLength(2);
+    expect(admittedMessages[0]!.processableAt).toEqual(winner.pendingTurnStartedAt);
+    expect(admittedMessages[1]!.processableAt!.getTime()).toBeGreaterThan(
+      admittedMessages[0]!.processableAt!.getTime(),
+    );
     expect(winner.pendingAiNotBeforeAt?.getTime()).toBe(
       winner.pendingTurnStartedAt!.getTime() + 60_000,
     );
@@ -183,6 +195,7 @@ describe("ARCH-054 pending AI deadline PostgreSQL transaction", () => {
       conversationId: seeded.conversationId,
       providerMessageId: `third-${randomUUID()}`,
       inReplyToProviderId: null,
+      occurredAt: new Date(),
       content: "later fragment",
     });
     const afterSettingsChange = await prisma.conversation.findUniqueOrThrow({
@@ -207,7 +220,11 @@ describe("ARCH-054 pending AI deadline PostgreSQL transaction", () => {
     const providerMessageId = `rollback-${randomUUID()}`;
     await expect(
       prisma.$transaction(async (tx) => {
-        await recordProcessableInbound(tx, seeded.conversationId, new Date());
+        const admitted = await recordProcessableInbound(
+          tx,
+          seeded.conversationId,
+          new Date(),
+        );
         await tx.conversationMessage.create({
           data: {
             conversationId: seeded.conversationId,
@@ -216,6 +233,7 @@ describe("ARCH-054 pending AI deadline PostgreSQL transaction", () => {
             senderType: "CUSTOMER",
             status: "DELIVERED",
             content: "must roll back",
+            processableAt: admitted.processableAt,
           },
         });
         throw new Error("ARCH054_INJECTED_TRANSACTION_FAILURE");
@@ -512,6 +530,7 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
           conversationId: fixture.conversationId,
           providerMessageId: `arch056-after-completion-${fixture.suffix}`,
           inReplyToProviderId: null,
+          occurredAt: new Date(),
           content: "inbound after old turn completion",
         });
         await withArch056Timeout(readCompleted.promise, "receive pre-read");
@@ -593,6 +612,7 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
             conversationId: fixture.conversationId,
             providerMessageId: `arch056-human-${fixture.suffix}`,
             inReplyToProviderId: null,
+            occurredAt: new Date(),
             content: "inbound during HUMAN transition",
           });
         const setHuman = () =>

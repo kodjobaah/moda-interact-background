@@ -110,7 +110,7 @@ describe("ConversationService language persistence", () => {
       });
 
       expect(create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ createdAt: receivedAt }),
+        data: expect.objectContaining({ createdAt: occurredAt, processableAt: receivedAt }),
       });
       expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
         create.mock.invocationCallOrder[0]!,
@@ -120,15 +120,12 @@ describe("ConversationService language persistence", () => {
         data: {
           inboundVersion: { increment: 1 },
           pendingTurnStartedAt: receivedAt,
+          lastInboundAt: receivedAt,
+          lastMessageAt: receivedAt,
         },
         select: { inboundVersion: true },
       });
-      expect(executeRaw.mock.calls[0]).toEqual([
-        expect.any(Array),
-        receivedAt,
-        receivedAt,
-        "conversation-1",
-      ]);
+      expect(executeRaw).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -233,6 +230,7 @@ describe("ConversationService language persistence", () => {
           conversationId: "conversation-1",
           providerMessageId: "wamid.arch056-safe-id",
           inReplyToProviderId: null,
+          occurredAt: new Date(),
           content: "not logged",
         }),
       ).rejects.toBe(sourceError);
@@ -317,6 +315,7 @@ describe("ConversationService language persistence", () => {
         conversationId: "conversation-1",
         providerMessageId: "wamid.sink-failure",
         inReplyToProviderId: null,
+        occurredAt: new Date(),
         content: "not logged",
       }),
     ).rejects.toBe(sourceError);
@@ -377,6 +376,7 @@ describe("ConversationService language persistence", () => {
       conversationId: "conversation-1",
       providerMessageId: "wamid.1",
       inReplyToProviderId: null,
+      occurredAt: new Date(),
       content: "Je veux modifier cette commande",
     });
 
@@ -385,6 +385,8 @@ describe("ConversationService language persistence", () => {
       data: {
         inboundVersion: { increment: 1 },
         pendingTurnStartedAt: expect.any(Date),
+        lastInboundAt: expect.any(Date),
+        lastMessageAt: expect.any(Date),
       },
       select: { inboundVersion: true },
     });
@@ -539,6 +541,7 @@ describe("ConversationService language persistence", () => {
       conversationId: "conversation-1",
       providerMessageId: "wamid.duplicate",
       inReplyToProviderId: null,
+      occurredAt: new Date(),
       content: "hello",
     };
 
@@ -875,12 +878,14 @@ describe("ConversationService turn state", () => {
         conversationId: "conversation-1",
         providerMessageId: "wamid.concurrent-1",
         inReplyToProviderId: null,
+        occurredAt: new Date(),
         content: "first",
       }),
       service.receiveMessage({
         conversationId: "conversation-1",
         providerMessageId: "wamid.concurrent-2",
         inReplyToProviderId: null,
+        occurredAt: new Date(),
         content: "second",
       }),
     ]);

@@ -774,12 +774,16 @@ describe("CheckoutRecoveryService.getAgentContext turn ordering", () => {
     prismaMock.conversationMessage.findMany
       .mockResolvedValueOnce([
         {
+          createdAt: new Date("2026-09-08T11:59:58.000Z"),
+          processableAt: new Date("2026-09-08T12:00:00.000Z"),
           id: "message-1",
           direction: "INBOUND",
           senderType: "CUSTOMER",
           content: "first",
         },
         {
+          createdAt: new Date("2026-09-08T11:59:58.000Z"),
+          processableAt: new Date("2026-09-08T12:00:00.000Z"),
           id: "message-2",
           direction: "INBOUND",
           senderType: "CUSTOMER",
@@ -807,7 +811,13 @@ describe("CheckoutRecoveryService.getAgentContext turn ordering", () => {
     });
     expect(
       prismaMock.conversationMessage.findMany.mock.calls.at(-2)?.[0],
-    ).toMatchObject({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+    ).toMatchObject({
+      orderBy: [
+        { processableAt: "asc" },
+        { createdAt: "asc" },
+        { id: "asc" },
+      ],
+    });
   });
 });
 

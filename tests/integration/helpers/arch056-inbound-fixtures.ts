@@ -62,9 +62,75 @@ export async function createArch056RecoveryFixture(
   return { conversationId, recoveryId, shopId, suffix };
 }
 
+const senderId = (fixture: Arch056InboundFixture) =>
+  BigInt(`0x${fixture.suffix.replace(/-/g, "")}`).toString();
+
+/** Supply real, delivered initial-outreach evidence for pooled audio tests. */
+export async function seedArch056AudioSender(fixture: Arch056InboundFixture) {
+  const providerPhoneNumberId = senderId(fixture);
+  const providerAccountId = "910056";
+  const canonicalRecipient = "15551234567";
+  const sentAt = new Date(Date.now() - 60_000);
+  await prisma.$transaction(async (tx) => {
+    await tx.whatsAppPoolSender.create({
+      data: { providerPhoneNumberId, providerAccountId, verifiedAt: sentAt },
+    });
+    const thread = await tx.recoverySenderThread.create({
+      data: { canonicalRecipient, providerPhoneNumberId, openedAt: sentAt },
+    });
+    const route = await tx.recoverySenderRoute.create({
+      data: {
+        shopId: fixture.shopId,
+        threadId: thread.id,
+        canonicalRecipient,
+        providerPhoneNumberId,
+        openedAt: sentAt,
+      },
+    });
+    await tx.recoverySenderAssignment.create({
+      data: {
+        conversationId: fixture.conversationId,
+        routeId: route.id,
+        assignedAt: sentAt,
+      },
+    });
+    const initial = await tx.conversationMessage.create({
+      data: {
+        conversationId: fixture.conversationId,
+        providerMessageId: `arch056-initial-${fixture.suffix}`,
+        direction: "OUTBOUND",
+        senderType: "AUTOMATION",
+        status: "DELIVERED",
+        content: "Initial recovery outreach fixture",
+        createdAt: sentAt,
+        sentAt,
+        deliveredAt: sentAt,
+        dispatchProviderAccountId: providerAccountId,
+        dispatchProviderPhoneNumberId: providerPhoneNumberId,
+      },
+    });
+    await tx.recoveryOutreachAttempt.create({
+      data: {
+        checkoutRecoveryId: fixture.recoveryId,
+        recipient: canonicalRecipient,
+        sequence: 1,
+        trigger: "INITIAL",
+        configuredOfferMode: "NONE",
+        status: "WAITING_FOR_RESPONSE",
+        sentAt,
+        outboundMessageId: initial.id,
+      },
+    });
+  });
+  return { providerAccountId, providerPhoneNumberId };
+}
+
 export async function cleanupArch056RecoveryFixture(
   fixture: Arch056InboundFixture,
 ): Promise<void> {
+  await prisma.recoveryOutreachAttempt.deleteMany({
+    where: { checkoutRecoveryId: fixture.recoveryId },
+  });
   await prisma.conversationMessage.deleteMany({
     where: { conversationId: fixture.conversationId },
   });
@@ -78,4 +144,10 @@ export async function cleanupArch056RecoveryFixture(
     where: { id: fixture.recoveryId },
   });
   await prisma.shop.deleteMany({ where: { id: fixture.shopId } });
+  await prisma.recoverySenderThread.deleteMany({
+    where: { providerPhoneNumberId: senderId(fixture) },
+  });
+  await prisma.whatsAppPoolSender.deleteMany({
+    where: { providerPhoneNumberId: senderId(fixture) },
+  });
 }

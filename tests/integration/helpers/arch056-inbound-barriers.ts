@@ -55,6 +55,7 @@ export async function waitForArch056LockWait(
 }
 
 export type Arch056TransactionHooks = {
+  beforeProviderLock?: (tx: any) => Promise<void>;
   beforeParentLock?: (tx: any) => Promise<void>;
   afterPendingUpdate?: () => Promise<void>;
   beforeMessageInsert?: () => Promise<void>;
@@ -64,6 +65,7 @@ export function interceptArch056Transaction(
   tx: any,
   hooks: Arch056TransactionHooks,
 ): any {
+  let providerLockObserved = false;
   let parentLockObserved = false;
   let pendingUpdateObserved = false;
   const conversation = new Proxy(tx.conversation, {
@@ -100,6 +102,20 @@ export function interceptArch056Transaction(
       if (key === "conversation") return conversation;
       if (key === "conversationMessage") return conversationMessage;
       const value = Reflect.get(target, key, target);
+      if (key === "$queryRawUnsafe" && typeof value === "function") {
+        return async (...args: unknown[]) => {
+          if (
+            !providerLockObserved &&
+            typeof args[0] === "string" &&
+            args[0].includes("whatsapp-inbound-provider:") &&
+            args[0].includes("pg_advisory_xact_lock")
+          ) {
+            providerLockObserved = true;
+            await hooks.beforeProviderLock?.(target);
+          }
+          return value.apply(target, args);
+        };
+      }
       if (key !== "$queryRaw" || typeof value !== "function") {
         return typeof value === "function" ? value.bind(target) : value;
       }

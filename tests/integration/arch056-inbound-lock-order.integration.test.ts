@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import prisma from "../../src/lib/db.js";
 import { ConversationService } from "../../src/services/conversation.service.js";
 import { InboundWhatsAppAudioService } from "../../src/services/inbound-whatsapp-audio.service.js";
+import { canProcessConversation } from "../../src/services/recovery-sender-pool/inbound-authority.js";
 import {
   cleanupArch056RecoveryFixture,
   createArch056RecoveryFixture,
+  seedArch056AudioSender,
 } from "./helpers/arch056-inbound-fixtures.js";
 import {
   createArch056Barrier,
@@ -63,6 +65,7 @@ describe("ARCH-056 inbound parent-first lock order", () => {
           conversationId: fixture.conversationId,
           providerMessageId: `arch056-first-${fixture.suffix}`,
           inReplyToProviderId: null,
+          occurredAt: new Date(),
           content: "first inbound fixture",
         });
         await withArch056Timeout(
@@ -74,6 +77,7 @@ describe("ARCH-056 inbound parent-first lock order", () => {
           conversationId: fixture.conversationId,
           providerMessageId: `arch056-second-${fixture.suffix}`,
           inReplyToProviderId: null,
+          occurredAt: new Date(),
           content: "second inbound fixture",
         });
         await withArch056Timeout(
@@ -131,11 +135,18 @@ describe("ARCH-056 inbound parent-first lock order", () => {
     async () => {
       const fixture = await createArch056RecoveryFixture(1);
       cleanup.push(() => cleanupArch056RecoveryFixture(fixture));
+      const sender = await seedArch056AudioSender(fixture);
+      expect(await canProcessConversation(prisma, fixture.conversationId)).toBe(
+        true,
+      );
       const audioEventTime = new Date(Date.now() - 5_000);
+      const audioProviderMessageId = `arch056-audio-${fixture.suffix}`;
       const audioMessage = await prisma.conversationMessage.create({
         data: {
           conversationId: fixture.conversationId,
-          providerMessageId: `arch056-audio-${fixture.suffix}`,
+          providerMessageId: audioProviderMessageId,
+          dispatchProviderAccountId: sender.providerAccountId,
+          dispatchProviderPhoneNumberId: sender.providerPhoneNumberId,
           direction: "INBOUND",
           senderType: "CUSTOMER",
           status: "DELIVERED",
@@ -173,6 +184,7 @@ describe("ARCH-056 inbound parent-first lock order", () => {
         },
       }));
 
+      const operations: Promise<unknown>[] = [];
       try {
         const audioCompletion = completeAudio(
           audioMessage.id,
@@ -183,7 +195,9 @@ describe("ARCH-056 inbound parent-first lock order", () => {
           12_000,
           audioMessage.id,
           audioEventTime,
+          audioProviderMessageId,
         );
+        operations.push(Promise.allSettled([audioCompletion]));
         await withArch056Timeout(
           audioHasUpdatedParent.promise,
           "audio pending-state update",
@@ -192,8 +206,10 @@ describe("ARCH-056 inbound parent-first lock order", () => {
           conversationId: fixture.conversationId,
           providerMessageId: `arch056-text-after-audio-${fixture.suffix}`,
           inReplyToProviderId: null,
+          occurredAt: new Date(),
           content: "text after audio",
         });
+        operations.push(Promise.allSettled([textReceive]));
         await withArch056Timeout(
           textRequestedParent.promise,
           "text parent request",
@@ -240,7 +256,12 @@ describe("ARCH-056 inbound parent-first lock order", () => {
           transcriptionStatus: "COMPLETED",
           content: "verified audio transcript",
         });
+        expect(audioAfter.createdAt).toEqual(audioEventTime);
+        expect(audioAfter.processableAt).toEqual(state.pendingTurnStartedAt);
         expect(textAfter.content).toBe("text after audio");
+        expect(textAfter.processableAt!.getTime()).toBeGreaterThan(
+          audioAfter.processableAt!.getTime(),
+        );
         expect(childInsertTransactions).toEqual([1]);
         expect(state).toMatchObject({
           inboundVersion: 2,
@@ -252,6 +273,7 @@ describe("ARCH-056 inbound parent-first lock order", () => {
         );
       } finally {
         releaseAudio.release();
+        await Promise.all(operations);
         restoreTransactions();
       }
     },

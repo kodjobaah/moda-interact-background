@@ -14,7 +14,8 @@ const mocked = vi.hoisted(() => ({
     attemptId: "attempt1",
   })),
 }));
-vi.mock("bullmq", () => ({
+vi.mock("bullmq", async (importOriginal) => ({
+  DelayedError: (await importOriginal<typeof import("bullmq")>()).DelayedError,
   Worker: class {
     constructor(_queue: string, processor: (job: any) => Promise<unknown>) {
       mocked.processor = processor;

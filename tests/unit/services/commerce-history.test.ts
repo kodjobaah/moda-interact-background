@@ -64,14 +64,12 @@ it("does not present stored template descriptors as actual delivered copy", () =
   ).toContain("not a verbatim");
 });
 
-it("uses transcript completion rather than original event time to select current audio", async () => {
+it("uses the common readiness field to select current text and completed audio", async () => {
   const boundary = new Date();
   await loadCommerceHistory("c", boundary);
   const current = findMany.mock.calls.at(-2)?.[0];
-  expect(current.where.AND[1].OR).toContainEqual({
-    contentType: "AUDIO",
-    transcriptionCompletedAt: { gte: boundary },
-  });
+  expect(current.where.AND[1].processableAt).toEqual({ gte: boundary });
+  expect(current.where.AND[1]).not.toHaveProperty("OR");
   expect(current.where.AND[0].transcriptionStatus.in).toEqual([
     "NOT_REQUIRED",
     "COMPLETED",
@@ -115,11 +113,13 @@ it("selects delayed audio by ready time and deterministically breaks timestamp t
     contentType: "AUDIO",
     createdAt: earlier,
     transcriptionCompletedAt: later,
+    processableAt: later,
   };
   const text = {
     ...row("text", "old text question"),
     contentType: "TEXT",
     createdAt: new Date(later.getTime() - 1000),
+    processableAt: new Date(later.getTime() - 1000),
   };
   expect(boundHistory([], [audio, text]).currentMessages).toEqual([
     { role: "user", content: "completed audio question" },
@@ -128,16 +128,16 @@ it("selects delayed audio by ready time and deterministically breaks timestamp t
     boundHistory(
       [],
       [
-        { ...text, id: "b", createdAt: later },
-        { ...text, id: "a", createdAt: later },
+        { ...text, id: "b", createdAt: later, processableAt: later },
+        { ...text, id: "a", createdAt: later, processableAt: later },
       ],
     ).currentMessages,
   ).toEqual([{ role: "user", content: "old text question" }]);
   const tied = boundHistory(
     [],
     [
-      { ...text, id: "b", content: "B", createdAt: later },
-      { ...text, id: "a", content: "A", createdAt: later },
+      { ...text, id: "b", content: "B", createdAt: later, processableAt: later },
+      { ...text, id: "a", content: "A", createdAt: later, processableAt: later },
     ],
   );
   expect(tied.currentMessages[0]!.content).toBe("B");
@@ -150,7 +150,7 @@ it("includes stable same-timestamp merchant and audio predecessors in the bounde
     createdAt: at,
   });
   expect((selection.where.AND as any[])[1].OR).toContainEqual({
-    contentType: { not: "AUDIO" },
+    direction: "OUTBOUND",
     createdAt: at,
     id: { lt: "latest" },
   });
@@ -165,12 +165,14 @@ it("keeps a resolved original and exact additional clause as one current objecti
       {
         ...row("original", "Can it arrive Friday?"),
         createdAt: at,
+        processableAt: at,
         routingObjectiveGroup: "selection",
         routingObjectiveOrder: 0,
       },
       {
         ...row("clause", "Can I collect on Saturday?"),
         createdAt: at,
+        processableAt: at,
         routingObjectiveGroup: "selection",
         routingObjectiveOrder: 1,
       },

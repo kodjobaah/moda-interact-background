@@ -110,6 +110,7 @@ export async function runAiTurnThroughBackgroundMocks(
       providerMessageId: `arch040-ai-inbound-${randomUUID()}`,
       status: "DELIVERED",
       content: USER_MESSAGE,
+      processableAt: pendingAt,
       createdAt: pendingAt,
     },
   });

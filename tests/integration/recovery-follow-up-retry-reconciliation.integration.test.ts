@@ -60,7 +60,9 @@ async function fundedFixture(
       () => due,
     ).claimAndFund(scope);
     if (funding.kind !== "funded")
-      throw new Error(`Expected funded fixture, received ${funding.kind}`);
+      throw new Error(
+        `Expected funded fixture, received ${funding.kind}${funding.kind === "held" ? `: ${funding.reason}` : ""}`,
+      );
     const originalReservation = await f.db.usageReservation.findUniqueOrThrow({
       where: { id: fixture.reservation.id },
     });

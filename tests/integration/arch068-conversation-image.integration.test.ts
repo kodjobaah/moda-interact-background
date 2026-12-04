@@ -42,11 +42,20 @@ suite("ARCH068 durable image dispatch", () => {
           inboundVersion: 2,
           controlRevision: 3,
           controlChangedAt: new Date(),
-          lastInboundAt: new Date(
-            Date.now() - (mode === "closed-window" ? 25 * 3600000 : 1000),
-          ),
+          lastInboundAt: new Date(),
         },
       });
+      // Even a newly processable message cannot extend its original Meta window.
+      await db.conversationMessage.create({ data: {
+        conversationId: conversation.id,
+        direction: "INBOUND",
+        senderType: "CUSTOMER",
+        status: "DELIVERED",
+        providerMessageId: randomUUID(),
+        content: "How tall is the tree?",
+        createdAt: new Date(Date.now() - (mode === "closed-window" ? 25 * 3600000 : 1000)),
+        processableAt: conversation.lastInboundAt,
+      } });
       const message = await db.conversationMessage.create({
         data: {
           conversationId: conversation.id,

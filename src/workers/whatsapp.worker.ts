@@ -320,16 +320,7 @@ export async function loadConversationTurn(
       },
       messages: {
         where: {
-          OR: [
-            {
-              contentType: { not: "AUDIO" },
-              createdAt: { gte: pendingTurnStartedAt },
-            },
-            {
-              contentType: "AUDIO",
-              transcriptionCompletedAt: { gte: pendingTurnStartedAt },
-            },
-          ],
+          processableAt: { gte: pendingTurnStartedAt },
           direction: "INBOUND",
           senderType: "CUSTOMER",
         },

@@ -13,6 +13,12 @@ if (!disposableIntegrationEnabled) {
 export default defineConfig({
   test: {
     environment: "node",
+    // Local .env files may target production. Unit fixtures must use the
+    // test deployment identity, including policies captured at module import.
+    // Disposable integration runs retain their explicitly configured identity.
+    ...(!disposableIntegrationEnabled
+      ? { env: { DEPLOYMENT_ENVIRONMENT_NAME: "test" } }
+      : {}),
     // The installed Shared runner normally loads through Node as an external
     // dependency. For disposable integration tests, transform it through
     // Vitest so mocks of its @langchain/openrouter constructor are effective.

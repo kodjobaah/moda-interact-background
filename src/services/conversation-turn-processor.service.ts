@@ -497,6 +497,11 @@ export class ConversationTurnProcessor<TContext, TResult> {
           return;
         }
         if (gate === "suppressed") {
+          this.logger.info("whatsapp.turn.moderation.suppressed", {
+            conversationId,
+            observedVersion,
+            reason: "current-objective-not-allowed",
+          });
           await this.finishSuppressedTurn(
             conversationId,
             observedVersion,

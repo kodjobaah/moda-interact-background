@@ -4,7 +4,11 @@ export const commerceHistoryVisible: Prisma.ConversationMessageWhereInput = {
   contentType: { not: "UNSUPPORTED" },
   transcriptionStatus: { in: ["NOT_REQUIRED", "COMPLETED"] },
   OR: [
-    { direction: "INBOUND", senderType: "CUSTOMER" },
+    {
+      direction: "INBOUND",
+      senderType: "CUSTOMER",
+      processableAt: { not: null },
+    },
     {
       direction: "OUTBOUND",
       sentAt: { not: null },
@@ -23,20 +27,20 @@ export function priorCommerceHistorySelection(
   take: number;
 } {
   const before: Prisma.ConversationMessageWhereInput[] = [
-    { contentType: { not: "AUDIO" }, createdAt: { lt: boundary } },
-    { contentType: "AUDIO", transcriptionCompletedAt: { lt: boundary } },
+    { direction: "OUTBOUND", createdAt: { lt: boundary } },
+    { direction: "INBOUND", processableAt: { lt: boundary } },
   ];
   if (anchor) {
-    // Include stable predecessors at equal readiness, including merchant replies.
-    if (anchor.createdAt.getTime() === boundary.getTime())
-      before.push({
-        contentType: { not: "AUDIO" },
-        createdAt: boundary,
-        id: { lt: anchor.id },
-      });
+    // Keep stable predecessors at equal readiness without substituting provider
+    // event time for an inbound message's readiness.
     before.push({
-      contentType: "AUDIO",
-      transcriptionCompletedAt: boundary,
+      direction: "OUTBOUND",
+      createdAt: boundary,
+      id: { lt: anchor.id },
+    });
+    before.push({
+      direction: "INBOUND",
+      processableAt: boundary,
       OR: [
         { createdAt: { lt: anchor.createdAt } },
         { createdAt: anchor.createdAt, id: { lt: anchor.id } },
@@ -50,19 +54,19 @@ export function priorCommerceHistorySelection(
   };
 }
 
-/** The inbound version advances when an audio transcript becomes ready. Use the
- * same readiness chronology for objective selection, with stable identity ties. */
+/** Inbound readiness is independent of provider chronology. Outbound history
+ * retains its own creation time; no fallback for unadmitted inbound rows. */
 export type CommerceHistoryActivity = {
   id: string;
   createdAt?: Date;
-  contentType?: string;
-  transcriptionCompletedAt?: Date | null;
+  direction?: string;
+  processableAt?: Date | null;
 };
 export function commerceHistoryActivityAt(
   row: CommerceHistoryActivity,
 ): Date | undefined {
-  return row.contentType === "AUDIO"
-    ? (row.transcriptionCompletedAt ?? row.createdAt)
+  return row.direction === "INBOUND"
+    ? (row.processableAt ?? undefined)
     : row.createdAt;
 }
 export function orderCommerceHistory<T extends CommerceHistoryActivity>(

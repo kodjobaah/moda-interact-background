@@ -265,10 +265,12 @@ it("moderates original plus the exact new clause after role projection and befor
   const original = row("original", {
     content: "Can it arrive Friday?",
     createdAt: new Date(boundary.getTime() - 10000),
+    processableAt: boundary,
   });
   const current = row("selection", {
     content: "2. Can I collect on Saturday?",
     createdAt: new Date(boundary.getTime() - 1000),
+    processableAt: boundary,
   });
   const hash = (await import("node:crypto"))
     .createHash("sha256")
@@ -287,7 +289,7 @@ it("moderates original plus the exact new clause after role projection and befor
     ],
     excludedMessageIds: [],
   } as never);
-  const f = setup([], []);
+  const f = setup([original, current], []);
   expect(await f.gate.moderatePending("conversation", boundary)).toBe(
     "allowed",
   );
@@ -307,10 +309,12 @@ it("does not promote an allowed original when its associated newest additional c
   const original = row("original", {
     content: "Can it arrive Friday?",
     createdAt: boundary,
+    processableAt: boundary,
   });
   const current = row("selection", {
     content: "2. Blocked clause",
     createdAt: boundary,
+    processableAt: boundary,
   });
   vi.mocked(readRoutingHistoryProjection).mockResolvedValueOnce({
     bindings: [
@@ -329,9 +333,20 @@ it("does not promote an allowed original when its associated newest additional c
     ],
     excludedMessageIds: [],
   } as never);
-  const f = setup([], [], { selection: "block" });
+  const f = setup([original, current], [], { selection: "block" });
   expect(await f.gate.moderatePending("conversation", boundary)).toBe(
     "suppressed",
   );
   expect(f.assessText).toHaveBeenCalledTimes(2);
+});
+
+it("throws rather than silently completing a turn with no ready inbound", async () => {
+  db.conversationMessage.findMany.mockReset();
+  db.conversation.findUniqueOrThrow.mockResolvedValue({ shopId: "shop", checkoutRecovery: { shopId: "shop" } });
+  const f = setup([], []);
+  await expect(f.gate.moderatePending("conversation", boundary)).rejects.toThrow("PROCESSABLE_INBOUND_MISSING");
+  expect(f.assessText).not.toHaveBeenCalled();
+  expect(db.conversationMessage.findMany.mock.calls[0]?.[0].where).toMatchObject({
+    conversationId: "conversation", processableAt: { gte: boundary },
+  });
 });

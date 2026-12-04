@@ -13,6 +13,7 @@ it("canonical customer moderation uses the exact associated additional clause, n
     contentType: "TEXT",
     transcriptionStatus: "NOT_REQUIRED",
     createdAt: new Date(1000),
+    processableAt: new Date(3000),
   };
   const current = {
     ...original,

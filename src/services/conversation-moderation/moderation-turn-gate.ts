@@ -45,18 +45,9 @@ export class ModerationTurnGate {
         conversationId,
         direction: "INBOUND",
         senderType: "CUSTOMER",
-        OR: [
-          {
-            contentType: { not: "AUDIO" },
-            createdAt: { gte: pendingTurnStartedAt },
-          },
-          {
-            contentType: "AUDIO",
-            transcriptionCompletedAt: { gte: pendingTurnStartedAt },
-          },
-        ],
+        processableAt: { gte: pendingTurnStartedAt },
       },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      orderBy: [{ processableAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       select: {
         id: true,
         direction: true,
@@ -66,6 +57,7 @@ export class ModerationTurnGate {
         transcriptionStatus: true,
         createdAt: true,
         transcriptionCompletedAt: true,
+        processableAt: true,
       },
     });
     const ordered = projectRoutingHistory(
@@ -74,6 +66,7 @@ export class ModerationTurnGate {
       pendingTurnStartedAt,
     );
     const objective = latestRoutingObjective(ordered);
+    if (!objective.length) throw new Error("PROCESSABLE_INBOUND_MISSING");
     const objectiveIds = new Set(objective.map((row) => row.id));
     const latest = objective.at(-1);
     const allowedIds = new Set<string>();
@@ -107,8 +100,7 @@ export class ModerationTurnGate {
     }
     // Historical outcomes cannot authorize a blocked/unsupported current turn.
     if (retry) return "retry";
-    if (!objective.length || objective.some((row) => !allowedIds.has(row.id)))
-      return "suppressed";
+    if (objective.some((row) => !allowedIds.has(row.id))) return "suppressed";
     const historicalDeadline = this.now().getTime() + 2 * MODERATION_TIMEOUT_MS;
     const leaseDeadline = processingLeaseExpiresAt?.getTime() ?? Infinity;
     if (Number.isNaN(leaseDeadline)) return "retry";
@@ -138,6 +130,8 @@ export class ModerationTurnGate {
         transcriptionStatus: true,
         direction: true,
         senderType: true,
+        createdAt: true,
+        processableAt: true,
       },
     });
     for (const message of projectRoutingHistory(prior, projection).slice(-20)) {

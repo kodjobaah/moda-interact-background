@@ -54,6 +54,7 @@ export class InboundWhatsAppAudioService {
         transcriptionStatus: true,
         transcriptionFailureCode: true,
         transcriptionCompletedAt: true,
+        processableAt: true,
         createdAt: true,
       },
     });
@@ -136,7 +137,8 @@ export class InboundWhatsAppAudioService {
       return {
         kind:
           state.inboundVersion > state.lastProcessedVersion &&
-          state.lastInboundAt?.getTime() === reservation.createdAt?.getTime()
+          !!reservation.processableAt &&
+          state.lastInboundAt?.getTime() === reservation.processableAt.getTime()
             ? "completed"
             : "ignored",
       };
@@ -352,7 +354,6 @@ export class InboundWhatsAppAudioService {
       return await prisma.$transaction(async (tx) => {
         await lockInboundProviderIdentity(tx, providerMessageId);
         if (!(await canProcessConversation(tx, conversationId))) return false;
-        const now = new Date();
         // Serialize completion against inbound and prior-turn state writes, then
         // recheck durable event order. Finishing a reply is not a newer message.
         await tx.$queryRaw(
@@ -368,6 +369,10 @@ export class InboundWhatsAppAudioService {
           });
           return false;
         }
+        const now = new Date();
+        const pending = await recordProcessableInbound(tx, conversationId, now, {
+          conversationAlreadyLocked: true,
+        });
         const updated = await tx.conversationMessage.updateMany({
           where: { id, transcriptionStatus: "PENDING" },
           data: {
@@ -377,19 +382,10 @@ export class InboundWhatsAppAudioService {
             transcriptionModel: model,
             transcriptionStatus: "COMPLETED",
             transcriptionCompletedAt: now,
+            processableAt: pending.processableAt,
           },
         });
         if (updated.count !== 1) throw duplicate;
-        await recordProcessableInbound(tx, conversationId, now, {
-          conversationAlreadyLocked: true,
-        });
-        // Preserve verified customer event ordering even when audio transcribes
-        // much later than it arrived. Pending turn settlement uses 'now' below.
-        await tx.$executeRaw`
-          UPDATE "whatsapp"."Conversation"
-          SET "lastInboundAt" = GREATEST("lastInboundAt", ${eventTime}),
-              "lastMessageAt" = GREATEST("lastMessageAt", ${eventTime})
-          WHERE "id" = ${conversationId}`;
         return true;
       });
     } catch (error) {

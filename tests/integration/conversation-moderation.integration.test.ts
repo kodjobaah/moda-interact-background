@@ -92,6 +92,7 @@ suite(
             senderType: "CUSTOMER",
             status: "DELIVERED",
             content: "moderation-fixture-block",
+            processableAt: new Date(started.getTime() + 100),
             createdAt: new Date(started.getTime() + 100),
           },
         });
@@ -120,6 +121,7 @@ suite(
             senderType: "CUSTOMER",
             status: "DELIVERED",
             content: "How do I find my order?",
+            processableAt: new Date(started.getTime() + 200),
             createdAt: new Date(started.getTime() + 200),
           },
         });
@@ -165,6 +167,7 @@ suite(
             senderType: "CUSTOMER",
             contentType: "UNSUPPORTED",
             content: "[unsupported image]",
+            processableAt: started,
             createdAt: started,
           },
         });
@@ -208,6 +211,7 @@ suite(
             transcriptionStatus: "COMPLETED",
             transcriptionCompletedAt: past,
             content: "Completed human-mode transcript",
+            processableAt: past,
             createdAt: past,
           },
         });
@@ -218,6 +222,7 @@ suite(
             senderType: "CUSTOMER",
             status: "DELIVERED",
             content: "moderation-fixture-block",
+            processableAt: past,
             createdAt: past,
           },
         });
@@ -240,6 +245,7 @@ suite(
             senderType: "CUSTOMER",
             status: "DELIVERED",
             content: "Allowed new current question",
+            processableAt: boundary,
             createdAt: boundary,
           },
         });
@@ -300,6 +306,7 @@ suite(
             senderType: "CUSTOMER",
             status: "DELIVERED",
             content: "moderation-fixture-block",
+            processableAt: next,
             createdAt: next,
           },
         });
@@ -326,6 +333,7 @@ suite(
             senderType: "CUSTOMER",
             content: "Please contact me about my order",
             status: "DELIVERED",
+            processableAt: inboundAt,
             createdAt: inboundAt,
           },
         });
@@ -835,6 +843,7 @@ suite(
               senderType: "CUSTOMER",
               status: "DELIVERED",
               content: "What categories do you sell?",
+              processableAt: boundary,
               createdAt: boundary,
             },
           });
@@ -849,6 +858,7 @@ suite(
               senderType: "CUSTOMER",
               status: "DELIVERED",
               content,
+              processableAt: latestAt,
               createdAt: latestAt,
             },
           });
@@ -1017,6 +1027,7 @@ suite(
             direction: "INBOUND",
             senderType: "CUSTOMER",
             status: "DELIVERED",
+            processableAt: boundary,
             createdAt: boundary,
             providerMessageId: `${f.conversationId}-question`,
             inReplyToProviderId: quoted.providerMessageId,

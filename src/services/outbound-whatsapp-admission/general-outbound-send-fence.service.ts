@@ -65,12 +65,11 @@ export class GeneralOutboundSendFenceService {
           Array<{
             controlRevision: number;
             inboundVersion: number;
-            lastInboundAt: Date | null;
             controlMode: string;
           }>
         >(
           `
-        SELECT "controlRevision","inboundVersion","lastInboundAt","controlMode"::text FROM "whatsapp"."Conversation"
+        SELECT "controlRevision","inboundVersion","controlMode"::text FROM "whatsapp"."Conversation"
         WHERE "id"=$1 AND "shopId"=$2 AND "checkoutRecoveryId" IS NULL
           AND "type" <> 'RECOVERY'
         FOR UPDATE`,
@@ -91,10 +90,26 @@ export class GeneralOutboundSendFenceService {
             input.expectedControlRevision === undefined ||
             conversations[0]!.controlMode !== "AI" ||
             conversations[0]!.controlRevision !==
-              input.expectedControlRevision ||
-            !customerWindow(conversations[0]!.lastInboundAt, new Date()).open)
+              input.expectedControlRevision)
         )
           return { kind: "suppressed", reason: "invalid-scope" };
+        if (input.deliveryPlan) {
+          const now = new Date();
+          const inbound = await tx.conversationMessage.findFirst({
+            where: {
+              conversationId: input.conversationId,
+              direction: "INBOUND",
+              senderType: "CUSTOMER",
+              providerMessageId: { not: null },
+              status: { in: ["DELIVERED", "READ"] },
+              createdAt: { lte: now },
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            select: { createdAt: true },
+          });
+          if (!customerWindow(inbound?.createdAt ?? null, now).open)
+            return { kind: "suppressed", reason: "invalid-scope" };
+        }
         const messages = await tx.$queryRawUnsafe<
           Array<{
             status: string;

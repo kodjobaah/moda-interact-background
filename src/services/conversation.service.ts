@@ -182,8 +182,7 @@ export class ConversationService {
         duplicate: saved.duplicate,
       };
     }
-    const receivedAt = new Date();
-    const occurredAt = message.occurredAt ?? receivedAt;
+    const occurredAt = message.occurredAt;
     /*
      * First protect against Meta delivering the
      * same message more than once.
@@ -257,7 +256,6 @@ export class ConversationService {
       const recorded = await recordProcessableInbound(
         tx,
         message.conversationId,
-        receivedAt,
       );
       await tx.conversationMessage.create({
         data: {
@@ -268,7 +266,8 @@ export class ConversationService {
           senderType: "CUSTOMER",
           status: "DELIVERED",
           content: message.content,
-          createdAt: receivedAt,
+          createdAt: occurredAt,
+          processableAt: recorded.processableAt,
         },
       });
 
@@ -281,12 +280,6 @@ export class ConversationService {
         select: { id: true, inboundVersion: true },
       });
 
-      // A delayed verified webhook must never move either clock backwards.
-      await tx.$executeRaw`
-          UPDATE "whatsapp"."Conversation"
-          SET "lastInboundAt" = GREATEST("lastInboundAt", ${receivedAt}),
-            "lastMessageAt" = GREATEST("lastMessageAt", ${receivedAt})
-          WHERE "id" = ${message.conversationId}`;
       return { id: message.conversationId, inboundVersion: recorded.version };
     });
 
@@ -478,7 +471,7 @@ export class ConversationService {
           pendingTurnStartedAt
             ? {
                 conversationId,
-                createdAt: { gte: pendingTurnStartedAt },
+                processableAt: { gte: pendingTurnStartedAt },
                 direction: "INBOUND",
                 senderType: "CUSTOMER",
               }
@@ -486,7 +479,9 @@ export class ConversationService {
         ],
       },
 
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      orderBy: pendingTurnStartedAt
+        ? [{ processableAt: "desc" }, { createdAt: "desc" }, { id: "desc" }]
+        : [{ createdAt: "desc" }, { id: "desc" }],
 
       ...(pendingTurnStartedAt ? {} : { take: 20 }),
 

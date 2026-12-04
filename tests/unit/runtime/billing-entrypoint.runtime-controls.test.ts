@@ -14,8 +14,8 @@ describe("billing entrypoint runtime controls", () => {
   it("uses the shared dynamic leased scheduler and configured interval", () => {
     expect(source).toContain("startDynamicLeasedScheduler");
     expect(source).toContain("PromotionSelectionExpiryReconciliationService");
-    expect(source).toContain(
-      "promotionSelectionExpiryReconciliationService.reconcileOnce(runtimeConfig)",
+    expect(source).toMatch(
+      /promotionSelectionExpiryReconciliationService\.reconcileOnce\(\s*runtimeConfig\s*,?\s*\)/,
     );
     expect(source).toContain(
       "billing.reconciliation.promotion_selection_expiry_completed",

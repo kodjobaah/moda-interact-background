@@ -1045,6 +1045,14 @@ suite("ARCH076 R15 frozen routing association", () => {
       s.q1.event.providerMessageId,
       s.q3.event.providerMessageId,
     ]);
+    const state = await db.conversation.findUniqueOrThrow({ where: { id: s.selected.conversationId } });
+    expect(state.pendingTurnStartedAt).not.toBeNull();
+    expect(messages.map((message) => message.processableAt)).toEqual([state.pendingTurnStartedAt, state.pendingTurnStartedAt]);
+    expect(messages.map((message) => message.createdAt)).toEqual([new Date(s.q1.event.occurredAt), new Date(s.q3.event.occurredAt)]);
+    expect(await db.conversationMessage.count({ where: {
+      conversationId: s.selected.conversationId,
+      processableAt: { gte: state.pendingTurnStartedAt! },
+    } })).toBe(2);
     expect(
       await db.conversationMessage.count({
         where: { providerMessageId: s.q2.event.providerMessageId },

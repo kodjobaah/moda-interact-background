@@ -145,11 +145,11 @@ describe("production worker entrypoints", () => {
   it("uses one queue-aware reconciliation service for the worker and repair cadence", async () => {
     const source = await readFile("src/entrypoints/billing.ts", "utf8");
 
-    expect(source).toContain(
-      "createBillingReconciliationService(billingSubscriptionQueue, shopifyDiscountSyncQueue)",
+    expect(source).toMatch(
+      /createBillingReconciliationService\(\s*billingSubscriptionQueue,\s*shopifyDiscountSyncQueue\s*,?\s*\)/,
     );
-    expect(source).toContain(
-      "new BillingSubscriptionReconciliationService(undefined, undefined, billingSubscriptionQueue, undefined, undefined, backgroundRuntimeConfigService, shopifyDiscountSyncQueue)",
+    expect(source).toMatch(
+      /new BillingSubscriptionReconciliationService\(\s*undefined,\s*undefined,\s*billingSubscriptionQueue,\s*undefined,\s*undefined,\s*backgroundRuntimeConfigService,\s*shopifyDiscountSyncQueue\s*,?\s*\)/,
     );
     expect(source).toContain(
       "createBillingSubscriptionReconciliationWorker(subscriptionReconciliation)",

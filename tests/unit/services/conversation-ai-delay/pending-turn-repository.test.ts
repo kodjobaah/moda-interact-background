@@ -14,6 +14,8 @@ function makeTransaction(overrides: Record<string, unknown> = {}) {
     inboundVersion: 4,
     lastProcessedVersion: 4,
     pendingTurnStartedAt: null,
+    lastInboundAt: null,
+    lastMessageAt: null,
     recoveryId: "recovery-1",
     recoveryShopId: "recovery-shop-authority",
     ...overrides,
@@ -36,7 +38,7 @@ describe("recordProcessableInbound", () => {
 
     await expect(
       recordProcessableInbound(tx as never, "conversation-1", pendingStartedAt),
-    ).resolves.toEqual({ version: 5, scheduleAi: true });
+    ).resolves.toEqual({ version: 5, scheduleAi: true, processableAt: pendingStartedAt });
 
     expect(findUnique).toHaveBeenCalledWith({
       where: { shopId: "recovery-shop-authority" },
@@ -46,6 +48,8 @@ describe("recordProcessableInbound", () => {
       where: { id: "conversation-1" },
       data: {
         inboundVersion: { increment: 1 },
+        lastInboundAt: pendingStartedAt,
+        lastMessageAt: pendingStartedAt,
         pendingTurnStartedAt: pendingStartedAt,
         pendingAiNotBeforeAt: new Date(pendingStartedAt.getTime() + 7 * 60_000),
         pendingAiDelayMinutes: 7,
@@ -110,7 +114,11 @@ describe("recordProcessableInbound", () => {
     expect(findUnique).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledWith({
       where: { id: "conversation-1" },
-      data: { inboundVersion: { increment: 1 } },
+      data: {
+        inboundVersion: { increment: 1 },
+        lastInboundAt: pendingStartedAt,
+        lastMessageAt: pendingStartedAt,
+      },
       select: { inboundVersion: true },
     });
   });
@@ -122,13 +130,15 @@ describe("recordProcessableInbound", () => {
 
     await expect(
       recordProcessableInbound(tx as never, "conversation-1", pendingStartedAt),
-    ).resolves.toEqual({ version: 5, scheduleAi: false });
+    ).resolves.toEqual({ version: 5, scheduleAi: false, processableAt: pendingStartedAt });
 
     expect(findUnique).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledWith({
       where: { id: "conversation-1" },
       data: {
         inboundVersion: { increment: 1 },
+        lastInboundAt: pendingStartedAt,
+        lastMessageAt: pendingStartedAt,
         lastProcessedVersion: 5,
         pendingTurnStartedAt: null,
         pendingAiNotBeforeAt: null,
@@ -168,4 +178,27 @@ describe("recordProcessableInbound", () => {
       "pendingAiNotBeforeAt",
     );
   });
+  it("allocates a distinct readiness boundary even in the same millisecond or after clock rollback", async () => {
+    const later = new Date(pendingStartedAt.getTime() + 1000);
+    const { tx, update } = makeTransaction({
+      lastInboundAt: pendingStartedAt,
+      lastMessageAt: later,
+    });
+    const recorded = await recordProcessableInbound(
+      tx as never,
+      "conversation-1",
+      new Date(pendingStartedAt.getTime() - 100),
+    );
+    const ready = new Date(pendingStartedAt.getTime() + 1);
+    expect(recorded.processableAt).toEqual(ready);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        pendingTurnStartedAt: ready,
+        lastInboundAt: ready,
+        lastMessageAt: later,
+        pendingAiNotBeforeAt: new Date(ready.getTime() + 7 * 60_000),
+      }),
+    }));
+  });
+
 });
