@@ -79,7 +79,7 @@ integration("Recovery format coexistence for Shopify and WooCommerce", () => {
               text:
                 stage === "INITIAL"
                   ? "Shop: {{1}}. Basket: {{2}}. Use Reply on this message, then text or a voice note (up to 2 minutes)."
-                  : "Shop: {{1}}. Your checkout awaits.",
+                  : "Shop: {{1}}. Basket: {{2}}. Your checkout awaits.",
             },
           ];
           const bindings = {
@@ -90,9 +90,7 @@ integration("Recovery format coexistence for Shopify and WooCommerce", () => {
             header: [],
             body: [
               { position: 1, variable: "shop.name" },
-              ...(stage === "INITIAL"
-                ? [{ position: 2, variable: "checkout.itemsSummary" }]
-                : []),
+              { position: 2, variable: "checkout.itemsSummary" },
             ],
             buttons: [],
           };
