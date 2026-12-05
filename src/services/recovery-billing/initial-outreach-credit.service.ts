@@ -1,3 +1,4 @@
+import { reactivateUnpreparedInitialFunding } from "./unprepared-initial-funding.js";
 import {
   reactivatePreparedInitialFunding,
   type PreparedFundingScope,
@@ -27,6 +28,7 @@ import { DEFAULT_RECOVERY_RESERVATION_TRANSACTION_RETRIES } from "../recovery-re
 import type {
   ExistingInitialOutreachCredit,
   ExistingInitialOutreachCreditInput,
+  InitialOutreachCreditIdentity,
   ConfirmedInitialOutreachCreditInput,
   ConfirmedInitialOutreachSettlement,
 } from "./recovery-billing.types.js";
@@ -700,10 +702,27 @@ export class InitialOutreachCreditService {
   async resumePreparedInitialOutreach(
     input: PreparedFundingScope,
   ): Promise<RecoveryBillingAdmissionResult> {
+    return this.resumeInitialFunding(input);
+  }
+
+  resumeUnpreparedInitialOutreach(
+    input: InitialOutreachCreditIdentity,
+  ): Promise<RecoveryBillingAdmissionResult> {
+    return this.resumeInitialFunding({ ...input, outboundMessageId: null });
+  }
+
+  private async resumeInitialFunding(
+    input:
+      | PreparedFundingScope
+      | (InitialOutreachCreditIdentity & { outboundMessageId: null }),
+  ): Promise<RecoveryBillingAdmissionResult> {
     for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
       try {
         const result = await this.database.$transaction(
-          (tx) => reactivatePreparedInitialFunding(tx, input, this.now()),
+          (tx) =>
+            input.outboundMessageId === null
+              ? reactivateUnpreparedInitialFunding(tx, input, this.now())
+              : reactivatePreparedInitialFunding(tx, input, this.now()),
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
         this.serviceLogger.info(

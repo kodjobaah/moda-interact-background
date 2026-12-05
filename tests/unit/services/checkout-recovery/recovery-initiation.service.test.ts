@@ -146,6 +146,10 @@ function createInitiation(
     revalidateExistingInitialOutreach: vi.fn(async () => ({
       kind: "absent" as const,
     })),
+    resumeUnpreparedInitialOutreach: vi.fn(async () => ({
+      kind: "admitted" as const,
+      admission,
+    })),
     settleConfirmedInitialOutreach: vi.fn(async () => ({
       kind: "settled" as const,
       disposition: "committed" as const,
@@ -784,6 +788,61 @@ describe("RecoveryInitiationService", () => {
     expect(ports.markRecoveryCapacityBlocked).not.toHaveBeenCalled();
     expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
     expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it.each(["reservation-expired", "unprepared-funding-released"] as const)(
+    "reactivates %s only after successful initial preparation",
+    async (reason) => {
+      const { service, billing } = createInitiation({
+        billing: {
+          revalidateExistingInitialOutreach: vi
+            .fn<RecoveryBillingService["revalidateExistingInitialOutreach"]>()
+            .mockResolvedValueOnce({ kind: "held", reason })
+            .mockResolvedValue({
+              kind: "admitted",
+              admission: admission as never,
+              reservationId: "reservation-1",
+            }),
+        },
+      });
+      await service.handleCheckoutCreated(event);
+      expect(billing.admit).not.toHaveBeenCalled();
+      expect(billing.resumeUnpreparedInitialOutreach).toHaveBeenCalledWith({
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        outreachAttemptId: "attempt-1",
+      });
+      expect(mocks.automated.prepare.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(billing.resumeUnpreparedInitialOutreach).mock
+          .invocationCallOrder[0]!,
+      );
+      expect(billing.revalidateBeforeProvider).not.toHaveBeenCalled();
+      expect(mocks.outbound.reserve).toHaveBeenCalledOnce();
+      expect(mocks.outbound.resumeInitialTemplate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("defers unprepared initial funding when reactivation is blocked", async () => {
+    const { service, billing } = createInitiation({
+      billing: {
+        revalidateExistingInitialOutreach: vi.fn(async () => ({
+          kind: "held" as const,
+          reason: "reservation-expired" as const,
+        })),
+        resumeUnpreparedInitialOutreach: vi.fn(async () => ({
+          kind: "blocked" as const,
+          reason: "reservation-in-flight" as const,
+        })),
+      },
+    });
+    await expect(service.handleCheckoutCreated(event)).rejects.toMatchObject({
+      name: "InitialMarketingDeferred",
+      reason: "initial-funding-deferred",
+    });
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+    expect(mocks.outbound.reserve).not.toHaveBeenCalled();
+    expect(mocks.outbound.resumeInitialTemplate).not.toHaveBeenCalled();
   });
 
   it("retains existing credit when final consent revalidation fails technically", async () => {

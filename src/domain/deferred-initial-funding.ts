@@ -6,6 +6,17 @@ export function isResumableInitialFundingHold(reason: string): boolean {
   );
 }
 
+/** Original, unprepared sequence-one funding only. The billing owner must
+ * prove absence of historical send evidence before any reactivation. */
+export function isResumableUnpreparedInitialFundingHold(
+  reason: string,
+): boolean {
+  return (
+    reason === "unprepared-funding-released" ||
+    isResumableInitialFundingHold(reason)
+  );
+}
+
 export function isUnusedInitialFunding(source: {
   status: string;
   releaseReason: string | null;

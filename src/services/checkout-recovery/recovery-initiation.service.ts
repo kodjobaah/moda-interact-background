@@ -3,7 +3,10 @@ import {
   isRecoverableInitialPreparation,
   isOriginalInitialTemplatePermitOutcome,
 } from "../../domain/initial-preparation-deferral.js";
-import { isResumableInitialFundingHold } from "../../domain/deferred-initial-funding.js";
+import {
+  isResumableInitialFundingHold,
+  isResumableUnpreparedInitialFundingHold,
+} from "../../domain/deferred-initial-funding.js";
 import {
   InitialMarketingDeferred,
   isRecipientRetryDeferral,
@@ -283,10 +286,9 @@ export class RecoveryInitiationService {
           });
         if (
           credit.kind === "held" &&
-          !(
-            progress.kind === "prepared" &&
-            isResumableInitialFundingHold(credit.reason)
-          )
+          !(progress.kind === "prepared"
+            ? isResumableInitialFundingHold(credit.reason)
+            : isResumableUnpreparedInitialFundingHold(credit.reason))
         ) {
           return this.logProgressHold({
             recoveryId: recovery.id,
@@ -783,10 +785,9 @@ export class RecoveryInitiationService {
       });
     if (
       (retainedCredit.kind === "held" &&
-        !(
-          admissionProgress.kind === "prepared" &&
-          isResumableInitialFundingHold(retainedCredit.reason)
-        )) ||
+        !(admissionProgress.kind === "prepared"
+          ? isResumableInitialFundingHold(retainedCredit.reason)
+          : isResumableUnpreparedInitialFundingHold(retainedCredit.reason))) ||
       (admissionProgress.kind === "prepared" &&
         retainedCredit.kind === "absent")
     ) {
@@ -829,9 +830,16 @@ export class RecoveryInitiationService {
               ...initialScope,
               outboundMessageId: admissionProgress.message.id,
             })
-          : await this.billingService.admit(initialScope);
+          : retainedCredit.kind === "held"
+            ? await this.billingService.resumeUnpreparedInitialOutreach(
+                initialScope,
+              )
+            : await this.billingService.admit(initialScope);
       if (billing.kind === "blocked") {
-        if (admissionProgress.kind === "prepared")
+        if (
+          admissionProgress.kind === "prepared" ||
+          retainedCredit.kind === "held"
+        )
           throw new InitialMarketingDeferred(
             { kind: "held", reason: "initial-funding-deferred" },
             new Date(),
@@ -874,14 +882,17 @@ export class RecoveryInitiationService {
 
     let result;
     try {
-      // A prepared action must retain its canonical funding identity. The
-      // ordinary admission revalidator may release and choose a new source.
+      // A prepared or reactivated action must retain its canonical funding
+      // identity. The ordinary revalidator may release and choose a new source.
       const revalidated =
-        admissionProgress.kind === "prepared"
+        admissionProgress.kind === "prepared" || retainedCredit.kind === "held"
           ? await this.billingService
               .revalidateExistingInitialOutreach({
                 ...initialScope,
-                outboundMessageId: admissionProgress.message.id,
+                outboundMessageId:
+                  admissionProgress.kind === "prepared"
+                    ? admissionProgress.message.id
+                    : null,
               })
               .then((checked) => {
                 if (

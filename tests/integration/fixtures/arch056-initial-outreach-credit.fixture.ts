@@ -10,7 +10,7 @@ export async function createInitialOutreachCreditFixture(
     sentAgeMs?: number;
     recipient?: string;
     source?: "free" | "paid" | "purchased" | "promotional";
-    outreachState?: "sent" | "prepared";
+    outreachState?: "sent" | "prepared" | "unprepared";
   } = {},
 ) {
   const db = new PrismaClient({
@@ -28,7 +28,8 @@ export async function createInitialOutreachCreditFixture(
   const providerMessageId = `wamid-${suffix}`;
   const now = new Date();
   const source = input.source ?? "free";
-  const prepared = input.outreachState === "prepared";
+  const unprepared = input.outreachState === "unprepared";
+  const prepared = input.outreachState === "prepared" || unprepared;
   const provider = source === "purchased" ? "WOOCOMMERCE" : "SHOPIFY";
   const periodStart = new Date(now.getTime() - 15 * 24 * 60 * 60_000);
   const periodEnd = new Date(now.getTime() + 15 * 24 * 60 * 60_000);
@@ -107,7 +108,7 @@ export async function createInitialOutreachCreditFixture(
     },
   });
   const sentAt = new Date(now.getTime() - (input.sentAgeMs ?? 1_000));
-  if (input.withCredit !== false) {
+  if (input.withCredit !== false && !unprepared) {
     await db.conversationMessage.create({
       data: {
         id: messageId,

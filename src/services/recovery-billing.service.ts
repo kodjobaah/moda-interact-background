@@ -31,6 +31,7 @@ import type {
   ConfirmedInitialOutreachSettlement,
   ExistingInitialOutreachCredit,
   ExistingInitialOutreachCreditInput,
+  InitialOutreachCreditIdentity,
   RecoveryBillingAdmission,
   RecoveryBillingAdmissionResult,
   RecoveryProviderFailureDisposition,
@@ -124,6 +125,12 @@ export class RecoveryBillingService {
     input: PreparedFundingScope,
   ): Promise<RecoveryBillingAdmissionResult> {
     return this.initialOutreachCredit.resumePreparedInitialOutreach(input);
+  }
+
+  resumeUnpreparedInitialOutreach(
+    input: InitialOutreachCreditIdentity,
+  ): Promise<RecoveryBillingAdmissionResult> {
+    return this.initialOutreachCredit.resumeUnpreparedInitialOutreach(input);
   }
 
   async admit(input: {

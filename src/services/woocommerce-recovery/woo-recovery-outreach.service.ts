@@ -3,7 +3,10 @@ import {
   isRecoverableInitialPreparation,
   isOriginalInitialTemplatePermitOutcome,
 } from "../../domain/initial-preparation-deferral.js";
-import { isResumableInitialFundingHold } from "../../domain/deferred-initial-funding.js";
+import {
+  isResumableInitialFundingHold,
+  isResumableUnpreparedInitialFundingHold,
+} from "../../domain/deferred-initial-funding.js";
 import {
   initialMarketingReconsiderationAt,
   isRecipientRetryDeferral,
@@ -181,6 +184,7 @@ export interface WooOutreachDependencies {
     | "settleConfirmedInitialOutreach"
     | "revalidateExistingInitialOutreach"
     | "resumePreparedInitialOutreach"
+    | "resumeUnpreparedInitialOutreach"
   >;
   providerFailure: {
     /** Existing billing disposition; keep special 131026 compensation with its owner. */
@@ -726,6 +730,15 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
               ...creditIdentity,
               outboundMessageId: preparedMessageId,
             });
+          } else if (
+            !preparedMessageId &&
+            retained.kind === "held" &&
+            isResumableUnpreparedInitialFundingHold(retained.reason)
+          ) {
+            billing =
+              await this.deps.billing.resumeUnpreparedInitialOutreach(
+                creditIdentity,
+              );
           } else if (!preparedMessageId && retained.kind === "absent") {
             billing = await this.deps.billing.admit(creditIdentity);
           } else {
@@ -736,7 +749,7 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             );
           }
           if (billing.kind === "blocked") {
-            if (preparedMessageId) {
+            if (preparedMessageId || retained.kind === "held") {
               this.logOutcome(
                 state,
                 "marketing-deferred",
@@ -784,7 +797,7 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             >
           >;
           try {
-            if (preparedMessageId) {
+            if (preparedMessageId || retained.kind === "held") {
               const checked =
                 await this.deps.billing.revalidateExistingInitialOutreach({
                   ...creditIdentity,

@@ -1,3 +1,4 @@
+import { isUnusedInitialFunding } from "../../domain/deferred-initial-funding.js";
 import {
   BillingPeriodStatus,
   UsageReservationStatus,
@@ -80,6 +81,18 @@ export async function readReservedRecoveryFunding(
     return {
       kind: "held",
       reason: "marketing-funding-deferred",
+      reservationId: reservation.id,
+      sourceKey: reservation.sourceKey,
+    };
+  if (
+    input.outboundMessageId === null &&
+    !retry &&
+    reservation.status === UsageReservationStatus.RELEASED &&
+    isUnusedInitialFunding(reservation)
+  )
+    return {
+      kind: "held",
+      reason: "unprepared-funding-released",
       reservationId: reservation.id,
       sourceKey: reservation.sourceKey,
     };

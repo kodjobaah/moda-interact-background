@@ -102,6 +102,7 @@ export type ExistingInitialOutreachCredit =
         | "message-not-pre-permit"
         | "lineage-conflict"
         | "reservation-not-reserved"
+        | "unprepared-funding-released"
         | "reservation-expired"
         | "marketing-funding-deferred"
         | "source-policy-mismatch"

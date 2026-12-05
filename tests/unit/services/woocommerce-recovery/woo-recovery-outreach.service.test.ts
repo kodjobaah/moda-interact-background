@@ -210,6 +210,10 @@ function makeFixture() {
         kind: "blocked",
         reason: "reservation-in-flight",
       }),
+      resumeUnpreparedInitialOutreach: vi.fn().mockResolvedValue({
+        kind: "blocked",
+        reason: "reservation-in-flight",
+      }),
       admit,
       revalidateBeforeProvider,
       releaseBeforeProvider: release,
@@ -1188,6 +1192,63 @@ describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {
     await expect(f.service.processInitial("recovery")).rejects.toBe(error);
     expect(f.release).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled();
+    expect(f.markFailed).not.toHaveBeenCalled();
+  });
+
+  it.each(["reservation-expired", "unprepared-funding-released"] as const)(
+    "resumes %s under the existing original Woo attempt",
+    async (reason) => {
+      const f = makeFixture();
+      vi.mocked(f.deps.billing.revalidateExistingInitialOutreach)
+        .mockResolvedValueOnce({ kind: "held", reason })
+        .mockResolvedValue({
+          kind: "admitted",
+          admission: f.admission,
+          reservationId: "credit",
+        });
+      vi.mocked(
+        f.deps.billing.resumeUnpreparedInitialOutreach,
+      ).mockResolvedValue({
+        kind: "admitted",
+        admission: f.admission,
+      });
+      await expect(f.service.processInitial("recovery")).resolves.toMatchObject(
+        { kind: "sent" },
+      );
+      expect(
+        f.deps.billing.resumeUnpreparedInitialOutreach,
+      ).toHaveBeenCalledWith({
+        shopId: "woo-shop",
+        recoveryId: "recovery",
+        outreachAttemptId: "attempt-1",
+      });
+      expect(f.admit).not.toHaveBeenCalled();
+      expect(f.deps.billing.revalidateBeforeProvider).not.toHaveBeenCalled();
+      expect(f.send).toHaveBeenCalledOnce();
+      expect(f.release).not.toHaveBeenCalled();
+      expect(f.markFailed).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains a delayed job when unprepared funding cannot be reactivated", async () => {
+    const f = makeFixture();
+    vi.mocked(
+      f.deps.billing.revalidateExistingInitialOutreach,
+    ).mockResolvedValue({
+      kind: "held",
+      reason: "unprepared-funding-released",
+    });
+    await expect(f.service.processInitial("recovery")).resolves.toMatchObject({
+      kind: "marketing-deferred",
+      reason: "initial-funding-deferred",
+      dueAtMs: expect.any(Number),
+    });
+    expect(
+      f.deps.billing.resumeUnpreparedInitialOutreach,
+    ).toHaveBeenCalledOnce();
+    expect(f.admit).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.release).not.toHaveBeenCalled();
     expect(f.markFailed).not.toHaveBeenCalled();
   });
 
