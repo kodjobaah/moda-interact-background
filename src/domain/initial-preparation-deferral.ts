@@ -2,29 +2,58 @@
  * Only known recoverable preparation failures are eligible. Identity,
  * consent, checkout expiry and provider-outcome conflicts are not included.
  */
-const INITIAL_TEMPLATE_PERMIT_DEFERRALS = new Set<string>([
+const INITIAL_TEMPLATE_PERMIT_REASONS = [
   "TEMPLATE_REGISTRATION_UNAVAILABLE",
   "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
   "TEMPLATE_PROVIDER_STATUS_STALE",
-]);
+  "sender-assignment-unavailable",
+  "recipient-suppressed",
+  "checkout-lifetime-policy-unavailable",
+] as const;
+
+const INITIAL_TEMPLATE_PERMIT_DEFERRALS = new Set<string>(
+  INITIAL_TEMPLATE_PERMIT_REASONS,
+);
+const INITIAL_MODERATION_DEFERRAL = "MODERATION_ALLOWANCE_STALE";
+
+export type OriginalInitialPreparationDeferralReason =
+  | (typeof INITIAL_TEMPLATE_PERMIT_REASONS)[number]
+  | typeof INITIAL_MODERATION_DEFERRAL;
+
+function isOriginalAttemptId(attemptId: string | undefined): boolean {
+  return (
+    typeof attemptId === "string" &&
+    /^[A-Za-z0-9_-]+$/.test(attemptId) &&
+    !attemptId.startsWith("retry_")
+  );
+}
 
 /** Scheduling hint for the original logical initial only. A fresh durable
  * admission inspection and all normal final checks are still required. */
 export function isOriginalInitialTemplatePermitDeferral(
   reason: string,
   attemptId: string | undefined,
-): boolean {
+): reason is (typeof INITIAL_TEMPLATE_PERMIT_REASONS)[number] {
   return (
-    typeof attemptId === "string" &&
-    /^[A-Za-z0-9_-]+$/.test(attemptId) &&
-    !attemptId.startsWith("retry_") &&
+    isOriginalAttemptId(attemptId) &&
     INITIAL_TEMPLATE_PERMIT_DEFERRALS.has(reason)
   );
 }
 
-/** Require the precise final-permit evidence, not a generic suppression or
- * a provider failure that happens to have a similar reason. */
-export function isOriginalInitialTemplatePermitOutcome(
+/** A stale moderation allowance is not an explicit BLOCK or REVIEW decision.
+ * The next preparation must obtain current moderation approval. */
+export function isOriginalInitialModerationDeferral(
+  reason: string,
+  attemptId: string | undefined,
+): reason is typeof INITIAL_MODERATION_DEFERRAL {
+  return (
+    isOriginalAttemptId(attemptId) && reason === INITIAL_MODERATION_DEFERRAL
+  );
+}
+
+/** Require the exact stage and reason, not a generic suppression or provider
+ * failure. The caller must still inspect the persisted unadmitted message. */
+export function isOriginalInitialPreparationOutcome(
   result: {
     reason: string;
     deliveryOutcome?: {
@@ -36,15 +65,18 @@ export function isOriginalInitialTemplatePermitOutcome(
   attemptId: string,
 ): boolean {
   return (
-    result.deliveryOutcome?.stage === "final_permit" &&
-    result.deliveryOutcome.providerDispatchState === "NOT_DISPATCHED" &&
+    result.deliveryOutcome?.providerDispatchState === "NOT_DISPATCHED" &&
     result.deliveryOutcome.reasonCode === result.reason &&
-    isOriginalInitialTemplatePermitDeferral(result.reason, attemptId)
+    ((result.deliveryOutcome.stage === "final_permit" &&
+      isOriginalInitialTemplatePermitDeferral(result.reason, attemptId)) ||
+      (result.deliveryOutcome.stage === "moderation" &&
+        isOriginalInitialModerationDeferral(result.reason, attemptId)))
   );
 }
 
 const RECOVERABLE_PREPARATION_REASONS = new Set<string>([
   ...INITIAL_TEMPLATE_PERMIT_DEFERRALS,
+  INITIAL_MODERATION_DEFERRAL,
   "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
   "INITIAL_EVALUATION_MISSING",
   "OUTREACH_EVALUATION_PROVIDER_UNAVAILABLE",

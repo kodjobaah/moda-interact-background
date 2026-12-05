@@ -47,9 +47,7 @@ export type OutboundSuppressionReason =
   | "shop-unavailable"
   | "contract-required"
   | "subscription-frozen"
-  | "TEMPLATE_REGISTRATION_UNAVAILABLE"
-  | "TEMPLATE_PROVIDER_STATUS_UNRESOLVED"
-  | "TEMPLATE_PROVIDER_STATUS_STALE";
+  | import("../../domain/initial-preparation-deferral.js").OriginalInitialPreparationDeferralReason;
 
 export type InitialOutreachAdmissionScope = Readonly<{
   shopId: string;

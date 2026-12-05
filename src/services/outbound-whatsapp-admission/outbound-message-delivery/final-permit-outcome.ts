@@ -54,13 +54,15 @@ export async function resolveFinalPermitRefusal(
 ): Promise<SuppressedOutbound> {
   const policy = classifyFinalPermitRefusal(reason, scope);
   // Only an original initial template permit has a dedicated preparation
-  // wakeup. Preserve its exact pending message and usage for safe re-entry.
-  // Physical retries and other sends keep their existing cleanup semantics.
-  const retainOriginalInitial =
+  // wakeup. Surface its precise reason and retain pending message/usage.
+  // The owner re-inspects the durable evidence before deferring. Physical
+  // retries and other sends keep their existing cleanup semantics.
+  if (
     (scope === "recovery-initial" || scope === "woo-initial") &&
     (sourceReasonCode === undefined || sourceReasonCode === reason) &&
-    isOriginalInitialTemplatePermitDeferral(reason, initialAttemptId);
-  if (policy.cleanupPrepared && !retainOriginalInitial)
-    await ctx.failPrepared(messageId);
+    isOriginalInitialTemplatePermitDeferral(reason, initialAttemptId)
+  )
+    return suppressed(reason, reason, "final_permit");
+  if (policy.cleanupPrepared) await ctx.failPrepared(messageId);
   return suppressed(policy.reason, sourceReasonCode ?? reason, "final_permit");
 }

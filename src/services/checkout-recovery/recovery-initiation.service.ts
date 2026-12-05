@@ -1,7 +1,7 @@
 import {
   InitialPreparationDeferred,
   isRecoverableInitialPreparation,
-  isOriginalInitialTemplatePermitOutcome,
+  isOriginalInitialPreparationOutcome,
 } from "../../domain/initial-preparation-deferral.js";
 import {
   isResumableInitialFundingHold,
@@ -995,9 +995,9 @@ export class RecoveryInitiationService {
     }
 
     if (result.kind === "suppressed") {
-      if (isOriginalInitialTemplatePermitOutcome(result, attempt.id)) {
-        // The refusal describes this invocation, not every concurrent send.
-        // Never release funding or reopen a terminal attempt on this evidence.
+      if (isOriginalInitialPreparationOutcome(result, attempt.id)) {
+        // A pre-provider refusal describes this invocation, not every concurrent
+        // send. Never release funding or reopen a terminal attempt on this evidence.
         const progress =
           await outboundWhatsAppAdmissionService.inspectInitialOutreachAdmission(
             initialScope,

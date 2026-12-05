@@ -3,7 +3,7 @@ import {
   InitialPreparationDeferred,
   isRecoverableInitialPreparation,
   isOriginalInitialTemplatePermitDeferral,
-  isOriginalInitialTemplatePermitOutcome,
+  isOriginalInitialPreparationOutcome,
 } from "../../../src/domain/initial-preparation-deferral.js";
 import { createRecoveryCapacityResumePreparationSuccessor } from "../../../src/domain/recovery-capacity-resume.js";
 import { isTargetedRecoveryWakeup } from "../../../src/services/checkout-recovery/recovery-capacity-resume-maturity.js";
@@ -53,6 +53,9 @@ describe("initial preparation deferral", () => {
     "TEMPLATE_REGISTRATION_UNAVAILABLE",
     "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
     "TEMPLATE_PROVIDER_STATUS_STALE",
+    "sender-assignment-unavailable",
+    "recipient-suppressed",
+    "checkout-lifetime-policy-unavailable",
   ])(
     "preserves only original initial template permit refusals: %s",
     (reason) => {
@@ -65,17 +68,17 @@ describe("initial preparation deferral", () => {
       expect(isOriginalInitialTemplatePermitDeferral(reason, "attempt-1")).toBe(
         true,
       );
-      expect(isOriginalInitialTemplatePermitOutcome(result, "attempt-1")).toBe(
+      expect(isOriginalInitialPreparationOutcome(result, "attempt-1")).toBe(
         true,
       );
-      expect(isOriginalInitialTemplatePermitOutcome(result, "retry_1")).toBe(
+      expect(isOriginalInitialPreparationOutcome(result, "retry_1")).toBe(
+        false,
+      );
+      expect(isOriginalInitialPreparationOutcome({ reason }, "attempt-1")).toBe(
         false,
       );
       expect(
-        isOriginalInitialTemplatePermitOutcome({ reason }, "attempt-1"),
-      ).toBe(false);
-      expect(
-        isOriginalInitialTemplatePermitOutcome(
+        isOriginalInitialPreparationOutcome(
           {
             reason,
             deliveryOutcome: { ...deliveryOutcome, stage: "preparation" },
@@ -84,7 +87,7 @@ describe("initial preparation deferral", () => {
         ),
       ).toBe(false);
       expect(
-        isOriginalInitialTemplatePermitOutcome(
+        isOriginalInitialPreparationOutcome(
           {
             reason,
             deliveryOutcome: {
@@ -96,7 +99,7 @@ describe("initial preparation deferral", () => {
         ),
       ).toBe(false);
       expect(
-        isOriginalInitialTemplatePermitOutcome(
+        isOriginalInitialPreparationOutcome(
           {
             reason,
             deliveryOutcome: {
@@ -119,6 +122,12 @@ describe("initial preparation deferral", () => {
     for (const reason of [
       "local-no-contact",
       "stored-consent-denied",
+      "stored-consent-revision-changed",
+      "woo-consent-changed",
+      "MODERATION_BLOCKED",
+      "MODERATION_REVIEW_REQUIRED",
+      "initial-credit-unavailable",
+      "woo-recovery-credit-not-reserved",
       "terminal-recovery",
       "already-admitted-or-sent",
       "recipient-retry-cooldown",
@@ -129,6 +138,47 @@ describe("initial preparation deferral", () => {
         false,
       );
     }
+  });
+
+  it("retains only the exact original initial stale moderation outcome", () => {
+    const reason = "MODERATION_ALLOWANCE_STALE";
+    const result = {
+      reason,
+      deliveryOutcome: {
+        reasonCode: reason,
+        stage: "moderation",
+        providerDispatchState: "NOT_DISPATCHED",
+      },
+    };
+    expect(isOriginalInitialPreparationOutcome(result, "attempt-1")).toBe(true);
+    expect(isOriginalInitialPreparationOutcome(result, "retry_1")).toBe(false);
+    expect(
+      isOriginalInitialPreparationOutcome(
+        { ...result, reason: "conversation-invalid" },
+        "attempt-1",
+      ),
+    ).toBe(false);
+    expect(
+      isOriginalInitialPreparationOutcome(
+        {
+          ...result,
+          deliveryOutcome: { ...result.deliveryOutcome, stage: "final_permit" },
+        },
+        "attempt-1",
+      ),
+    ).toBe(false);
+    for (const denied of ["MODERATION_BLOCKED", "MODERATION_REVIEW_REQUIRED"]) {
+      expect(
+        isOriginalInitialPreparationOutcome(
+          {
+            reason: denied,
+            deliveryOutcome: { ...result.deliveryOutcome, reasonCode: denied },
+          },
+          "attempt-1",
+        ),
+      ).toBe(false);
+    }
+    expect(new InitialPreparationDeferred(reason).reason).toBe(reason);
   });
 
   it("generates a targeted successor distinct from the active job", () => {

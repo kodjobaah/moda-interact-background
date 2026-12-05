@@ -49,6 +49,8 @@ const cases: Array<readonly [string, ...Expected[]]> = [
   ),
   ["stale-inbound-version", invalid, invalid, invalid, invalid],
   ["sender-assignment-unavailable", invalid, invalid, invalid, invalid],
+  ["recipient-suppressed", invalid, invalid, invalid, invalid],
+  ["checkout-lifetime-policy-unavailable", invalid, invalid, invalid, invalid],
 ];
 const scopes: Scope[] = [
   "general",
@@ -88,6 +90,9 @@ describe("final permit refusal compatibility", () => {
     "TEMPLATE_REGISTRATION_UNAVAILABLE",
     "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
     "TEMPLATE_PROVIDER_STATUS_STALE",
+    "sender-assignment-unavailable",
+    "recipient-suppressed",
+    "checkout-lifetime-policy-unavailable",
   ])(
     "retains only a proven original initial template refusal (%s)",
     async (reason) => {
@@ -128,7 +133,11 @@ describe("final permit refusal compatibility", () => {
     "local-no-contact",
     "terminal-recovery",
     "stored-consent-denied",
-    "sender-assignment-unavailable",
+    "stored-consent-revision-changed",
+    "woo-consent-changed",
+    "initial-credit-unavailable",
+    "woo-recovery-credit-not-reserved",
+    "MODERATION_BLOCKED",
   ])("keeps cleanup unchanged for %s", async (reason) => {
     const failPrepared = vi.fn().mockResolvedValue(undefined);
     await resolveFinalPermitRefusal(
@@ -137,6 +146,19 @@ describe("final permit refusal compatibility", () => {
       reason,
       "recovery-initial",
       undefined,
+      "attempt-1",
+    );
+    expect(failPrepared).toHaveBeenCalledExactlyOnceWith("message-1");
+  });
+
+  it("does not retain a refusal with conflicting source evidence", async () => {
+    const failPrepared = vi.fn().mockResolvedValue(undefined);
+    await resolveFinalPermitRefusal(
+      { failPrepared },
+      "message-1",
+      "sender-assignment-unavailable",
+      "recovery-initial",
+      "local-no-contact",
       "attempt-1",
     );
     expect(failPrepared).toHaveBeenCalledExactlyOnceWith("message-1");

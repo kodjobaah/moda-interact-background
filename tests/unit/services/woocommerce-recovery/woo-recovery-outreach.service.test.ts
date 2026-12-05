@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { classifyRefusal } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
 import { readFileSync } from "node:fs";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import type { RecoveryBillingAdmission } from "../../../../src/services/recovery-billing.service.js";
@@ -1638,12 +1639,22 @@ describe("late Woo original marketing admission refusal", () => {
   });
 });
 
-describe("late initial template permit refusal", () => {
-  it.each(["prepared", "held"])(
-    "preserves funding when the exact admission is %s",
-    async (kind) => {
+describe("late initial preparation refusal", () => {
+  it.each(
+    (
+      [
+        "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+        "sender-assignment-unavailable",
+        "checkout-lifetime-policy-unavailable",
+        "MODERATION_ALLOWANCE_STALE",
+      ] as const
+    ).flatMap((reason) =>
+      (["prepared", "held"] as const).map((kind) => [reason, kind] as const),
+    ),
+  )(
+    "preserves funding after %s when the exact admission is %s",
+    async (reason, kind) => {
       const f = makeFixture();
-      const reason = "TEMPLATE_PROVIDER_STATUS_UNRESOLVED";
       const message = {
         id: "message",
         conversationId: "conversation",
@@ -1661,13 +1672,12 @@ describe("late initial template permit refusal", () => {
           return {
             kind: "suppressed",
             reason,
-            deliveryOutcome: {
-              disposition: "DEFERRED",
-              stage: "final_permit",
-              reasonCode: reason,
-              providerDispatchState: "NOT_DISPATCHED",
-              nextAction: "RESUME_WHEN_ELIGIBLE",
-            },
+            deliveryOutcome: classifyRefusal(
+              reason,
+              reason === "MODERATION_ALLOWANCE_STALE"
+                ? "moderation"
+                : "final_permit",
+            ),
           };
         },
       );

@@ -174,6 +174,8 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
     "TEMPLATE_REGISTRATION_UNAVAILABLE",
     "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
     "TEMPLATE_PROVIDER_STATUS_STALE",
+    "sender-assignment-unavailable",
+    "checkout-lifetime-policy-unavailable",
   ])(
     "retains the original pending message after SQL final-fence %s without a Meta send",
     async (reason) => {
@@ -196,6 +198,40 @@ describe("ARCH-046 Woo prepared-template delivery reuses existing provider pipel
       expect(f.admitFinalSend).toHaveBeenCalledOnce();
       expect(f.sendWhatsAppTemplate).not.toHaveBeenCalled();
       expect(f.failPrepared).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["attempt-1", "retry_intent"])(
+    "retains stale moderation only for the original initial (%s)",
+    async (attemptId) => {
+      const f = harness();
+      f.moderation.requireCurrentAllowance.mockResolvedValueOnce(false);
+      const result = await f.service.sendPreparedWooInitialTemplate(
+        admission,
+        template,
+        {
+          ...wooScope,
+          attemptId,
+          idempotencyKey: `recovery-outreach:${attemptId}`,
+        },
+      );
+      expect(result).toMatchObject({
+        kind: "suppressed",
+        reason:
+          attemptId === "attempt-1"
+            ? "MODERATION_ALLOWANCE_STALE"
+            : "conversation-invalid",
+        deliveryOutcome: {
+          reasonCode: "MODERATION_ALLOWANCE_STALE",
+          stage: "moderation",
+          providerDispatchState: "NOT_DISPATCHED",
+        },
+      });
+      expect(f.admitFinalSend).not.toHaveBeenCalled();
+      expect(f.sendWhatsAppTemplate).not.toHaveBeenCalled();
+      if (attemptId === "attempt-1")
+        expect(f.failPrepared).not.toHaveBeenCalled();
+      else expect(f.failPrepared).toHaveBeenCalledExactlyOnceWith("message-1");
     },
   );
 

@@ -33,6 +33,10 @@ import {
   type LifecycleCheckout,
 } from "./fixtures/outreach-lifecycle/authority.js";
 import {
+  injectLateInitialPermitFault,
+  lateInitialPermitCases,
+} from "./fixtures/outreach-lifecycle/late-initial-permit-fault.js";
+import {
   lifecycleSender,
   prepareLifecycleTemplate,
   reserveCredit,
@@ -511,36 +515,45 @@ integration("Funded proactive outreach composite lifecycle", () => {
     30_000,
   );
 
-  it.each(platforms)(
-    "%s defers changed product identity and resumes the same funded message when valid",
-    async (platform) => {
+  it.each(lateInitialPermitCases)(
+    "%s defers %s (%s) and resumes the same funded message when valid",
+    async (platform, fault, reason) => {
       const { f, customerId } = await fixture(platform);
       const template = await prepareLifecycleTemplate(db, f, f.request, "none");
       const consent = await preflight(f);
       expect(consent.kind).toBe("allowed");
       const funding = await reserveCredit(f, f.attempt.id);
       await expectCredits(db, f.shop.id, 1, 0);
-      await db.checkoutRecovery.update({
-        where: { id: f.recovery.id },
-        data: {
-          lineItems: [{ ...f.lineItems[0], variantId: "changed-variant" }],
-        },
-      });
       const before = harness.requests.length;
-      expect(
-        await sender.send(
-          f,
-          customerId,
-          f.attempt.id,
-          "INITIAL",
-          template,
-          funding,
-          consent,
-        ),
-      ).toMatchObject({
-        kind: "suppressed",
-        reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
-      });
+      const restoreFault = await injectLateInitialPermitFault(
+        db,
+        f,
+        poolPhone,
+        fault,
+      );
+      try {
+        expect(
+          await sender.send(
+            f,
+            customerId,
+            f.attempt.id,
+            "INITIAL",
+            template,
+            funding,
+            consent,
+          ),
+        ).toMatchObject({
+          kind: "suppressed",
+          reason,
+          deliveryOutcome: {
+            reasonCode: reason,
+            stage: "final_permit",
+            providerDispatchState: "NOT_DISPATCHED",
+          },
+        });
+      } finally {
+        await restoreFault();
+      }
       const scope = {
         shopId: f.shop.id,
         recoveryId: f.recovery.id,
@@ -574,13 +587,9 @@ integration("Funded proactive outreach composite lifecycle", () => {
         where: { sourceKey: funding.sourceKey },
       });
       expect(reservation).toMatchObject({ status: "RESERVED" });
-      // Restore the authoritative facts so the original template binding is valid
-      // again. Exercise the real final permit with fresh consent and the exact
-      // original message/funding identity; this is not a scheduler execution.
-      await db.checkoutRecovery.update({
-        where: { id: f.recovery.id },
-        data: { lineItems: f.lineItems },
-      });
+      // The authoritative evidence was restored in finally. Exercise the
+      // real final permit with fresh consent and the exact original
+      // message/funding identity; this is not a scheduler execution.
       expect(
         await sender.send(
           f,

@@ -4,7 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connectionRedis } from "../../src/lib/redis.js";
 import { checkoutRecoveryService } from "../../src/services/checkout-recovery.service.js";
 import { outboundWhatsAppAdmissionService } from "../../src/services/outbound-whatsapp-admission.service.js";
-import { platforms } from "./fixtures/outreach-composite/checkout.js";
+import {
+  injectLateInitialPermitFault,
+  lateInitialPermitCases,
+} from "./fixtures/outreach-lifecycle/late-initial-permit-fault.js";
 import { expectCredits } from "./fixtures/outreach-lifecycle/authority.js";
 import {
   createInitialWorkerHarness,
@@ -38,9 +41,9 @@ integration("Initial outreach preparation continuity", () => {
     }
   }, 60_000);
 
-  it.each(platforms)(
-    "%s retains the indexed initial job and exact funding after late product drift",
-    async (platform) => {
+  it.each(lateInitialPermitCases)(
+    "%s retains the indexed initial job and exact funding after %s (%s)",
+    async (platform, fault, reason) => {
       const f = await h.seedDetected(platform);
       const scope = {
         shopId: f.shop.id,
@@ -48,6 +51,7 @@ integration("Initial outreach preparation continuity", () => {
         outreachAttemptId: f.attempt.id,
       };
       const before = h.provider.requests.length;
+      let restoreFault: (() => Promise<void>) | undefined;
       const ports = installInitialWorkerPorts({
         db,
         h,
@@ -55,12 +59,12 @@ integration("Initial outreach preparation continuity", () => {
         fault: "none",
         logo: false,
         afterAllowedModeration: async () => {
-          await db.checkoutRecovery.update({
-            where: { id: f.recovery.id },
-            data: {
-              lineItems: [{ ...f.lineItems[0]!, variantId: "changed-variant" }],
-            },
-          });
+          restoreFault = await injectLateInitialPermitFault(
+            db,
+            f,
+            h.poolPhone,
+            fault,
+          );
         },
       });
       let worker: ReturnType<typeof h.startWorker> | undefined;
@@ -76,10 +80,10 @@ integration("Initial outreach preparation continuity", () => {
         expect(sender).toHaveBeenCalledTimes(1);
         expect(await sender.mock.results[0]?.value).toMatchObject({
           kind: "suppressed",
-          reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+          reason,
           deliveryOutcome: {
             stage: "final_permit",
-            reasonCode: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+            reasonCode: reason,
             providerDispatchState: "NOT_DISPATCHED",
           },
         });
@@ -90,7 +94,7 @@ integration("Initial outreach preparation continuity", () => {
           ...(platform === "SHOPIFY"
             ? { outcome: "deferred-initial-preparation" }
             : { kind: "preparation-deferred" }),
-          reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+          reason,
           dueAtMs: expect.any(Number),
         });
         const messageId = ports.assessments[0]!;
@@ -196,7 +200,11 @@ integration("Initial outreach preparation continuity", () => {
         try {
           await worker?.close();
         } finally {
-          ports.restore();
+          try {
+            await restoreFault?.();
+          } finally {
+            ports.restore();
+          }
         }
       }
     },

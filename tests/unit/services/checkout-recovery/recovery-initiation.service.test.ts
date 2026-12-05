@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { classifyRefusal } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
 
 const mocks = vi.hoisted(() => ({
   prisma: {
@@ -1243,20 +1244,31 @@ describe("RecoveryInitiationService", () => {
     expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
   });
 
-  it.each(["prepared", "held", "confirmed"])(
-    "does not release or close an initial after a stale permit with %s evidence",
-    async (kind) => {
-      const reason = "TEMPLATE_PROVIDER_STATUS_STALE";
+  it.each(
+    (
+      [
+        "TEMPLATE_PROVIDER_STATUS_STALE",
+        "sender-assignment-unavailable",
+        "recipient-suppressed",
+        "MODERATION_ALLOWANCE_STALE",
+      ] as const
+    ).flatMap((reason) =>
+      (["prepared", "held", "confirmed"] as const).map(
+        (kind) => [reason, kind] as const,
+      ),
+    ),
+  )(
+    "does not release or close an initial after %s with %s evidence",
+    async (reason, kind) => {
       mocks.outbound.resumeInitialTemplate.mockResolvedValue({
         kind: "suppressed",
         reason,
-        deliveryOutcome: {
-          disposition: "DEFERRED",
-          reasonCode: reason,
-          providerDispatchState: "NOT_DISPATCHED",
-          stage: "final_permit",
-          nextAction: "RESUME_WHEN_ELIGIBLE",
-        },
+        deliveryOutcome: classifyRefusal(
+          reason,
+          reason === "MODERATION_ALLOWANCE_STALE"
+            ? "moderation"
+            : "final_permit",
+        ),
       });
       const message = { ...confirmedMessage, status: "PENDING", sentAt: null };
       mocks.outbound.inspectInitialOutreachAdmission

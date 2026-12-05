@@ -338,6 +338,44 @@ describe("scoped initial template diagnostics", () => {
     expect(test.database.usageEvent.deleteMany).not.toHaveBeenCalled();
   });
 
+  it.each(["attempt-1", "retry_intent-1"])(
+    "retains stale moderation only for the original Shopify initial (%s)",
+    async (attemptId) => {
+      const recoveryFence = permit();
+      const test = harness({ recoveryFence, currentAllowance: false });
+      const fail = vi.spyOn(test.service, "failPrepared");
+      await expect(
+        test.service.sendPreparedTemplate(
+          { ...admission, executionScope: "recovery" },
+          {
+            ...wooTemplate,
+            initialOutreach: {
+              shopId: "shop-1",
+              recoveryId: "recovery-1",
+              outreachAttemptId: attemptId,
+            },
+            recoveryCreditSourceKey: "fixture-credit",
+          },
+        ),
+      ).resolves.toMatchObject({
+        kind: "suppressed",
+        reason:
+          attemptId === "attempt-1"
+            ? "MODERATION_ALLOWANCE_STALE"
+            : "conversation-invalid",
+        deliveryOutcome: {
+          reasonCode: "MODERATION_ALLOWANCE_STALE",
+          stage: "moderation",
+          providerDispatchState: "NOT_DISPATCHED",
+        },
+      });
+      expect(recoveryFence.admitFinalSend).not.toHaveBeenCalled();
+      expect(test.providerMock.sendWhatsAppTemplate).not.toHaveBeenCalled();
+      if (attemptId === "attempt-1") expect(fail).not.toHaveBeenCalled();
+      else expect(fail).toHaveBeenCalledExactlyOnceWith("message-1");
+    },
+  );
+
   it.each(["preparation", "moderation"] as const)(
     "emits the original %s failure safely",
     async (stage) => {

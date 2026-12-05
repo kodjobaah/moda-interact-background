@@ -1,4 +1,5 @@
 import { isInitialRetryId } from "../../../domain/recovery-outreach-identity.js";
+import { isOriginalInitialModerationDeferral } from "../../../domain/initial-preparation-deferral.js";
 import type { RecoveryLayoutReceipt } from "../../recovery-multipart/common-layout.js";
 import {
   prepareRecoveryBrandPlan,
@@ -343,6 +344,17 @@ export async function sendPreparedTemplateInternal(
     throw error;
   }
   if (moderationRefusal) {
+    const outcome = moderationRefusal.deliveryOutcome;
+    if (
+      initial &&
+      outcome?.stage === "moderation" &&
+      outcome.providerDispatchState === "NOT_DISPATCHED" &&
+      isOriginalInitialModerationDeferral(
+        outcome.reasonCode,
+        identity.attemptId,
+      )
+    )
+      return suppressed(outcome.reasonCode, outcome.reasonCode, "moderation");
     await ctx.failPrepared(admission.messageId);
     return moderationRefusal;
   }

@@ -1,7 +1,7 @@
 import {
   InitialPreparationDeferred,
   isRecoverableInitialPreparation,
-  isOriginalInitialTemplatePermitOutcome,
+  isOriginalInitialPreparationOutcome,
 } from "../../domain/initial-preparation-deferral.js";
 import {
   isResumableInitialFundingHold,
@@ -883,7 +883,7 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             this.key(attempt.id),
           );
           if (result.kind === "suppressed") {
-            if (isOriginalInitialTemplatePermitOutcome(result, attempt.id)) {
+            if (isOriginalInitialPreparationOutcome(result, attempt.id)) {
               if (
                 !message ||
                 !(await this.isPreparedAdmission(fresh, attempt, message.id))
