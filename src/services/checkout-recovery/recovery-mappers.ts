@@ -5,6 +5,7 @@ import {
   canonicaliseLanguageTag,
   normalizeCountryCode,
   normalizeTimeZone,
+  resolveModaConfigurationLocale,
   type InternationalContext,
 } from "@modainteract/moda-interact-shared/internationalization";
 
@@ -27,14 +28,33 @@ export function resolveRecoveryInternationalContext(
     currencyCode: null,
     timeZone: null,
   };
-  const languageTag = safelyNormalize(
-    merchantDefaults?.defaultLanguageTag,
-    canonicaliseLanguageTag,
-  );
+  const customerLanguage = [
+    currentContext.languageTag,
+    eventContext?.languageSource === "shopify"
+      ? eventContext.languageTag
+      : null,
+  ]
+    .map((value) => safelyNormalize(value, canonicaliseLanguageTag))
+    .find(
+      (tag) =>
+        tag &&
+        (resolveModaConfigurationLocale(tag) !== "en" ||
+          new Intl.Locale(tag).language === "en"),
+    );
+  const languageTag =
+    customerLanguage ??
+    safelyNormalize(
+      merchantDefaults?.defaultLanguageTag,
+      canonicaliseLanguageTag,
+    );
 
   return {
     languageTag,
-    languageSource: languageTag ? "merchant-default" : null,
+    languageSource: customerLanguage
+      ? "shopify"
+      : languageTag
+        ? "merchant-default"
+        : null,
     countryCode:
       currentContext.countryCode ??
       eventContext?.countryCode ??

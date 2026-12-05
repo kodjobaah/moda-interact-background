@@ -1,3 +1,4 @@
+import { customerOutreachLocale } from "./customer-outreach-locale.js";
 import {
   initialOutreachRecoveryStateAllowed,
   isInitialOutreachIdentity,
@@ -174,6 +175,9 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
             lastExternalActivityAt: true,
             expiredAt: true,
             customer: { select: { firstName: true } },
+            conversation: {
+              select: { languageTag: true, languageSource: true },
+            },
             shop: {
               select: {
                 id: true,
@@ -288,7 +292,7 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         selection: { kind: "TEXT_ONLY" },
         promotionTarget: "CHECKOUT",
         offerPresentation: "NO_OFFER",
-        conversationLanguageTag: null,
+        conversationLanguageTag: customerOutreachLocale(recovery.conversation),
         merchantLanguageTag: recovery.shop.defaultLanguageTag,
         customerFirstName: recovery.customer?.firstName ?? null,
         shopName: { shopId: recovery.shop.id, value: recovery.shop.domain },

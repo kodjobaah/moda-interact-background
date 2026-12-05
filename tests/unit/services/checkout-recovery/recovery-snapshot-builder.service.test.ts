@@ -123,8 +123,8 @@ describe("RecoverySnapshotBuilderService", () => {
       checkoutUrl: checkout.abandonedCheckoutUrl,
       completedAt: checkout.completedAt,
       internationalContext: {
-        languageTag: "pt-BR",
-        languageSource: "merchant-default",
+        languageTag: "de-DE",
+        languageSource: "shopify",
         countryCode: "GB",
         currencyCode: "GBP",
         timeZone: "Europe/London",
@@ -144,7 +144,7 @@ describe("RecoverySnapshotBuilderService", () => {
     });
   });
 
-  it("preserves event-before-merchant fallbacks and merchant-only language", () => {
+  it("uses the current shopper language ahead of the webhook locale", () => {
     const resolved = resolveRecoveryInternationalContext(
       candidate,
       {
@@ -165,12 +165,38 @@ describe("RecoverySnapshotBuilderService", () => {
     );
 
     expect(resolved).toEqual({
-      languageTag: "en-GB",
-      languageSource: "merchant-default",
+      languageTag: "it-IT",
+      languageSource: "shopify",
       countryCode: "CA",
       currencyCode: "CAD",
       timeZone: "America/Toronto",
     });
+  });
+
+  it("uses the French checkout locale when the customer profile locale is unsupported", () => {
+    expect(
+      resolveRecoveryInternationalContext(
+        {
+          ...candidate,
+          internationalContext: {
+            ...candidate.internationalContext!,
+            languageTag: "fr-BE",
+          },
+        },
+        {
+          ...checkout,
+          internationalContext: {
+            ...checkout.internationalContext,
+            languageTag: "zu-ZA",
+          },
+        },
+        {
+          defaultLanguageTag: "en-GB",
+          defaultCountryCode: "GB",
+          defaultTimeZone: "Europe/London",
+        },
+      ),
+    ).toMatchObject({ languageTag: "fr-BE", languageSource: "shopify" });
   });
 
   it("uses normalized merchant defaults only after current and event context", () => {

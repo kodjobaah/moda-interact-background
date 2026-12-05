@@ -110,7 +110,10 @@ describe("ConversationService language persistence", () => {
       });
 
       expect(create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ createdAt: occurredAt, processableAt: receivedAt }),
+        data: expect.objectContaining({
+          createdAt: occurredAt,
+          processableAt: receivedAt,
+        }),
       });
       expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
         create.mock.invocationCallOrder[0]!,
@@ -930,10 +933,10 @@ describe("ConversationService turn state", () => {
 
 describe("A1 shop language recovery initialization", () => {
   it.each(["en-GB", "fr"])(
-    "initializes %s from shared Shop context without ShopSettings",
-    async (languageTag) => {
+    "uses the French Shopify locale ahead of merchant language %s",
+    async (merchantLanguageTag) => {
       prismaMock.checkoutRecovery.findUniqueOrThrow.mockResolvedValue({
-        shop: { id: "shop-1", defaultLanguageTag: languageTag },
+        shop: { id: "shop-1", defaultLanguageTag: merchantLanguageTag },
       });
       prismaMock.conversation.upsert.mockClear();
       await new ConversationService().getOrCreateRecoveryConversation(
@@ -958,8 +961,8 @@ describe("A1 shop language recovery initialization", () => {
           shopId: "shop-1",
           checkoutRecoveryId: "recovery-1",
           type: "RECOVERY",
-          languageTag,
-          languageSource: "MERCHANT_DEFAULT",
+          languageTag: "fr-FR",
+          languageSource: "SHOPIFY",
           countryCode: "FR",
           currencyCode: "GBP",
           timeZone: "Europe/London",

@@ -679,6 +679,14 @@ export class ConversationService {
     const language = this.languageService.resolveInitialLanguage({
       currentLanguageTag: null,
       currentLanguageSource: null,
+      explicitLanguageTag:
+        internationalContext?.languageSource === "customer-explicit"
+          ? internationalContext.languageTag
+          : null,
+      shopifyLanguageTag:
+        internationalContext?.languageSource === "shopify"
+          ? internationalContext.languageTag
+          : null,
       merchantLanguageTag: recovery.shop.defaultLanguageTag ?? null,
     });
     return prisma.conversation.upsert({

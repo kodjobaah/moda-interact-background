@@ -480,6 +480,29 @@ function createRealPreparer(
 beforeEach(() => vi.clearAllMocks());
 
 describe("ARCH-047 shared automated recovery offer/template coordinator", () => {
+  it("uses the stored Shopify locale for initial recovery outreach", async () => {
+    const conversation = {
+      id: "conversation-1",
+      languageTag: "fr-BE",
+      languageSource: "SHOPIFY",
+    };
+    const f = fixture({ ...recovered, conversation });
+    const result = await f.service.prepare({
+      shopId: "shop-1",
+      recoveryId: "recovery-1",
+      stage: "INITIAL",
+      policy: policy as never,
+      conversationLanguageTag: null,
+    });
+    expect(result.kind).toBe("prepared");
+    expect(f.preparer.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationLanguageTag: "fr-BE",
+        merchantLanguageTag: "en-GB",
+      }),
+    );
+  });
+
   it("uses the shop default on sequence one and passes immutable prepared body through unchanged", async () => {
     const f = fixture();
     const result = await f.service.prepare({

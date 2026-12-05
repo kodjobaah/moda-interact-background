@@ -585,6 +585,41 @@ describe("ARCH-047 BACKGROUND-001: reusable, read-only recovery template prepara
     });
   });
 
+  it("selects French TEXT ahead of merchant English IMAGE for a Belgian French locale", async () => {
+    const englishImage = fixture({
+      stage: "FOLLOW_UP",
+      components: [
+        { type: "HEADER", format: "IMAGE" },
+        { type: "BODY", text: "Hello" },
+      ],
+      bindings: {
+        schemaVersion: 1,
+        headerMediaRole: "LOGO",
+        header: [],
+        body: [],
+        buttons: [],
+      },
+    });
+    const frenchText = fixture({
+      stage: "FOLLOW_UP",
+      language: "fr",
+      languageCode: "fr_FR",
+      components: [{ type: "BODY", text: "Bonjour" }],
+      bindings: { header: [], body: [], buttons: [] },
+      variant: { id: "variant-fr" },
+    });
+    const { service } = setup([englishImage, frenchText]);
+    expect(
+      await service.prepare(
+        input({ stage: "FOLLOW_UP", conversationLanguageTag: "fr-BE" }),
+      ),
+    ).toMatchObject({
+      outcome: "prepared",
+      canonicalLanguageTag: "fr",
+      selectionSource: "base",
+    });
+  });
+
   it("uses merchant default, then only explicit platform fallback", async () => {
     const { service } = setup([fixture()]);
     expect(

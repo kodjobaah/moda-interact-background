@@ -1,3 +1,4 @@
+import { customerOutreachLocale } from "./customer-outreach-locale.js";
 import { OPTIONAL_ENRICHMENT_FALLBACK } from "../../agents/initial-outreach-neutral-evaluation.js";
 import { merchantFollowUpOfferService } from "../recovery-offers/merchant-follow-up-offer.service.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
@@ -534,7 +535,9 @@ export class AutomatedRecoveryTemplateService {
               defaultLanguageTag: true,
             },
           },
-          conversation: { select: { id: true } },
+          conversation: {
+            select: { id: true, languageTag: true, languageSource: true },
+          },
           outreachAttempts: { select: recoveryOutreachIdentitySelect },
         },
       });
@@ -966,7 +969,10 @@ export class AutomatedRecoveryTemplateService {
         offerPresentation,
         promotionTarget,
         conversationLanguageTag:
-          input.stage === "INITIAL" ? null : input.conversationLanguageTag,
+          input.stage === "INITIAL"
+            ? customerOutreachLocale(recovery.conversation)
+            : (input.conversationLanguageTag ??
+              customerOutreachLocale(recovery.conversation)),
         merchantLanguageTag: recovery.shop.defaultLanguageTag,
         customerFirstName:
           input.customerFirstName ?? recovery.customer?.firstName ?? null,

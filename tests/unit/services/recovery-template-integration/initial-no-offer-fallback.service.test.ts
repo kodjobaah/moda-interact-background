@@ -73,6 +73,7 @@ function fixture(log = { warn: vi.fn(), error: vi.fn() }) {
     lastExternalActivityAt: new Date(now.getTime() - 60_000),
     expiredAt: null,
     customer: { firstName: "Alice" },
+    conversation: { languageTag: "fr-BE", languageSource: "SHOPIFY" },
     shop: {
       id: "shop-1",
       domain: "shop.test",
@@ -189,6 +190,7 @@ describe("InitialNoOfferFallbackService", () => {
           selection: { kind: "TEXT_ONLY" },
           promotionTarget: "CHECKOUT",
           offerPresentation: "NO_OFFER",
+          conversationLanguageTag: "fr-BE",
           merchantLanguageTag: "en-GB",
           customerFirstName: "Alice",
           shopName: { shopId: "shop-1", value: "shop.test" },

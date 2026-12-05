@@ -233,6 +233,21 @@ export class RecoveryTemplatePreparer {
         imageSelectionFailure = selected.reason;
         selected = select("TEXT");
         selectedFormat = "TEXT";
+      } else if (
+        automatic &&
+        selected.outcome === "selected" &&
+        selected.value.selectionSource === "merchant-fallback" &&
+        input.conversationLanguageTag
+      ) {
+        const text = select("TEXT");
+        if (
+          text.outcome === "selected" &&
+          (text.value.selectionSource === "exact" ||
+            text.value.selectionSource === "base")
+        ) {
+          selected = text;
+          selectedFormat = "TEXT";
+        }
       }
       if (selected.outcome === "unavailable")
         return unavailable(selected.reason);
