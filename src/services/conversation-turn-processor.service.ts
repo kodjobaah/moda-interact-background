@@ -47,6 +47,8 @@ import {
   temporaryShopDenial,
 } from "./conversation-ai-delay/response-deferral.js";
 import type { AgentTurnIdentity } from "./outbound-whatsapp-admission/agent-turn-receipt.js";
+import type { PreparedAgentTurnIdentity } from "./outbound-whatsapp-admission/prepared-agent-text.js";
+import { agentTextRecipientDigest } from "./conversation-delivery-plan.js";
 import type { ShopExecutionDenialReason } from "./shop-execution-eligibility.service.js";
 
 export const PROCESSING_LEASE_MS = 120_000;
@@ -122,6 +124,9 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
     hasConfirmedAgentTurnReceipt?: (
       input: AgentTurnIdentity,
     ) => Promise<boolean>;
+    resumePreparedAgentTurn?: (
+      input: PreparedAgentTurnIdentity,
+    ) => Promise<OutboundAdmissionResult | null>;
     reserve: (input: {
       shopId: string;
       conversationId: string;
@@ -143,6 +148,7 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
         expectedControlRevision?: number;
         expectedInboundVersion?: number;
         productContextUpdate?: CommerceConversationProductContext;
+        agentTextReplay?: import("./conversation-delivery-plan.js").AgentTextReplayIdentity;
       },
     ) => Promise<OutboundAdmissionResult>;
     sendPreparedConversation?: (
@@ -160,6 +166,7 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
         expectedControlRevision?: number;
         expectedInboundVersion?: number;
         productContextUpdate?: CommerceConversationProductContext;
+        agentTextReplay?: import("./conversation-delivery-plan.js").AgentTextReplayIdentity;
       },
     ) => Promise<OutboundAdmissionResult>;
     failPrepared: (messageId: string) => Promise<void>;
@@ -483,6 +490,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         prepareRecoveryFooter?: true;
         recoveryShopHeader?: RecoveryShopHeaderReceipt;
         productContextUpdate?: CommerceConversationProductContext;
+        agentTextReplay?: import("./conversation-delivery-plan.js").AgentTextReplayIdentity;
         compositeReceipt?: import("./recovery-multipart/composite.js").CompositeReceipt;
         commonLayout?: import("./recovery-multipart/common-layout.js").CommonLayoutReceipt;
         multipartPlan?: import("@modainteract/moda-interact-shared/commerce/presentation").RecoveryCompositeMultipartDeliveryPlanV2;
@@ -490,7 +498,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         deliveryPlan?: import("@modainteract/moda-interact-shared/commerce/presentation").ConversationMediaDeliveryPlan;
         presentationReceipt?: import("./conversation-delivery-plan.js").ConversationDeliveryReceipt;
       },
-    ) => {
+    ): Promise<OutboundAdmissionResult> => {
       if (!(await checkControl("before-provider", input.shopId))) {
         await failPrepared(input.messageId);
         return { kind: "suppressed", reason: "conversation-invalid" } as const;
@@ -773,15 +781,63 @@ export class ConversationTurnProcessor<TContext, TResult> {
           return;
         }
         if (reserved.reason === "duplicate") {
-          const confirmed =
-            await this.dependencies.admission.hasConfirmedAgentTurnReceipt?.({
-              shopId: loaded.shopId,
-              conversationId,
-              observedVersion,
-            });
+          const identity = {
+            shopId: loaded.shopId,
+            conversationId,
+            observedVersion,
+          };
+          let confirmed =
+            await this.dependencies.admission.hasConfirmedAgentTurnReceipt?.(
+              identity,
+            );
           if (!confirmed) {
-            await deferOwnedTurn("agent-admission-receipt-unconfirmed");
-            return;
+            const revision = controlRevision ?? state.controlRevision;
+            if (
+              loaded.checkoutRecoveryId === null &&
+              state.controlMode === "AI" &&
+              Number.isSafeInteger(revision) &&
+              this.dependencies.admission.resumePreparedAgentTurn &&
+              (await checkControl("before-provider", loaded.shopId)) &&
+              !(await this.dependencies.conversation.hasChanged(
+                conversationId,
+                observedVersion,
+              ))
+            ) {
+              providerSendAttempted = true;
+              const resumed =
+                await this.dependencies.admission.resumePreparedAgentTurn({
+                  ...identity,
+                  expectedControlRevision: revision,
+                  claimedAt: now,
+                  checkoutRecoveryId: loaded.checkoutRecoveryId,
+                  to: loaded.to,
+                });
+              confirmed =
+                await this.dependencies.admission.hasConfirmedAgentTurnReceipt?.(
+                  identity,
+                );
+              if (
+                !confirmed &&
+                resumed?.kind === "suppressed" &&
+                resumed.deliveryOutcome?.providerDispatchState ===
+                  "NOT_DISPATCHED" &&
+                (resumed.deliveryOutcome.disposition === "PROHIBITED" ||
+                  resumed.deliveryOutcome.disposition === "SUPERSEDED")
+              ) {
+                await completeOwnedTurn();
+                return;
+              }
+              if (!confirmed) {
+                await deferOwnedTurn(
+                  resumed?.deliveryOutcome?.reasonCode ??
+                    "agent-admission-receipt-unconfirmed",
+                );
+                return;
+              }
+            } else {
+              await deferOwnedTurn("agent-admission-receipt-unconfirmed");
+              return;
+            }
           }
         }
         await completeOwnedTurn();
@@ -1112,6 +1168,32 @@ export class ConversationTurnProcessor<TContext, TResult> {
             : agentResult.productContextUpdate
           : undefined;
 
+      const agentTextReplay:
+        | import("./conversation-delivery-plan.js").AgentTextReplayIdentity
+        | undefined =
+        !productContextUpdate &&
+        !composed.commonLayout &&
+        !composed.multipartPlan &&
+        this.dependencies.admission.resumePreparedAgentTurn &&
+        !composed.presentedPairs?.length &&
+        !composed.recoveryShopHeader &&
+        loaded.checkoutRecoveryId === null &&
+        (!composed.deliveryPlan || composed.deliveryPlan.kind === "TEXT") &&
+        state.controlMode === "AI" &&
+        Number.isSafeInteger(controlRevision ?? state.controlRevision)
+          ? {
+              recoveryId: null,
+              recipientDigest: agentTextRecipientDigest(loaded.to),
+              receipt: {
+                shopId: loaded.shopId,
+                conversationId,
+                messageId: reserved.messageId,
+                inboundVersion: observedVersion,
+                controlRevision: controlRevision ?? state.controlRevision,
+                firstPair: null,
+              },
+            }
+          : undefined;
       const deliveryResult = await sendPreparedText({
         ...reserved,
         to: loaded.to,
@@ -1153,7 +1235,22 @@ export class ConversationTurnProcessor<TContext, TResult> {
             }
           : {}),
         ...(productContextUpdate ? { productContextUpdate } : {}),
+        ...(agentTextReplay ? { agentTextReplay } : {}),
       });
+      if (
+        agentTextReplay &&
+        deliveryResult.kind === "suppressed" &&
+        (deliveryResult.reason === "duplicate" ||
+          deliveryResult.deliveryOutcome?.disposition === "RECONCILE") &&
+        !(await this.dependencies.admission.hasConfirmedAgentTurnReceipt?.({
+          shopId: loaded.shopId,
+          conversationId,
+          observedVersion,
+        }))
+      ) {
+        await deferOwnedTurn("agent-admission-receipt-unconfirmed");
+        return;
+      }
       if (
         await deferAgentDelivery(
           deliveryResult,

@@ -105,6 +105,55 @@ export function registerResponseDeferralCases({
     },
   );
   it.each([false, true])(
+    "resumes a duplicate without generating or completing without receipt (confirmed=%s)",
+    async (confirmed) => {
+      const t = harness();
+      t.conversation.getTurnState.mockResolvedValue({
+        inboundVersion: 3,
+        lastProcessedVersion: 0,
+        lastInboundAt: new Date("2026-09-08T12:00:03Z"),
+        pendingTurnStartedAt: new Date("2026-09-08T12:00:00Z"),
+        pendingAiNotBeforeAt: null,
+        pendingAiControlRevision: null,
+        controlMode: "AI",
+        controlRevision: 4,
+        processingInboundVersion: null,
+        processingStartedAt: null,
+      });
+      t.admission.reserve.mockResolvedValue({
+        kind: "suppressed",
+        reason: "duplicate",
+      });
+      t.admission.hasConfirmedAgentTurnReceipt
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(confirmed);
+      t.admission.resumePreparedAgentTurn.mockResolvedValue({
+        kind: "admitted",
+        shopId: "shop-1",
+        conversationId: job.conversationId,
+        messageId: "original-message",
+        terminal: false,
+      });
+      await t.processor.process(job);
+      expect(t.admission.resumePreparedAgentTurn).toHaveBeenCalledOnce();
+      expect(t.admission.resumePreparedAgentTurn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ...job,
+          expectedControlRevision: 4,
+          checkoutRecoveryId: null,
+          to: t.loaded.to,
+          claimedAt: expect.any(Date),
+        }),
+      );
+      expect(t.runAgent).not.toHaveBeenCalled();
+      expect(t.admission.sendPreparedText).not.toHaveBeenCalled();
+      expect(t.admission.reserve).toHaveBeenCalledOnce();
+      expect(t.admission.failPrepared).not.toHaveBeenCalled();
+      if (confirmed) expect(t.conversation.completeTurn).toHaveBeenCalledOnce();
+      else expectPending(t);
+    },
+  );
+  it.each([false, true])(
     "defers known outbound moderation retries (terminal=%s)",
     async (terminal) => {
       const t = harness();

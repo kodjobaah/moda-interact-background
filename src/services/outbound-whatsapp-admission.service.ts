@@ -2,6 +2,7 @@ import {
   hasConfirmedAgentTurnReceipt,
   type AgentTurnIdentity,
 } from "./outbound-whatsapp-admission/agent-turn-receipt.js";
+import type { PreparedAgentTurnIdentity } from "./outbound-whatsapp-admission/prepared-agent-text.js";
 import type { PreparedTemplateInput } from "./outbound-whatsapp-admission/outbound-message-delivery/contracts.js";
 import { inspectPreparedScheduledFollowUp } from "./recovery-allowance/prepared-scheduled-follow-up.js";
 import { suppressed } from "./outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
@@ -117,6 +118,13 @@ export class OutboundWhatsAppAdmissionService {
 
   hasConfirmedAgentTurnReceipt(input: AgentTurnIdentity): Promise<boolean> {
     return hasConfirmedAgentTurnReceipt(this.database, input);
+  }
+
+  async resumePreparedAgentTurn(
+    input: PreparedAgentTurnIdentity,
+  ): Promise<OutboundAdmissionResult | null> {
+    const prepared = await this.reservation.inspectPreparedAgentTurn(input);
+    return prepared ? this.delivery.sendPreparedConversation(prepared) : null;
   }
 
   async findExistingAdmission(idempotencyKey: string) {
@@ -322,6 +330,7 @@ export class OutboundWhatsAppAdmissionService {
       prepareRecoveryFooter?: true;
       recoveryShopHeader?: RecoveryShopHeaderReceipt;
       productContextUpdate?: CommerceConversationProductContext;
+      agentTextReplay?: import("./conversation-delivery-plan.js").AgentTextReplayIdentity;
     },
   ): Promise<OutboundAdmissionResult> {
     return this.delivery.sendPreparedText(input);
@@ -341,6 +350,7 @@ export class OutboundWhatsAppAdmissionService {
       prepareRecoveryFooter?: true;
       recoveryShopHeader?: RecoveryShopHeaderReceipt;
       productContextUpdate?: CommerceConversationProductContext;
+      agentTextReplay?: import("./conversation-delivery-plan.js").AgentTextReplayIdentity;
     },
   ): Promise<OutboundAdmissionResult> {
     return this.delivery.sendPreparedConversation(input);

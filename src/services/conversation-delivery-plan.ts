@@ -228,7 +228,10 @@ export function readPersistedConversationPlan(value: unknown): {
   plan: ConversationMediaDeliveryPlan;
   brand?: FrozenBrandMediaEnvelope;
   common?: FrozenCommonText;
+  agentText?: AgentTextReplayIdentity;
 } | null {
+  const agentText = readFrozenAgentText(value);
+  if (agentText) return agentText;
   const common = readFrozenCommonText(value);
   if (common) return { plan: common.plan, common };
   const brand = readFrozenBrandMedia(value);
@@ -304,4 +307,86 @@ export function freezeCommonText(
   });
   if (!result) throw new Error("INVALID_COMMON_TEXT_PREPARATION");
   return result;
+}
+
+/** Standalone single-text AI preparations with no separate context proposal.
+ * Recovery wrappers need their own complete checkout/footer evidence. */
+export type AgentTextReplayIdentity = {
+  receipt: ConversationDeliveryReceipt;
+  recoveryId: null;
+  recipientDigest: string;
+};
+
+export const agentTextRecipientDigest = (recipient: string): string =>
+  hash(recipient);
+
+type FrozenAgentText = {
+  plan: Extract<ConversationMediaDeliveryPlan, { kind: "TEXT" }>;
+  agentText: AgentTextReplayIdentity;
+};
+
+export function readFrozenAgentText(value: unknown): FrozenAgentText | null {
+  if (
+    !record(value) ||
+    !exact(value, [
+      "schemaVersion",
+      "kind",
+      "identity",
+      "presentation",
+      "digest",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    value.kind !== "AGENT_TEXT_REPLAY" ||
+    !record(value.identity) ||
+    !exact(value.identity, ["receipt", "recoveryId", "recipientDigest"])
+  )
+    return null;
+  const raw = readBrandPreparationReceipt(value.identity.receipt);
+  const receipt = raw && asMessageDeliveryReceipt(raw);
+  const recoveryId = value.identity.recoveryId;
+  const recipientDigest = value.identity.recipientDigest;
+  if (
+    !receipt ||
+    receipt.firstPair !== null ||
+    recoveryId !== null ||
+    typeof recipientDigest !== "string" ||
+    !/^[a-f0-9]{64}$/.test(recipientDigest)
+  )
+    return null;
+  const parsed = ConversationMediaDeliveryPlanSchema.safeParse(
+    value.presentation,
+  );
+  const plan =
+    parsed.success && parsed.data.kind === "TEXT" ? parsed.data : null;
+  if (
+    !plan ||
+    !plan.body.trim() ||
+    value.digest !== hash(canonicalJson([value.identity, value.presentation]))
+  )
+    return null;
+  return {
+    plan,
+    agentText: { receipt, recoveryId, recipientDigest },
+  };
+}
+
+export function freezeAgentText(
+  identity: AgentTextReplayIdentity,
+  presentation: unknown,
+) {
+  const stored = {
+    receipt: messageBrandReceipt(identity.receipt),
+    recoveryId: identity.recoveryId,
+    recipientDigest: identity.recipientDigest,
+  };
+  const envelope = {
+    schemaVersion: 1,
+    kind: "AGENT_TEXT_REPLAY",
+    identity: stored,
+    presentation,
+    digest: hash(canonicalJson([stored, presentation])),
+  };
+  if (!readFrozenAgentText(envelope))
+    throw new Error("INVALID_AGENT_TEXT_PREPARATION");
+  return envelope;
 }

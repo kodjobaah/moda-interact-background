@@ -169,6 +169,7 @@ export class OutboundMessageDeliveryService {
     receipt?: ConversationDeliveryReceipt,
     recoveryShopHeader?: RecoveryLayoutReceipt,
     policy?: import("../conversation-brand-media.js").BrandMediaPolicyRef,
+    agentTextReplay?: import("../conversation-delivery-plan.js").AgentTextReplayIdentity,
   ): Promise<boolean> {
     return prepareUnadmittedContent(
       { database: this.database },
@@ -179,6 +180,7 @@ export class OutboundMessageDeliveryService {
       receipt,
       recoveryShopHeader,
       policy,
+      ...(agentTextReplay ? ([agentTextReplay] as const) : []),
     );
   }
 }

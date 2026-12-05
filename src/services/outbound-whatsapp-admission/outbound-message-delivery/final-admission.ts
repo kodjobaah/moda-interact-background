@@ -19,6 +19,7 @@ import { resolveFinalPermitRefusal } from "./final-permit-outcome.js";
 export async function revalidateBeforeProvider(
   ctx: Pick<DeliveryContext, "executionEligibility" | "failPrepared">,
   admission: AdmittedOutbound,
+  retainPreparedAgentText = false,
 ): Promise<Extract<OutboundAdmissionResult, { kind: "suppressed" }> | null> {
   const execution =
     admission.executionScope === "recovery"
@@ -30,7 +31,11 @@ export async function revalidateBeforeProvider(
       : await ctx.executionEligibility.evaluate(admission.shopId);
   if (execution.allowed) return null;
 
-  await ctx.failPrepared(admission.messageId);
+  if (
+    !retainPreparedAgentText ||
+    !["SUBSCRIPTION_FROZEN", "SYNC_ERROR"].includes(execution.reason)
+  )
+    await ctx.failPrepared(admission.messageId);
   return suppressed(
     suppressionReason(execution.reason),
     execution.reason,
@@ -118,6 +123,15 @@ export async function fenceProviderSend(
     });
     if (permit.kind === "admitted")
       return { kind: "sender", sender: permit.sender };
+    if (
+      input.agentTextReplay &&
+      permit.sourceReasonCode === "sender-assignment-unavailable"
+    )
+      return suppressed(
+        "conversation-invalid",
+        permit.sourceReasonCode,
+        "final_permit",
+      );
     return resolveFinalPermitRefusal(
       ctx,
       input.messageId,

@@ -65,6 +65,7 @@ export type PreparedTextInput = AdmittedOutbound & {
   expectedControlRevision?: number;
   expectedInboundVersion?: number;
   productContextUpdate?: CommerceConversationProductContext;
+  agentTextReplay?: import("../../conversation-delivery-plan.js").AgentTextReplayIdentity;
 };
 
 export type PreparedConversationInput = PreparedTextInput & {
@@ -107,6 +108,7 @@ export type FenceProviderInput = {
     registration?: import("../../recovery-template-integration/final-template-registration.service.js").FinalTemplateIdentity;
   };
   deliveryKind: "TEXT" | "IMAGE" | "TEMPLATE";
+  agentTextReplay?: import("../../conversation-delivery-plan.js").AgentTextReplayIdentity;
   brandMediaPolicy?: import("../../conversation-brand-media.js").BrandMediaPolicyRef;
   deliveryPlan?: ConversationMediaDeliveryPlan;
   presentationReceipt?: ConversationDeliveryReceipt;

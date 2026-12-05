@@ -1,5 +1,8 @@
 import {
   freezeCommonText,
+  freezeAgentText,
+  readFrozenAgentText,
+  type AgentTextReplayIdentity,
   freezeBrandMedia,
   readPersistedConversationPlan,
   messageBrandReceipt,
@@ -25,6 +28,7 @@ export async function frozenPending(
       body: string;
       plan?: ConversationMediaDeliveryPlan;
       receipt?: ConversationDeliveryReceipt;
+      agentText?: AgentTextReplayIdentity;
       header?: RecoveryLayoutReceipt;
       policy?: import("../../conversation-brand-media.js").BrandMediaPolicyRef;
     }
@@ -59,9 +63,9 @@ export async function frozenPending(
     const persisted = parsed.brand ?? parsed.common;
     const receipt = persisted
       ? asMessageDeliveryReceipt(persisted.receipt)
-      : null;
+      : (parsed.agentText?.receipt ?? null);
     if (
-      persisted &&
+      (persisted || parsed.agentText) &&
       (!receipt ||
         receipt.shopId !== admission.shopId ||
         receipt.conversationId !== admission.conversationId ||
@@ -72,6 +76,7 @@ export async function frozenPending(
       body: row.content,
       plan: parsed.plan,
       ...(receipt ? { receipt } : {}),
+      ...(parsed.agentText ? { agentText: parsed.agentText } : {}),
       ...(persisted
         ? {
             header: persisted.recoveryShopHeader,
@@ -123,6 +128,7 @@ export async function prepareUnadmittedContent(
   receipt?: ConversationDeliveryReceipt,
   recoveryShopHeader?: RecoveryLayoutReceipt,
   policy?: import("../../conversation-brand-media.js").BrandMediaPolicyRef,
+  agentTextReplay?: AgentTextReplayIdentity,
 ): Promise<boolean> {
   if (
     plan?.kind === "BRAND_IMAGE" &&
@@ -183,6 +189,26 @@ export async function prepareUnadmittedContent(
           row.content !== content)
       )
         return false;
+      const existingReplay = readFrozenAgentText(row.outboundPresentation);
+      if (
+        existingReplay &&
+        canonicalJson(existingReplay.agentText) !==
+          canonicalJson(agentTextReplay ?? null)
+      )
+        return false;
+      if (
+        agentTextReplay &&
+        (row.senderType !== "AGENT" ||
+          plan.kind !== "TEXT" ||
+          !receipt ||
+          canonicalJson(receipt) !== canonicalJson(agentTextReplay.receipt) ||
+          !scope ||
+          receipt.shopId !== scope.shopId ||
+          receipt.conversationId !== scope.conversationId ||
+          receipt.messageId !== messageId ||
+          (row.outboundPresentation !== null && !existingReplay))
+      )
+        return false;
       const persisted =
         plan.kind === "BRAND_IMAGE"
           ? freezeBrandMedia(
@@ -210,7 +236,9 @@ export async function prepareUnadmittedContent(
         where: { id: messageId },
         data: {
           content,
-          outboundPresentation: persisted as unknown as Prisma.InputJsonValue,
+          outboundPresentation: (agentTextReplay
+            ? freezeAgentText(agentTextReplay, persisted)
+            : persisted) as unknown as Prisma.InputJsonValue,
         },
       });
       return true;

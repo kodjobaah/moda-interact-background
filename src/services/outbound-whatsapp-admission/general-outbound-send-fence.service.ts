@@ -5,6 +5,8 @@ import {
 import type { WhatsAppSenderIdentity } from "../../integration/whatsapp/types.js";
 import {
   sameConversationPlan,
+  readFrozenAgentText,
+  agentTextRecipientDigest,
   validConversationPlan,
   matchesConversationReceipt,
   type ConversationDeliveryReceipt,
@@ -162,6 +164,20 @@ export class GeneralOutboundSendFenceService {
             sourceReasonCode: "GENERAL_PREPARED_CONTENT_CHANGED",
           };
 
+        const replay = readFrozenAgentText(messages[0]!.outboundPresentation);
+        if (
+          replay &&
+          (!input.deliveryPlan ||
+            replay.agentText.recoveryId !== null ||
+            replay.agentText.recipientDigest !==
+              agentTextRecipientDigest(input.recipient) ||
+            !matchesConversationReceipt(replay.agentText.receipt, input))
+        )
+          return {
+            kind: "suppressed",
+            reason: "invalid-scope",
+            sourceReasonCode: "invalid-presentation",
+          };
         if (
           input.deliveryPlan &&
           (messages[0]!.senderType !== "AGENT" ||

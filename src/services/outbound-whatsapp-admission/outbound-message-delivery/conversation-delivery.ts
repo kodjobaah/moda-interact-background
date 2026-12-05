@@ -2,6 +2,7 @@ import {
   freezeBrandMedia,
   messageBrandReceipt,
   validConversationPlan,
+  agentTextRecipientDigest,
   matchesConversationReceipt,
 } from "../../conversation-delivery-plan.js";
 import {
@@ -72,6 +73,7 @@ export async function sendPreparedConversation(
     presentationReceipt,
     prepareRecoveryFooter,
     recoveryShopHeader,
+    agentTextReplay,
   }: PreparedConversationInput,
 ): Promise<OutboundAdmissionResult> {
   let outboundText = terminal ? TERMINAL_MESSAGE : text;
@@ -158,20 +160,29 @@ export async function sendPreparedConversation(
       return suppressed("conversation-invalid", decision.reason, "preparation");
     }
   }
-  const suppression = await revalidateBeforeProvider(ctx, {
-    kind: "admitted",
-    shopId,
-    messageId,
-    conversationId,
-    terminal,
-    executionScope,
-  });
+  const scope = { shopId, conversationId, messageId };
+  const existingReplay = agentTextReplay
+    ? await frozenPending(ctx, scope)
+    : null;
+  const retainPreparedAgentText =
+    existingReplay !== null &&
+    existingReplay !== "INVALID" &&
+    !!existingReplay.agentText &&
+    canonicalJson(existingReplay.agentText) === canonicalJson(agentTextReplay);
+  const suppression = await revalidateBeforeProvider(
+    ctx,
+    {
+      kind: "admitted",
+      shopId,
+      messageId,
+      conversationId,
+      terminal,
+      executionScope,
+    },
+    retainPreparedAgentText,
+  );
   if (suppression) return suppression;
-  const frozen = await frozenPending(ctx, {
-    shopId,
-    conversationId,
-    messageId,
-  });
+  const frozen = existingReplay ?? (await frozenPending(ctx, scope));
   if (frozen === "INVALID") {
     await ctx.failPrepared(messageId);
     return suppressed(
@@ -193,6 +204,17 @@ export async function sendPreparedConversation(
         "FROZEN_PRESENTATION_CONFLICT",
         "preparation",
       );
+    // A previously frozen message cannot acquire new replay authority.
+    if (
+      frozen.agentText &&
+      canonicalJson(frozen.agentText) !== canonicalJson(agentTextReplay ?? null)
+    )
+      return suppressed(
+        "conversation-invalid",
+        "FROZEN_AGENT_TEXT_IDENTITY_MISMATCH",
+        "preparation",
+      );
+    if (!frozen.agentText) agentTextReplay = undefined;
     outboundText = frozen.body;
     plan = frozen.plan;
     recoveryShopHeader = frozen.header;
@@ -257,6 +279,45 @@ export async function sendPreparedConversation(
     }
   }
 
+  // A replayable text preparation carries all inputs needed for a later send.
+  // Never attach the marker to a multipart/image, a product-context proposal,
+  // a legacy recovery footer, or a previously prepared unmarked message.
+  const replayIdentity = agentTextReplay?.receipt;
+  const replayPlan =
+    plan ?? ({ schemaVersion: 1, kind: "TEXT", body: outboundText } as const);
+  if (
+    agentTextReplay &&
+    replayIdentity &&
+    !terminal &&
+    !productContextUpdate &&
+    !prepareRecoveryFooter &&
+    previewUrl === undefined &&
+    replyToProviderMessageId === undefined &&
+    (!plan || plan.kind === "TEXT") &&
+    replayIdentity.firstPair === null &&
+    agentTextReplay.recipientDigest === agentTextRecipientDigest(to) &&
+    validConversationPlan(replayPlan, outboundText, shopId, replayIdentity) &&
+    (!presentationReceipt ||
+      canonicalJson(presentationReceipt) === canonicalJson(replayIdentity)) &&
+    expectedInboundVersion !== undefined &&
+    matchesConversationReceipt(replayIdentity, {
+      shopId,
+      conversationId,
+      messageId,
+      expectedInboundVersion,
+      expectedControlRevision:
+        expectedControlRevision ?? replayIdentity.controlRevision,
+    }) &&
+    agentTextReplay.recoveryId === null &&
+    !recoveryShopHeader
+  ) {
+    // The normal standalone final permit now checks the original turn identity.
+    plan = replayPlan;
+    presentationReceipt = replayIdentity;
+    expectedControlRevision = replayIdentity.controlRevision;
+  } else {
+    agentTextReplay = undefined;
+  }
   if (plan?.kind === "BRAND_IMAGE") {
     try {
       freezeBrandMedia(
@@ -287,6 +348,7 @@ export async function sendPreparedConversation(
       presentationReceipt,
       recoveryShopHeader,
       brandMediaPolicy,
+      ...(agentTextReplay ? ([agentTextReplay] as const) : []),
     ))
   )
     return suppressed("duplicate", "PREPARATION_WRITE_REFUSED", "preparation");
@@ -297,7 +359,13 @@ export async function sendPreparedConversation(
     outboundText,
   });
   if (moderationRefusal) {
-    await ctx.failPrepared(messageId);
+    if (
+      !agentTextReplay ||
+      !["MODERATION_RETRY", "MODERATION_ALLOWANCE_STALE"].includes(
+        moderationRefusal.deliveryOutcome?.reasonCode ?? "",
+      )
+    )
+      await ctx.failPrepared(messageId);
     return moderationRefusal;
   }
   if (plan && !(await frozenBrandPlanCurrent(plan, ctx.logoResolver))) {
@@ -316,6 +384,7 @@ export async function sendPreparedConversation(
     expectedContent: outboundText,
     executionScope,
     deliveryKind: plan && plan.kind !== "TEXT" ? "IMAGE" : "TEXT",
+    ...(agentTextReplay ? { agentTextReplay } : {}),
     ...(recoveryShopHeader ? { recoveryShopHeader } : {}),
     ...(plan ? { deliveryPlan: plan, presentationReceipt } : {}),
     ...(productContextUpdate ? { productContextUpdate } : {}),

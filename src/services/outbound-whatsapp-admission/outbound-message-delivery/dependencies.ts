@@ -48,5 +48,6 @@ export interface DeliveryContext {
     receipt?: ConversationDeliveryReceipt,
     recoveryShopHeader?: RecoveryLayoutReceipt,
     policy?: import("../../conversation-brand-media.js").BrandMediaPolicyRef,
+    agentTextReplay?: import("../../conversation-delivery-plan.js").AgentTextReplayIdentity,
   ): Promise<boolean>;
 }

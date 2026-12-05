@@ -22,6 +22,11 @@ import type { BillingPolicyClient } from "../effective-billing-policy.service.js
 import { PostContractRecoveryPolicyResolver } from "../post-contract-recovery-policy.service.js";
 import { OutboundAdmissionPolicyService } from "./outbound-admission-policy.service.js";
 import { TERMINAL_MESSAGE } from "./outbound-message-delivery.service.js";
+import {
+  inspectPreparedAgentText,
+  type PreparedAgentTurnIdentity,
+} from "./prepared-agent-text.js";
+import type { PreparedConversationInput } from "./outbound-message-delivery/contracts.js";
 import { failedRecipientOutreach } from "./failed-outreach-admission.js";
 import type {
   InitialOutreachAdmissionLookup,
@@ -70,6 +75,50 @@ export class OutboundAdmissionReservationService {
     this.policy = new OutboundAdmissionPolicyService(
       createPolicyResolver,
       createPostContractPolicyResolver,
+    );
+  }
+
+  async inspectPreparedAgentTurn(
+    input: PreparedAgentTurnIdentity,
+  ): Promise<PreparedConversationInput | null> {
+    return this.database.$transaction(
+      async (tx): Promise<PreparedConversationInput | null> => {
+        const proof = await inspectPreparedAgentText(tx, input);
+        if (!proof) return null;
+        const resolved = await this.policy.resolve(
+          tx,
+          {
+            shopId: input.shopId,
+            conversationId: input.conversationId,
+            idempotencyKey: `agent:${input.conversationId}:${input.observedVersion}`,
+            senderType: "AGENT",
+          },
+          proof.conversation,
+        );
+        if (
+          resolved.kind !== "resolved" ||
+          resolved.policy.automatedWhatsappPaused ||
+          (resolved.policy.billingPeriod?.id ?? null) !== proof.billingPeriodId
+        )
+          return null;
+        const { frozen } = proof;
+        return {
+          kind: "admitted",
+          shopId: input.shopId,
+          conversationId: input.conversationId,
+          messageId: proof.messageId,
+          terminal: false,
+          executionScope: resolved.executionScope,
+          to: input.to,
+          text: frozen.plan.body,
+          deliveryPlan: frozen.plan,
+          presentationReceipt: frozen.agentText.receipt,
+          agentTextReplay: frozen.agentText,
+          expectedInboundVersion: input.observedVersion,
+          expectedControlRevision: input.expectedControlRevision,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
   }
 

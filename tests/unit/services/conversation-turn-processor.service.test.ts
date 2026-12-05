@@ -94,6 +94,7 @@ function harness(overrides: Partial<any> = {}) {
   };
   const admission = {
     hasConfirmedAgentTurnReceipt: vi.fn().mockResolvedValue(false),
+    resumePreparedAgentTurn: vi.fn().mockResolvedValue(null),
     reserve: vi.fn().mockResolvedValue({
       kind: "admitted",
       messageId: "message-1",
