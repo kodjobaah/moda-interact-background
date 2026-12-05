@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRecoveryOutreachFollowUpJobId } from "../../src/domain/recovery-outreach-follow-up.js";
+import {
+  createRecoveryOutreachFollowUpJobId,
+  scheduledFollowUpDeferral,
+} from "../../src/domain/recovery-outreach-follow-up.js";
 import { RecoveryOutreachAttemptService } from "../../src/services/recovery-outreach-attempt.service.js";
 import { safeParseEffectiveRecoveryPolicy } from "@modainteract/moda-interact-shared/recovery-policy";
 
@@ -159,7 +162,7 @@ describe("recovery outreach follow-up", () => {
       expect.objectContaining({
         where: expect.objectContaining({
           id: "attempt-1",
-          status: { in: ["WAITING_FOR_RESPONSE", "ENGAGED"] },
+          status: { in: ["WAITING_FOR_RESPONSE", "NO_RESPONSE", "ENGAGED"] },
           OR: [
             { customerRespondedAt: null },
             { customerRespondedAt: { gt: new Date("2026-09-16T10:01:00Z") } },
@@ -167,6 +170,49 @@ describe("recovery outreach follow-up", () => {
         }),
       }),
     );
+  });
+
+  it("observes no response idempotently without reopening other statuses", async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const service = new RecoveryOutreachAttemptService({
+      recoveryOutreachAttempt: { updateMany },
+    } as any);
+    await service.markNoResponseIfWaiting("attempt-1");
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "attempt-1",
+        status: { in: ["WAITING_FOR_RESPONSE", "NO_RESPONSE"] },
+        customerRespondedAt: null,
+        sentAt: { not: null },
+      },
+      data: { status: "NO_RESPONSE" },
+    });
+  });
+
+  it.each([
+    ["preparation", "NO_APPROVED_ASSIGNMENT"],
+    ["preparation", "PROVIDER_UNAVAILABLE"],
+    ["capacity", "capacity-exhausted"],
+    ["capacity", "billing-period-closing"],
+    ["capacity", "billing-period-reconciliation"],
+  ] as const)("defers %s %s for five minutes", (stage, reason) => {
+    expect(scheduledFollowUpDeferral(stage, reason, 1_000)).toEqual({
+      kind: "follow-up-deferred",
+      stage,
+      reason,
+      dueAtMs: 301_000,
+    });
+  });
+
+  it.each([
+    ["preparation", "IDENTITY_MISMATCH"],
+    ["preparation", "OUTSIDE_CHECKOUT"],
+    ["preparation", "CHECKOUT_UNTRUSTED"],
+    ["preparation", "PREVIOUS_OFFER_UNKNOWN"],
+    ["capacity", "reservation-in-flight"],
+    ["capacity", "feature-unavailable"],
+  ] as const)("does not automatically defer %s %s", (stage, reason) => {
+    expect(scheduledFollowUpDeferral(stage, reason, 1_000)).toBeNull();
   });
 
   it("does not overwrite a durable attempt recipient on replay", async () => {

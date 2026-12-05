@@ -1,3 +1,4 @@
+import { scheduledFollowUpDeferral } from "../../domain/recovery-outreach-follow-up.js";
 import { effectiveInitialForFollowUp } from "../recovery-delivery-retry/effective-initial.js";
 import {
   recoveryAllowanceService,
@@ -249,7 +250,19 @@ export class RecoveryOutreachFollowUpProcessorService {
           attempt.status !== "PENDING"
         )
           return { kind: "suppressed", reason: "already-claimed" } as const;
-        // Media preparation must bind the actual claimed attempt. No credit has been reserved.
+        // A previous execution may have reached message reservation before
+        // stopping. Do not reopen any follow-up with historical send evidence.
+        if (
+          initial.status === "NO_RESPONSE" &&
+          (await this.hasExistingFollowUpEvidence(
+            recovery.conversation.id,
+            attempt.id,
+          ))
+        ) {
+          return { kind: "suppressed", reason: "already-claimed" } as const;
+        }
+        // Media preparation must bind the actual claimed attempt before
+        // admitting new credit.
         let selected: Awaited<
           ReturnType<typeof automatedRecoveryTemplateService.prepare>
         >;
@@ -271,11 +284,15 @@ export class RecoveryOutreachFollowUpProcessorService {
           throw error;
         }
         if (selected.kind !== "prepared") {
-          await this.followUpPolicy.releaseScheduledClaim({
+          const released = await this.followUpPolicy.releaseScheduledClaim({
             recoveryId,
             attemptId: attempt.id,
             initiationKey,
           });
+          const deferred = released
+            ? scheduledFollowUpDeferral("preparation", selected.reason)
+            : null;
+          if (deferred) return deferred;
           return {
             kind: "suppressed",
             reason: "template-unavailable",
@@ -324,11 +341,17 @@ export class RecoveryOutreachFollowUpProcessorService {
           outreachAttemptId: attempt.id,
         });
         if (billing.kind === "blocked") {
-          await this.followUpPolicy.releaseScheduledClaim({
+          const released = await this.followUpPolicy.releaseScheduledClaim({
             recoveryId,
             attemptId: attempt.id,
             initiationKey,
           });
+          // No funding was admitted. Reconsider this same job only for known
+          // capacity denials; reservation-in-flight requires evidence/repair.
+          const deferred = released
+            ? scheduledFollowUpDeferral("capacity", billing.reason)
+            : null;
+          if (deferred) return deferred;
           return { kind: "capacity-blocked", reason: billing.reason } as const;
         }
         const revalidated = await this.billingService.revalidateBeforeProvider({
@@ -477,6 +500,39 @@ export class RecoveryOutreachFollowUpProcessorService {
           throw error;
         }
       },
+    );
+  }
+
+  private async hasExistingFollowUpEvidence(
+    conversationId: string,
+    attemptId: string,
+  ): Promise<boolean> {
+    const idempotencyKey = `recovery-outreach:${attemptId}`;
+    if (
+      await prisma.usageEvent.findUnique({
+        where: { idempotencyKey },
+        select: { id: true },
+      })
+    ) {
+      return true;
+    }
+    if (
+      await outboundWhatsAppAdmissionService.findExistingAdmission(
+        idempotencyKey,
+      )
+    ) {
+      return true;
+    }
+    // Cleanup can remove the usage event while keeping the failed message.
+    return Boolean(
+      await prisma.conversationMessage.findFirst({
+        where: {
+          conversationId,
+          direction: "OUTBOUND",
+          allowanceBlock: { is: { fundingKind: "FOLLOW_UP" } },
+        },
+        select: { id: true },
+      }),
     );
   }
 }

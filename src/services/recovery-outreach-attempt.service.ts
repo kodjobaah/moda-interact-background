@@ -145,13 +145,20 @@ export class RecoveryOutreachAttemptService {
     });
   }
 
+  /** Idempotent observation: NO_RESPONSE does not mean sequence two was sent. */
   async markNoResponseIfWaiting(id: string) {
     if (!this.attemptModel) return null;
     return this.attemptModel.updateMany({
       where: {
         id,
-        status: RecoveryOutreachStatus.WAITING_FOR_RESPONSE,
+        status: {
+          in: [
+            RecoveryOutreachStatus.WAITING_FOR_RESPONSE,
+            RecoveryOutreachStatus.NO_RESPONSE,
+          ],
+        },
         customerRespondedAt: null,
+        sentAt: { not: null },
       },
       data: { status: RecoveryOutreachStatus.NO_RESPONSE },
     });
@@ -196,6 +203,7 @@ export class RecoveryOutreachAttemptService {
         status: {
           in: [
             RecoveryOutreachStatus.WAITING_FOR_RESPONSE,
+            RecoveryOutreachStatus.NO_RESPONSE,
             RecoveryOutreachStatus.ENGAGED,
           ],
         },
@@ -210,6 +218,7 @@ export class RecoveryOutreachAttemptService {
         status: {
           in: [
             RecoveryOutreachStatus.WAITING_FOR_RESPONSE,
+            RecoveryOutreachStatus.NO_RESPONSE,
             RecoveryOutreachStatus.ENGAGED,
           ],
         },

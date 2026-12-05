@@ -13,3 +13,53 @@ export function createRecoveryOutreachFollowUpJobId(
   const baseId = `recovery-outreach-follow-up:${input.checkoutRecoveryId}:${input.sequence}`;
   return dueAt ? `${baseId}--${dueAt.getTime()}` : baseId;
 }
+
+/** Only pre-funding preparation failures and definitive capacity denials are
+ * eligible here. Never use this scheduling hint for a provider retry, an
+ * unknown dispatch outcome, or a reservation already in flight. */
+const FOLLOW_UP_PREPARATION_DEFERRALS = new Set<string>([
+  "NO_APPROVED_ASSIGNMENT",
+  "LEGACY_ASSIGNMENT",
+  "AMBIGUOUS_ASSIGNMENT",
+  "REGISTRATION_UNAVAILABLE",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_DRIFT",
+  "DEFINITION_UNAVAILABLE",
+  "LOCALE_UNAVAILABLE",
+  "MEDIA_NOT_READY",
+  "MESSAGE_TOO_LARGE",
+  "BINDING_VALUE_UNAVAILABLE",
+  "SENDER_UNAVAILABLE",
+]);
+const FOLLOW_UP_CAPACITY_DEFERRALS = new Set<string>([
+  "capacity-exhausted",
+  "billing-period-closing",
+  "billing-period-reconciliation",
+]);
+
+export type FollowUpDeferral = {
+  kind: "follow-up-deferred";
+  stage: "preparation" | "capacity";
+  reason: string;
+  dueAtMs: number;
+};
+
+export function scheduledFollowUpDeferral(
+  stage: FollowUpDeferral["stage"],
+  reason: string,
+  nowMs = Date.now(),
+): FollowUpDeferral | null {
+  const allowed =
+    stage === "preparation"
+      ? FOLLOW_UP_PREPARATION_DEFERRALS
+      : FOLLOW_UP_CAPACITY_DEFERRALS;
+  if (!allowed.has(reason)) return null;
+  if (!Number.isFinite(nowMs)) throw new RangeError("Invalid follow-up clock");
+  // Exceeds the existing two-minute follow-up funding work lease.
+  return {
+    kind: "follow-up-deferred",
+    stage,
+    reason,
+    dueAtMs: nowMs + 5 * 60_000,
+  };
+}

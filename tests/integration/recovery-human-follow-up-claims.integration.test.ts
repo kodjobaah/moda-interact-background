@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { allowModerationFixture } from "./fixtures/arch040-allow-moderation.fixture.js";
 import { FollowUpClaimCancellationService } from "../../src/services/recovery-conversation/follow-up-claim-cancellation.service.js";
 import { humanDispatchFixture } from "./fixtures/recovery-human-dispatch.fixture.js";
+import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
+import {
+  approvedMerchantFollowUpFixture,
+  preparedFollowUp,
+} from "./fixtures/arch047-human-follow-up.fixture.js";
 
 const suite =
   process.env.TEST_DATABASE_URL &&
@@ -13,8 +18,11 @@ const suite =
 
 suite("ARCH-040 HUMAN follow-up claims and moderation", () => {
   it("lets only the eligible HUMAN path claim the shared sequence-two attempt", async () => {
-    const f = await humanDispatchFixture("sequence-two-claim-race");
+    const seeded = await approvedMerchantFollowUpFixture(
+      "sequence-two-claim-race",
+    );
     try {
+      const { f, identity } = seeded;
       await f.addInitialOutreach();
       const [scheduled, merchant] = await Promise.all([
         f.followUps.claimSequenceTwo({
@@ -82,30 +90,60 @@ suite("ARCH-040 HUMAN follow-up claims and moderation", () => {
         kind: "RECOVERY_FOLLOW_UP_TEMPLATE",
         idempotencyKey: `merchant-${f.recoveryId}`,
         attemptId: merchant.attemptId,
+        templateName: identity.providerTemplateName,
       });
-      const dispatcher = f.dispatcher();
+      const dispatcher = f.dispatcher(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          fence: new OutboundSendFenceService(f.db, f.durableEligibility),
+          followUpTemplates: {
+            resolve: async () => preparedFollowUp(identity),
+          } as never,
+        },
+      );
       await dispatcher.poll();
       await dispatcher.close();
 
+      expect(
+        await f.db.merchantConversationSendCommand.findUniqueOrThrow({
+          where: { id: commandId },
+          select: {
+            state: true,
+            dispatchAttemptCount: true,
+            outboundMessageId: true,
+            providerDispatchKey: true,
+            failureCode: true,
+          },
+        }),
+      ).toEqual({
+        state: "SENT",
+        dispatchAttemptCount: 1,
+        outboundMessageId: expect.any(String),
+        providerDispatchKey: expect.any(String),
+        failureCode: null,
+      });
       await f.whatsapp.waitForMessageCount(1);
       expect(f.providerHttpRequests).toEqual([{ type: "template" }]);
-      expect(await f.commandState(commandId)).toEqual(
-        expect.objectContaining({
-          state: "SENT",
-          dispatchAttemptCount: 1,
-          outboundMessageId: expect.any(String),
-          providerDispatchKey: expect.any(String),
-        }),
-      );
       expect(
         await f.db.recoveryOutreachAttempt.count({
           where: { checkoutRecoveryId: f.recoveryId, sequence: 2 },
         }),
       ).toBe(1);
+      const message = await f.db.conversationMessage.findFirstOrThrow({
+        where: { conversationId: f.conversationId, senderType: "HUMAN" },
+      });
+      expect(message).toMatchObject({
+        dispatchProviderAccountId: identity.senderWabaId,
+        dispatchProviderPhoneNumberId: f.whatsapp.phoneNumberId,
+        allowanceBlockId: expect.any(String),
+      });
       expect(f.billing.admitAndRevalidate).toHaveBeenCalledTimes(1);
       expect(f.billing.onConfirmedProviderSend).toHaveBeenCalledTimes(1);
     } finally {
-      await f.close();
+      await seeded.cleanup();
     }
   }, 60_000);
 

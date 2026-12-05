@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
 import {
   approvedMerchantFollowUpFixture,
+  followUpTemplateParameters,
   preparedFollowUp,
 } from "./fixtures/arch047-human-follow-up.fixture.js";
 
@@ -55,7 +56,7 @@ integration("ARCH-047 BG007 human final permit and revocation", () => {
           templateName: identity.providerTemplateName,
           languageCode: "en_US",
           textHeader: "Hello from the store",
-          bodyParameters: ["Trusted customer"],
+          bodyParameters: ["2 × Saved checkout item (Blue)"],
           dynamicUrlButton: {
             index: 0,
             text: "https%3A%2F%2Fstore.example.test%2Fcheckout",
@@ -253,6 +254,7 @@ integration("ARCH-047 BG007 human final permit and revocation", () => {
           templateName: identity.providerTemplateName,
           languageCode: identity.providerLanguageCode,
           templateRegistration: identity,
+          templateParameters: followUpTemplateParameters(),
         },
       });
       expect(result).toEqual({

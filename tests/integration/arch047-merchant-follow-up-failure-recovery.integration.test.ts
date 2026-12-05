@@ -9,6 +9,7 @@ import { hasLocalNoContact } from "../../src/services/whatsapp-contact-opt-out/l
 import { canonicalWhatsAppSender } from "../../src/services/whatsapp-contact-opt-out/phone.js";
 import {
   approvedMerchantFollowUpFixture,
+  followUpTemplateParameters,
   preparedFollowUp,
 } from "./fixtures/arch047-human-follow-up.fixture.js";
 
@@ -342,6 +343,7 @@ suite("ARCH-047 BG007 late STOP, failures, and retry boundaries", () => {
               templateName: identity.providerTemplateName,
               languageCode: identity.providerLanguageCode,
               templateRegistration: identity,
+              templateParameters: followUpTemplateParameters(),
             },
           })
         ).kind,

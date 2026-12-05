@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
     checkoutRecovery: { findUnique: vi.fn(), updateMany: vi.fn() },
     conversationMessage: { findFirst: vi.fn(), findUnique: vi.fn() },
     recoveryOutreachAttempt: { findUnique: vi.fn() },
+    usageEvent: { findUnique: vi.fn() },
   },
   lock: { withCheckoutLock: vi.fn() },
   wooLock: { withCheckoutLock: vi.fn() },
@@ -205,6 +206,7 @@ beforeEach(() => {
   mocks.prisma.checkoutRecovery.updateMany.mockResolvedValue({ count: 1 });
   mocks.prisma.conversationMessage.findFirst.mockResolvedValue(null);
   mocks.prisma.conversationMessage.findUnique.mockResolvedValue(null);
+  mocks.prisma.usageEvent.findUnique.mockResolvedValue(null);
   mocks.prisma.recoveryOutreachAttempt.findUnique.mockResolvedValue({
     ...attempt,
     initiatedBy: "AUTOMATION",
@@ -508,8 +510,10 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
       });
       const { processor, billing } = createProcessor();
       await expect(processor.process(recovery.id)).resolves.toEqual({
-        kind: "suppressed",
-        reason: "template-unavailable",
+        kind: "follow-up-deferred",
+        stage: "preparation",
+        reason,
+        dueAtMs: expect.any(Number),
       });
       expect(mocks.claim.claimSequenceTwo).toHaveBeenCalledOnce();
       expect(mocks.claim.releaseScheduledClaim).toHaveBeenCalledWith({
@@ -693,7 +697,7 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
     expect(mocks.automated.prepare).not.toHaveBeenCalled();
   });
 
-  it("uses durable conversation locale and marks unavailable templates failed", async () => {
+  it("uses durable conversation locale and defers unavailable templates", async () => {
     setRecovery();
     mocks.automated.prepare.mockResolvedValue({
       kind: "unavailable",
@@ -702,8 +706,10 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
     const { processor } = createProcessor();
 
     await expect(processor.process(recovery.id)).resolves.toEqual({
-      kind: "suppressed",
-      reason: "template-unavailable",
+      kind: "follow-up-deferred",
+      stage: "preparation",
+      reason: "NO_APPROVED_ASSIGNMENT",
+      dueAtMs: expect.any(Number),
     });
 
     expect(mocks.automated.prepare).toHaveBeenCalledWith(
@@ -718,7 +724,7 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
     expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
   });
 
-  it("marks initial admission blocks on the attempt without durable recovery blocking", async () => {
+  it("defers capacity exhaustion without durably blocking the recovery", async () => {
     setRecovery();
     const { processor } = createProcessor({
       admit: vi.fn(async () => ({
@@ -728,8 +734,10 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
     });
 
     await expect(processor.process(recovery.id)).resolves.toEqual({
-      kind: "capacity-blocked",
+      kind: "follow-up-deferred",
+      stage: "capacity",
       reason: "capacity-exhausted",
+      dueAtMs: expect.any(Number),
     });
 
     expect(mocks.claim.releaseScheduledClaim).toHaveBeenCalledWith({
@@ -738,6 +746,136 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
       initiationKey: `scheduled-no-response:${recovery.id}`,
     });
     expect(mocks.prisma.checkoutRecovery.updateMany).not.toHaveBeenCalled();
+    expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it.each(["SHOPIFY", "WOOCOMMERCE"])(
+    "resumes the existing sequence two after a NO_RESPONSE observation on %s",
+    async (platform) => {
+      setRecovery({
+        ...recovery,
+        shop: { ...recovery.shop, platform },
+        outreachAttempts: [
+          { ...recovery.outreachAttempts[0], status: "NO_RESPONSE" },
+        ],
+      });
+      mocks.outbound.findExistingAdmission.mockResolvedValueOnce(null);
+      const { processor, billing } = createProcessor();
+      await expect(processor.process(recovery.id)).resolves.toEqual({
+        kind: "sent",
+        attemptId: attempt.id,
+      });
+      expect(mocks.outbound.findExistingAdmission).toHaveBeenCalledWith(
+        `recovery-outreach:${attempt.id}`,
+      );
+      expect(billing.admit).toHaveBeenCalledOnce();
+      expect(mocks.outbound.sendTemplate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["PENDING", "SENT", "FAILED"])(
+    "does not re-enter funding after NO_RESPONSE with an existing %s message",
+    async (status) => {
+      setRecovery({
+        ...recovery,
+        outreachAttempts: [
+          { ...recovery.outreachAttempts[0], status: "NO_RESPONSE" },
+        ],
+      });
+      mocks.outbound.findExistingAdmission.mockResolvedValueOnce({
+        ...confirmedMessage,
+        status,
+      });
+      const { processor, billing } = createProcessor();
+      await expect(processor.process(recovery.id)).resolves.toEqual({
+        kind: "suppressed",
+        reason: "already-claimed",
+      });
+      expect(mocks.automated.prepare).not.toHaveBeenCalled();
+      expect(billing.admit).not.toHaveBeenCalled();
+      expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+      expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("holds a NO_RESPONSE replay if the original usage identity already exists", async () => {
+    setRecovery({
+      ...recovery,
+      outreachAttempts: [
+        { ...recovery.outreachAttempts[0], status: "NO_RESPONSE" },
+      ],
+    });
+    mocks.prisma.usageEvent.findUnique.mockResolvedValueOnce({ id: "usage-2" });
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "suppressed",
+      reason: "already-claimed",
+    });
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it("does not re-enter funding when a historical follow-up message has lost its usage link", async () => {
+    setRecovery({
+      ...recovery,
+      outreachAttempts: [
+        { ...recovery.outreachAttempts[0], status: "NO_RESPONSE" },
+      ],
+    });
+    mocks.outbound.findExistingAdmission.mockResolvedValueOnce(null);
+    mocks.prisma.conversationMessage.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: "historical-message" });
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "suppressed",
+      reason: "already-claimed",
+    });
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it("does not defer a preparation identity conflict", async () => {
+    setRecovery();
+    mocks.automated.prepare.mockResolvedValue({
+      kind: "unavailable",
+      reason: "IDENTITY_MISMATCH",
+    });
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "suppressed",
+      reason: "template-unavailable",
+    });
+    expect(billing.admit).not.toHaveBeenCalled();
+  });
+
+  it("does not defer when the exact scheduled claim was not released", async () => {
+    setRecovery();
+    mocks.automated.prepare.mockResolvedValue({
+      kind: "unavailable",
+      reason: "NO_APPROVED_ASSIGNMENT",
+    });
+    mocks.claim.releaseScheduledClaim.mockResolvedValue(false);
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "suppressed",
+      reason: "template-unavailable",
+    });
+    expect(billing.admit).not.toHaveBeenCalled();
+  });
+
+  it("does not treat an in-flight reservation as available for replay", async () => {
+    setRecovery();
+    const { processor } = createProcessor({
+      admit: vi.fn(async () => ({
+        kind: "blocked" as const,
+        reason: "reservation-in-flight" as const,
+      })),
+    });
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "capacity-blocked",
+      reason: "reservation-in-flight",
+    });
     expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
   });
 

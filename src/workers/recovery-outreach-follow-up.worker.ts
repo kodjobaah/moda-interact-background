@@ -1,4 +1,6 @@
-import { Worker } from "bullmq";
+import { DelayedError, Worker } from "bullmq";
+import { createLogger } from "@modainteract/moda-interact-shared/logging";
+import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import { createBullMQTelemetry } from "@modainteract/moda-interact-shared/observability/bullmq";
 import {
   RECOVERY_OUTREACH_FOLLOW_UP_JOB,
@@ -15,15 +17,33 @@ const telemetry = createBullMQTelemetry({
   enableMetrics: false,
 });
 
+const logger = createLogger({
+  serviceName: "moda-recovery-worker",
+  environment: resolveDeploymentEnvironmentName(),
+});
+
 export function createRecoveryOutreachFollowUpWorker() {
   const worker = new Worker<RecoveryOutreachFollowUpJob>(
     RECOVERY_OUTREACH_FOLLOW_UP_QUEUE,
-    async (job) => {
+    async (job, token) => {
       if (job.name !== RECOVERY_OUTREACH_FOLLOW_UP_JOB)
         throw new Error(`Unknown recovery follow-up job: ${job.name}`);
-      return checkoutRecoveryService.processRecoveryOutreachFollowUp(
-        job.data.checkoutRecoveryId,
-      );
+      const result =
+        await checkoutRecoveryService.processRecoveryOutreachFollowUp(
+          job.data.checkoutRecoveryId,
+        );
+      if (result.kind === "follow-up-deferred") {
+        const dueAtMs = Math.max(result.dueAtMs, Date.now() + 1_000);
+        await job.moveToDelayed(dueAtMs, token);
+        logger.info("recovery.follow_up.deferred", {
+          recoveryId: job.data.checkoutRecoveryId,
+          stage: result.stage,
+          reason: result.reason,
+          nextDueAt: new Date(dueAtMs).toISOString(),
+        });
+        throw new DelayedError();
+      }
+      return result;
     },
     { connection: connectionRedis, telemetry },
   );

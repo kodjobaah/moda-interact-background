@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { FollowUpClaimCancellationService } from "../../src/services/recovery-conversation/follow-up-claim-cancellation.service.js";
 import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
 import { humanDispatchFixture } from "./fixtures/recovery-human-dispatch.fixture.js";
+import {
+  approvedMerchantFollowUpFixture,
+  followUpTemplateParameters,
+} from "./fixtures/arch047-human-follow-up.fixture.js";
 
 const suite =
   process.env.TEST_DATABASE_URL &&
@@ -146,9 +150,15 @@ suite(
     }, 60_000);
 
     it("serializes final provider admission against cancellation of the same command", async () => {
-      const f = await humanDispatchFixture("provider-permit-cancel-race");
+      const seeded = await approvedMerchantFollowUpFixture(
+        "provider-permit-cancel-race",
+      );
       try {
-        const { commandId, attemptId } = await f.addMerchantFollowUpCommand();
+        const { f, identity } = seeded;
+        const { commandId, attemptId } = await f.addMerchantFollowUpCommand(
+          identity.providerTemplateName,
+        );
+        const { reservationId } = await seeded.reserveFollowUp(attemptId);
         const claim = (
           await f.commands.claimDueHumanCommands({ limit: 1, now: new Date() })
         )[0]!;
@@ -176,39 +186,56 @@ suite(
             proactive: {
               consent: null,
               verifiedCategory: "MARKETING",
-              templateName: "recovery_follow_up",
-              languageCode: "en_US",
+              templateName: identity.providerTemplateName,
+              languageCode: identity.providerLanguageCode,
+              templateRegistration: identity,
+              templateParameters: followUpTemplateParameters(),
             },
           }),
         ]);
         const attempt = await f.db.recoveryOutreachAttempt.findUniqueOrThrow({
           where: { id: attemptId },
         });
+        const reservation = await f.db.usageReservation.findUniqueOrThrow({
+          where: { id: reservationId },
+        });
         if (permit.kind === "admitted") {
           expect(cancel).toBe("stale");
           expect(attempt.initiationKey).toBe(`merchant-${f.recoveryId}`);
+          expect(attempt.outboundMessageId).toBe(permit.messageId);
+          expect(reservation.status).toBe("RESERVED");
         } else {
+          // A missing template, sender or funding is not a valid race loss.
+          expect(permit).toEqual({
+            kind: "suppressed",
+            reason: "invalid-lease",
+          });
           expect(cancel).toBe("released");
+          expect(reservation.status).toBe("RELEASED");
           expect(attempt.initiationKey).toBeNull();
         }
         expect(f.providerHttpRequests).toHaveLength(0);
       } finally {
-        await f.close();
+        await seeded.cleanup();
       }
     }, 60_000);
 
     it("refuses any release after the durable provider permit", async () => {
-      const f = await humanDispatchFixture("permit-irreversible");
+      const seeded = await approvedMerchantFollowUpFixture(
+        "permit-irreversible",
+      );
       try {
-        const { commandId, attemptId } = await f.addMerchantFollowUpCommand();
+        const { f, identity } = seeded;
+        const { commandId, attemptId } = await f.addMerchantFollowUpCommand(
+          identity.providerTemplateName,
+        );
+        const { reservationId } = await seeded.reserveFollowUp(attemptId);
         const lease = (
           await f.commands.claimDueHumanCommands({ limit: 1, now: new Date() })
         )[0]!;
-        const permit = await new OutboundSendFenceService(
-          f.db,
-          f.durableEligibility,
-        ).admitFinalSend({
-          senderType: "HUMAN",
+        const fence = new OutboundSendFenceService(f.db, f.durableEligibility);
+        const input = {
+          senderType: "HUMAN" as const,
           conversationId: f.conversationId,
           shopId: f.shopId,
           recoveryId: f.recoveryId,
@@ -217,17 +244,43 @@ suite(
           leaseToken: lease.leaseToken,
           recipient: f.recipient,
           now: new Date(),
-          // Provider-verified category is mandatory for a recovery template.
-          // These lock/CAS tests stub durable eligibility; dedicated ARCH-045
-          // coverage exercises authoritative consent and category verification.
           proactive: {
             consent: null,
-            verifiedCategory: "MARKETING",
-            templateName: "recovery_follow_up",
-            languageCode: "en_US",
+            verifiedCategory: "MARKETING" as const,
+            templateName: identity.providerTemplateName,
+            languageCode: identity.providerLanguageCode,
+            templateRegistration: identity,
           },
+        };
+        const parameters = followUpTemplateParameters();
+        // The same real fence must reject missing or stale basket evidence
+        // before it admits the original command or consumes its allowance.
+        await expect(fence.admitFinalSend(input)).resolves.toEqual({
+          kind: "suppressed",
+          reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
         });
-        expect(permit.kind).toBe("admitted");
+        await expect(
+          fence.admitFinalSend({
+            ...input,
+            proactive: {
+              ...input.proactive,
+              templateParameters: { ...parameters, body: ["Different basket"] },
+            },
+          }),
+        ).resolves.toEqual({
+          kind: "suppressed",
+          reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+        });
+        expect(await f.commandState(commandId)).toMatchObject({
+          state: "CLAIMED",
+          outboundMessageId: null,
+          providerDispatchKey: null,
+        });
+        const permit = await fence.admitFinalSend({
+          ...input,
+          proactive: { ...input.proactive, templateParameters: parameters },
+        });
+        expect(permit).toMatchObject({ kind: "admitted" });
         const service = new FollowUpClaimCancellationService(f.db, f.commands);
         expect(
           await service.cancelClaimed(
@@ -244,8 +297,16 @@ suite(
           ).initiationKey,
         ).toBe(`merchant-${f.recoveryId}`);
         expect(await service.repairCancelledClaims()).toBe(0);
+        expect(
+          (
+            await f.db.usageReservation.findUniqueOrThrow({
+              where: { id: reservationId },
+            })
+          ).status,
+        ).toBe("RESERVED");
+        expect(f.providerHttpRequests).toHaveLength(0);
       } finally {
-        await f.close();
+        await seeded.cleanup();
       }
     }, 60_000);
   },
