@@ -1,4 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
+
+vi.mock(
+  "../../../src/services/platform-configuration/consumers.js",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../src/services/platform-configuration/consumers.js")
+      >();
+    const { DELIVERY_CONTINUITY_DEFAULTS } =
+      await import("../../../src/services/platform-configuration/delivery-continuity-policy.js");
+    const { RECOVERY_EXECUTION_DEFAULTS } =
+      await import("../../../src/services/platform-configuration/contracts.js");
+    return {
+      ...actual,
+      readDeliveryContinuityPolicy: vi.fn(
+        async () => DELIVERY_CONTINUITY_DEFAULTS,
+      ),
+      readRecoveryExecutionPolicy: vi.fn(
+        async () => RECOVERY_EXECUTION_DEFAULTS,
+      ),
+    };
+  },
+);
 import type {
   RenderConversationResponseInput,
   WrapperRenderResult,
@@ -34,6 +57,8 @@ import { registerAgentRaceCases } from "./conversation-turn-processor/facade-age
 import { registerAiWrapperCases } from "./conversation-turn-processor/ai-wrapper.cases.js";
 import { registerTerminalFailureCases } from "./conversation-turn-processor/terminal-failure.cases.js";
 
+import { registerResponseDeferralCases } from "./conversation-turn-processor/response-deferral.cases.js";
+
 const first = new Date("2026-09-08T12:00:00.000Z");
 
 function state(overrides: Partial<any> = {}) {
@@ -68,6 +93,7 @@ function harness(overrides: Partial<any> = {}) {
     applyDetectedLanguage: vi.fn().mockResolvedValue(true),
   };
   const admission = {
+    hasConfirmedAgentTurnReceipt: vi.fn().mockResolvedValue(false),
     reserve: vi.fn().mockResolvedValue({
       kind: "admitted",
       messageId: "message-1",
@@ -170,6 +196,7 @@ describe("ConversationTurnProcessor", () => {
   registerAgentRaceCases(facadeContext);
   registerAiWrapperCases(facadeContext);
   registerTerminalFailureCases(facadeContext);
+  registerResponseDeferralCases(facadeContext);
 });
 
 // Preserve the original standalone regression outside the describe block.

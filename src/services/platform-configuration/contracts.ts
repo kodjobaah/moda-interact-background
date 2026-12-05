@@ -1,4 +1,9 @@
 import { PlatformConfigurationFailure } from "./errors.js";
+import {
+  DELIVERY_CONTINUITY_KEY,
+  DELIVERY_CONTINUITY_BOUNDS,
+  type DeliveryContinuityPolicy,
+} from "./delivery-continuity-policy.js";
 
 /** ARCH-043 Admin registry, including the 18 October moderation policy addition.
  * Keep this exact identity list in sync with the architect-approved Admin contract.
@@ -24,6 +29,7 @@ export const REGISTERED_KEYS = [
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  DELIVERY_CONTINUITY_KEY,
 ] as const;
 export type RegisteredKey = (typeof REGISTERED_KEYS)[number];
 
@@ -40,6 +46,7 @@ export const BACKGROUND_READABLE_KEYS = [
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  DELIVERY_CONTINUITY_KEY,
 ] as const;
 export type BackgroundReadableKey = (typeof BACKGROUND_READABLE_KEYS)[number];
 const allowed = new Set<string>(BACKGROUND_READABLE_KEYS);
@@ -182,6 +189,7 @@ export type KeyValues = {
   "speech.transcription": SpeechPolicy;
   "woo.couponSync": WooCouponSyncPolicy;
   "commerce.recoveryExecution": RecoveryExecutionPolicy;
+  [DELIVERY_CONTINUITY_KEY]: DeliveryContinuityPolicy;
   "omini.moderation": ModerationPolicy;
 };
 export type ConfigurationSnapshot<K extends BackgroundReadableKey> = Readonly<{
@@ -361,6 +369,17 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
       const values: Record<string, number> = {};
       for (const [field, [min, max]] of Object.entries(wooFields))
         values[field] = integer(key, row[field], min, max);
+      return values as KeyValues[K];
+    }
+    case DELIVERY_CONTINUITY_KEY: {
+      const row = objectFor(key, raw, Object.keys(DELIVERY_CONTINUITY_BOUNDS));
+      const values = {} as Record<keyof DeliveryContinuityPolicy, number>;
+      for (const field of Object.keys(
+        DELIVERY_CONTINUITY_BOUNDS,
+      ) as (keyof DeliveryContinuityPolicy)[]) {
+        const [min, max] = DELIVERY_CONTINUITY_BOUNDS[field];
+        values[field] = integer(key, row[field], min, max);
+      }
       return values as KeyValues[K];
     }
     case "commerce.recoveryExecution": {

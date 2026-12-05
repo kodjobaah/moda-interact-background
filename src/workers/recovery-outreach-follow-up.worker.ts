@@ -1,4 +1,5 @@
 import { DelayedError, Worker } from "bullmq";
+import { readDeliveryContinuityPolicy } from "../services/platform-configuration/consumers.js";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import { createBullMQTelemetry } from "@modainteract/moda-interact-shared/observability/bullmq";
@@ -33,7 +34,11 @@ export function createRecoveryOutreachFollowUpWorker() {
           job.data.checkoutRecoveryId,
         );
       if (result.kind === "follow-up-deferred") {
-        const dueAtMs = Math.max(result.dueAtMs, Date.now() + 1_000);
+        const policy = await readDeliveryContinuityPolicy();
+        const dueAtMs = Math.max(
+          result.dueAtMs,
+          Date.now() + policy.scheduledFollowUpMinimumQueueDelayMs,
+        );
         await job.moveToDelayed(dueAtMs, token);
         logger.info("recovery.follow_up.deferred", {
           recoveryId: job.data.checkoutRecoveryId,

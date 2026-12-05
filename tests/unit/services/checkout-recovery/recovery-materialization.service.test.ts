@@ -680,7 +680,10 @@ describe("late recipient marketing admission refusal", () => {
 describe("initial preparation deferral", () => {
   it("returns a delayed re-entry with the original preparation reason", async () => {
     const h = createHarness({ marketingWindow: { kind: "ready" } });
-    const error = new InitialPreparationDeferred("NO_APPROVED_ASSIGNMENT");
+    const error = new InitialPreparationDeferred(
+      "NO_APPROVED_ASSIGNMENT",
+      300_000,
+    );
     h.initiate.mockRejectedValueOnce(error);
     await expect(h.service.materialize(candidate)).resolves.toEqual({
       outcome: "deferred-initial-preparation",

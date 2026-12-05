@@ -6,6 +6,8 @@ import {
 import { createProductionBackgroundPlatformConfiguration } from "./production.js";
 import type { WooCouponSyncConfig } from "../woo-coupon-sync-config.js";
 
+import { DELIVERY_CONTINUITY_KEY } from "./delivery-continuity-policy.js";
+
 const configuration = createProductionBackgroundPlatformConfiguration();
 export const platformConsumerConfiguration = configuration;
 
@@ -19,6 +21,11 @@ export async function readWooCouponPolicy(): Promise<
 export async function readShopBrandPublicMediaConfiguration() {
   return (await configuration.read("shopBrand.publicMedia")).value;
 }
+/** Read the current environment's validated policy, not a process constant. */
+export async function readDeliveryContinuityPolicy() {
+  return (await configuration.read(DELIVERY_CONTINUITY_KEY)).value;
+}
+
 export async function readRecoveryExecutionPolicy() {
   return (await configuration.read("commerce.recoveryExecution")).value;
 }

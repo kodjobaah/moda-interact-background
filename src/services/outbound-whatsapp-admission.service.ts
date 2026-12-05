@@ -1,3 +1,7 @@
+import {
+  hasConfirmedAgentTurnReceipt,
+  type AgentTurnIdentity,
+} from "./outbound-whatsapp-admission/agent-turn-receipt.js";
 import type { PreparedTemplateInput } from "./outbound-whatsapp-admission/outbound-message-delivery/contracts.js";
 import { inspectPreparedScheduledFollowUp } from "./recovery-allowance/prepared-scheduled-follow-up.js";
 import { suppressed } from "./outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
@@ -109,6 +113,10 @@ export class OutboundWhatsAppAdmissionService {
 
   async getProviderAccountId(): Promise<string> {
     return this.delivery.getProviderAccountId();
+  }
+
+  hasConfirmedAgentTurnReceipt(input: AgentTurnIdentity): Promise<boolean> {
+    return hasConfirmedAgentTurnReceipt(this.database, input);
   }
 
   async findExistingAdmission(idempotencyKey: string) {

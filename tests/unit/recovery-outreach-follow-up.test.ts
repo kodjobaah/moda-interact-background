@@ -199,7 +199,7 @@ describe("recovery outreach follow-up", () => {
     ["funding", "billing-period-reconciliation"],
     ["funding", "reservation-in-flight"],
   ] as const)("defers %s %s for five minutes", (stage, reason) => {
-    expect(scheduledFollowUpDeferral(stage, reason, 1_000)).toEqual({
+    expect(scheduledFollowUpDeferral(stage, reason, 300_000, 1_000)).toEqual({
       kind: "follow-up-deferred",
       stage,
       reason,
@@ -217,7 +217,7 @@ describe("recovery outreach follow-up", () => {
     ["funding", "provider-outcome-unknown"],
     ["funding", "identity-conflict"],
   ] as const)("does not automatically defer %s %s", (stage, reason) => {
-    expect(scheduledFollowUpDeferral(stage, reason, 1_000)).toBeNull();
+    expect(scheduledFollowUpDeferral(stage, reason, 300_000, 1_000)).toBeNull();
   });
 
   it("does not overwrite a durable attempt recipient on replay", async () => {

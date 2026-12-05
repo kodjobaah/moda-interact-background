@@ -344,14 +344,15 @@ export async function loadConversationTurn(
   const executionScope = isContinuingRecoveryStatus(recoveryStatus)
     ? "recovery"
     : "general";
-  if (
-    shopId &&
-    (shopStatus !== "ACTIVE" ||
-      !(await shopExecutionEligibilityService.isShopExecutionActive(
-        shopId,
-        executionScope,
-      )))
-  ) {
+  const execution =
+    shopId && shopStatus === "ACTIVE"
+      ? await shopExecutionEligibilityService.evaluate(
+          shopId,
+          undefined,
+          executionScope,
+        )
+      : null;
+  if (shopId && (shopStatus !== "ACTIVE" || execution?.allowed === false)) {
     return {
       shopId,
       to: to ?? "",
@@ -362,6 +363,9 @@ export async function loadConversationTurn(
       context: null,
       languageMessage: "",
       shopUnavailable: true,
+      ...(execution?.allowed === false
+        ? { shopUnavailableReason: execution.reason }
+        : {}),
     };
   }
   if (!shopId || !to)

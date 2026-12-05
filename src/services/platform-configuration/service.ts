@@ -23,6 +23,10 @@ import type {
   ConfigurationRow,
 } from "./repository.js";
 import { PlatformConfigurationFailure } from "./errors.js";
+import {
+  DELIVERY_CONTINUITY_KEY,
+  DELIVERY_CONTINUITY_DEFAULTS,
+} from "./delivery-continuity-policy.js";
 
 const validEnvironments = new Set([
   "local",
@@ -39,6 +43,7 @@ const policies = new Set<string>([
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  DELIVERY_CONTINUITY_KEY,
 ]);
 
 function strictB64(input: unknown, length?: number): Uint8Array {
@@ -289,6 +294,19 @@ export function createBackgroundPlatformConfigurationService(input: {
               decodeConfiguration(
                 "shopBrand.publicMedia",
                 SHOP_BRAND_PUBLIC_MEDIA_DEFAULTS,
+              ),
+            ),
+          });
+          continue;
+        }
+        if (!row && key === DELIVERY_CONTINUITY_KEY) {
+          output[key] = Object.freeze({
+            key,
+            version: 0,
+            value: Object.freeze(
+              decodeConfiguration(
+                DELIVERY_CONTINUITY_KEY,
+                DELIVERY_CONTINUITY_DEFAULTS,
               ),
             ),
           });

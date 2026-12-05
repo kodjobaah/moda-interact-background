@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   recovery: { recordExternalActivity: vi.fn(), getAgentContext: vi.fn() },
   processor: { enqueue: vi.fn() },
   database: { conversation: { findUniqueOrThrow: vi.fn() } },
-  eligibility: { isShopExecutionActive: vi.fn() },
+  eligibility: { evaluate: vi.fn() },
 }));
 
 vi.mock("@modainteract/moda-interact-shared/logging", async () => {
@@ -202,7 +202,10 @@ describe("WhatsApp worker inbound execution gate", () => {
       controlMode: "AI",
     });
     mocks.recovery.recordExternalActivity.mockResolvedValue({ count: 1 });
-    mocks.eligibility.isShopExecutionActive.mockResolvedValue(true);
+    mocks.eligibility.evaluate.mockResolvedValue({
+      allowed: true,
+      shopId: "shop-1",
+    });
     mocks.routing.isCurrentActiveRoute.mockResolvedValue(true);
   });
 
@@ -441,7 +444,11 @@ describe("WhatsApp worker inbound execution gate", () => {
   });
 
   it("uses recovery execution scope only for a continuing delayed recovery turn", async () => {
-    mocks.eligibility.isShopExecutionActive.mockResolvedValue(false);
+    mocks.eligibility.evaluate.mockResolvedValue({
+      allowed: false,
+      shopId: "shop-1",
+      reason: "SYNC_ERROR",
+    });
     mocks.database.conversation.findUniqueOrThrow.mockResolvedValue({
       id: "conversation-1",
       type: "RECOVERY",
@@ -459,13 +466,19 @@ describe("WhatsApp worker inbound execution gate", () => {
       messages: [],
     });
 
-    await loadConversationTurn("conversation-1", new Date());
-    expect(mocks.eligibility.isShopExecutionActive).toHaveBeenLastCalledWith(
+    expect(
+      await loadConversationTurn("conversation-1", new Date()),
+    ).toMatchObject({
+      shopUnavailable: true,
+      shopUnavailableReason: "SYNC_ERROR",
+    });
+    expect(mocks.eligibility.evaluate).toHaveBeenLastCalledWith(
       "shop-1",
+      undefined,
       "recovery",
     );
 
-    mocks.eligibility.isShopExecutionActive.mockClear();
+    mocks.eligibility.evaluate.mockClear();
     mocks.database.conversation.findUniqueOrThrow.mockResolvedValue({
       id: "conversation-1",
       type: "RECOVERY",
@@ -483,9 +496,15 @@ describe("WhatsApp worker inbound execution gate", () => {
       messages: [],
     });
 
-    await loadConversationTurn("conversation-1", new Date());
-    expect(mocks.eligibility.isShopExecutionActive).toHaveBeenLastCalledWith(
+    expect(
+      await loadConversationTurn("conversation-1", new Date()),
+    ).toMatchObject({
+      shopUnavailable: true,
+      shopUnavailableReason: "SYNC_ERROR",
+    });
+    expect(mocks.eligibility.evaluate).toHaveBeenLastCalledWith(
       "shop-1",
+      undefined,
       "general",
     );
   });
@@ -868,7 +887,10 @@ describe("ARCH-047 BG003 strict Shared-v2 template-status dispatch", () => {
 });
 
 it("loads a recovery turn with multiple active phones and its outreach-pinned recipient", async () => {
-  mocks.eligibility.isShopExecutionActive.mockResolvedValue(true);
+  mocks.eligibility.evaluate.mockResolvedValue({
+    allowed: true,
+    shopId: "shop-1",
+  });
   mocks.recovery.getAgentContext.mockResolvedValue({
     conversation: { messages: [] },
   });

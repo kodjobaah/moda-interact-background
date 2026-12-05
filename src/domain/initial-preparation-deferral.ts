@@ -105,12 +105,13 @@ export function isRecoverableInitialPreparation(reason: string): boolean {
 }
 
 /** Re-read current checkout, eligibility, and approved template state after
- * five minutes. The existing candidate/dispatch job owns this deferral. */
+ * the configured delay. The existing candidate/dispatch job owns this deferral. */
 export class InitialPreparationDeferred extends Error {
   readonly dueAtMs: number;
 
   constructor(
     readonly reason: string,
+    retryDelayMs: number,
     now: Date = new Date(),
   ) {
     super(`Initial outreach preparation deferred: ${reason}`);
@@ -121,6 +122,9 @@ export class InitialPreparationDeferred extends Error {
     if (!Number.isFinite(now.getTime())) {
       throw new RangeError("Invalid preparation deferral clock");
     }
-    this.dueAtMs = now.getTime() + 5 * 60_000;
+    if (!Number.isSafeInteger(retryDelayMs) || retryDelayMs <= 0) {
+      throw new RangeError("Invalid preparation retry delay");
+    }
+    this.dueAtMs = now.getTime() + retryDelayMs;
   }
 }

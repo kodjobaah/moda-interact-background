@@ -45,7 +45,7 @@ export function registerAbuseAdmissionCases(
     expect(test.runAgent).not.toHaveBeenCalled();
   });
 
-  it("B011-18 handles limiter unavailability with the same suppression cleanup", async () => {
+  it("B011-18 defers the original version on limiter unavailability", async () => {
     const test = harness();
     test.abuseAdmission.admitSettledTurn.mockResolvedValue({
       kind: "denied",
@@ -58,11 +58,16 @@ export function registerAbuseAdmissionCases(
       observedVersion: 3,
     });
 
-    expect(test.conversation.completeTurn).toHaveBeenCalledWith(
+    expect(test.conversation.completeTurn).not.toHaveBeenCalled();
+    expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
       "conversation-1",
       3,
     );
-    expect(test.conversation.releaseTurn).not.toHaveBeenCalled();
+    expect(test.queue.add).toHaveBeenCalledWith(
+      "process-conversation-turn",
+      { conversationId: "conversation-1", observedVersion: 3 },
+      expect.objectContaining({ delay: 30_000 }),
+    );
     expect(test.admission.reserve).not.toHaveBeenCalled();
     expect(test.runAgent).not.toHaveBeenCalled();
   });

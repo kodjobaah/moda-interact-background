@@ -1,5 +1,6 @@
+import { configuredInitialPreparationDeferral } from "../platform-configuration/delivery-continuity.js";
+import { readRecoveryExecutionPolicy } from "../platform-configuration/consumers.js";
 import {
-  InitialPreparationDeferred,
   isRecoverableInitialPreparation,
   isOriginalInitialPreparationOutcome,
 } from "../../domain/initial-preparation-deferral.js";
@@ -839,7 +840,10 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             const offerAdmissionValid =
               await this.deps.templates.validateAdmission(
                 selected.template.admissionToken,
-                AbortSignal.timeout(15_000),
+                AbortSignal.timeout(
+                  (await readRecoveryExecutionPolicy())
+                    .outreachRevalidationTimeoutMs,
+                ),
               );
             if (!offerAdmissionValid) {
               return this.deferPreparation(
@@ -1207,11 +1211,11 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
     return { kind, reason: reason ?? "unknown" };
   }
 
-  private deferPreparation(
+  private async deferPreparation(
     state: RunState,
     reason: string,
-  ): WooOutreachDispatchOutcome {
-    const deferred = new InitialPreparationDeferred(reason);
+  ): Promise<WooOutreachDispatchOutcome> {
+    const deferred = await configuredInitialPreparationDeferral(reason);
     this.logOutcome(state, "preparation-deferred", reason);
     return {
       kind: "preparation-deferred",

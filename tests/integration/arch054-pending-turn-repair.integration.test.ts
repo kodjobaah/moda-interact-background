@@ -19,15 +19,43 @@ const integrationIt =
     ? it
     : it.skip;
 const resources: Array<() => Promise<unknown>> = [];
+const TEST_WAIT_TIMEOUT_MS = 5_000;
 
 afterEach(async () => {
-  await Promise.allSettled(
-    resources
-      .splice(0)
-      .reverse()
-      .map((close) => close()),
-  );
+  const errors: unknown[] = [];
+  // Stop workers before closing their connections, and remove jobs before
+  // closing the queue. Keep database ownership alive until Redis work stops.
+  for (const close of resources.splice(0).reverse()) {
+    try {
+      await close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(
+      errors,
+      "Pending-turn repair fixture cleanup failed",
+    );
+  }
 }, 30_000);
+
+async function waitForGate(gate: Promise<void>, description: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      gate,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Timed out waiting for ${description}`)),
+          TEST_WAIT_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 const runtimeConfig = {
   current: () => ({
@@ -79,24 +107,13 @@ async function createFixture(count: number, clock: Date) {
   });
 
   const connection = new IORedis(redisUrl!, { maxRetriesPerRequest: null });
-  const queue = new Queue<ConversationTurnJob>("whatsapp-events", {
+  const queue = new Queue<ConversationTurnJob>(`arch054repair-${suffix}`, {
     connection,
   });
   resources.push(
     () => connection.quit(),
     () => queue.close(),
-    async () => {
-      const jobs = await queue.getJobs(
-        ["waiting", "delayed", "failed", "completed"],
-        0,
-        -1,
-      );
-      await Promise.all(
-        jobs
-          .filter((job) => job.data.conversationId.startsWith(idPrefix))
-          .map((job) => job.remove()),
-      );
-    },
+    () => queue.obliterate(),
   );
   await queue.waitUntilReady();
   return { idPrefix, queue };
@@ -128,13 +145,20 @@ async function waitForJobState(
   jobId: string,
   state: string,
 ) {
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + TEST_WAIT_TIMEOUT_MS;
+  let lastState = "missing";
+  let failedReason: string | undefined;
   while (Date.now() < deadline) {
     const current = await queue.getJob(jobId);
-    if (current && (await current.getState()) === state) return;
+    lastState = current ? await current.getState() : "missing";
+    failedReason = current?.failedReason;
+    if (lastState === state) return;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  throw new Error(`Timed out waiting for job ${jobId} to enter ${state}`);
+  throw new Error(
+    `Timed out waiting for job ${jobId} to enter ${state}; ` +
+      `last state=${lastState}; failure=${failedReason ?? "none"}`,
+  );
 }
 
 describe("ARCH-054 pending delayed AI turn repair", () => {
@@ -223,7 +247,7 @@ describe("ARCH-054 pending delayed AI turn repair", () => {
         maxRetriesPerRequest: null,
       });
       const worker = new Worker<ConversationTurnJob>(
-        "whatsapp-events",
+        queue.name,
         async (job) => {
           if (job.data.conversationId === conversationId)
             await processor.process(job.data);
@@ -396,14 +420,17 @@ describe("ARCH-054 pending delayed AI turn repair", () => {
         releaseSuccessfulAttempt = resolve;
       });
       const worker = new Worker<ConversationTurnJob>(
-        "whatsapp-events",
+        queue.name,
         async (job: Job<ConversationTurnJob>) => {
           if (job.id !== jobId) return;
           deliveryCount++;
           if (deliveryCount === 1)
             throw new Error("transient processor failure");
           enterSuccessfulAttempt();
-          await successfulAttemptGate;
+          await waitForGate(
+            successfulAttemptGate,
+            "successful attempt release",
+          );
           const claimed = await prisma.conversation.updateMany({
             where: {
               id: conversationId,
@@ -455,7 +482,7 @@ describe("ARCH-054 pending delayed AI turn repair", () => {
           if (id === jobId && job && (await job.getState()) === "failed") {
             lookupCount++;
             if (lookupCount === 2) releaseLookups();
-            await bothFailedLookups;
+            await waitForGate(bothFailedLookups, "both failed-job lookups");
           }
           return job;
         },
@@ -485,14 +512,20 @@ describe("ARCH-054 pending delayed AI turn repair", () => {
         });
         expect(deliveryCount).toBe(1);
 
-        const [first, second] = await Promise.all([
+        // Wait for both repair calls to settle even on failure, so neither can
+        // continue mutating the fixture after teardown begins.
+        const [firstResult, secondResult] = await Promise.allSettled([
           repairService(concurrentQueue, () => clock).runPass(),
           repairService(concurrentQueue, () => clock).runPass(),
         ]);
+        if (firstResult.status === "rejected") throw firstResult.reason;
+        if (secondResult.status === "rejected") throw secondResult.reason;
+        const first = firstResult.value;
+        const second = secondResult.value;
         expect(first.scanned + second.scanned).toBe(2);
         expect(first.requeued + second.requeued).toBe(1);
         expect(first.skipped + second.skipped).toBe(1);
-        await successfulAttemptEntered;
+        await waitForGate(successfulAttemptEntered, "retried worker entry");
 
         const afterRepair = await prisma.conversation.findUniqueOrThrow({
           where: { id: conversationId },
@@ -507,7 +540,7 @@ describe("ARCH-054 pending delayed AI turn repair", () => {
         expect(afterRepair).toEqual(before);
 
         releaseSuccessfulAttempt();
-        const completionDeadline = Date.now() + 5_000;
+        const completionDeadline = Date.now() + TEST_WAIT_TIMEOUT_MS;
         while (Date.now() < completionDeadline) {
           const completed = await prisma.conversation.findUniqueOrThrow({
             where: { id: conversationId },

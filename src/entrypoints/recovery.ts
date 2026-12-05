@@ -1,7 +1,10 @@
 import { Queue } from "bullmq";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
-import { readWooCouponPolicy } from "../services/platform-configuration/consumers.js";
+import {
+  readWooCouponPolicy,
+  readDeliveryContinuityPolicy,
+} from "../services/platform-configuration/consumers.js";
 import prisma from "../lib/db.js";
 import { startReadyWorkerProcess } from "../runtime/readiness.js";
 import { closeWorkerObservability } from "../runtime/observability.js";
@@ -109,8 +112,12 @@ void startReadyWorkerProcess({
         // Same leased repair cycle, no additional scheduler or queue. A failed
         // discovery pass must not prevent the existing funding cleanup.
         try {
+          const policy = await readDeliveryContinuityPolicy();
           const result = await followUpJobRepair.runPage({
-            limit: Math.min(runtimeConfig.recoveryRepairShopBatchSize, 100),
+            limit: Math.min(
+              runtimeConfig.recoveryRepairShopBatchSize,
+              policy.scheduledFollowUpRepairBatchSize,
+            ),
             checkoutRecoveryLifetimeDays:
               runtimeConfig.checkoutRecoveryLifetimeDays,
           });

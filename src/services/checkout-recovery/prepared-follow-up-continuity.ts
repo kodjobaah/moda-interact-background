@@ -1,5 +1,5 @@
 import { recoverPreparedScheduledFollowUpFunding } from "../recovery-allowance/prepared-scheduled-follow-up-funding.js";
-import { scheduledFollowUpDeferral } from "../../domain/recovery-outreach-follow-up.js";
+import { configuredScheduledFollowUpDeferral } from "../platform-configuration/delivery-continuity.js";
 import {
   inspectPreparedScheduledFollowUp,
   type PreparedScheduledFollowUpScope,
@@ -33,7 +33,10 @@ export async function retainedScheduledFollowUpRefusal(
   const deferred =
     outcome.providerDispatchState === "NOT_DISPATCHED" &&
     (outcome.stage === "final_permit" || outcome.stage === "moderation")
-      ? scheduledFollowUpDeferral("prepared", outcome.reasonCode)
+      ? await configuredScheduledFollowUpDeferral(
+          "prepared",
+          outcome.reasonCode,
+        )
       : null;
   if (deferred) {
     const current = await inspectPreparedScheduledFollowUp(scope);
@@ -72,8 +75,14 @@ export async function resumePreparedScheduledFollowUp(input: {
     const recovered = await recoverPreparedScheduledFollowUpFunding(scope);
     if (recovered.kind === "funding-deferred")
       return (
-        scheduledFollowUpDeferral("funding", recovered.reason) ??
-        scheduledFollowUpDeferral("prepared", recovered.reason) ??
+        (await configuredScheduledFollowUpDeferral(
+          "funding",
+          recovered.reason,
+        )) ??
+        (await configuredScheduledFollowUpDeferral(
+          "prepared",
+          recovered.reason,
+        )) ??
         held
       );
     evidence = recovered;
@@ -93,7 +102,12 @@ export async function resumePreparedScheduledFollowUp(input: {
     mediaAttemptId: scope.attemptId,
   });
   if (selected.kind !== "prepared") {
-    return scheduledFollowUpDeferral("preparation", selected.reason) ?? held;
+    return (
+      (await configuredScheduledFollowUpDeferral(
+        "preparation",
+        selected.reason,
+      )) ?? held
+    );
   }
   // Exceptions are not proof of non-dispatch. Propagate them to the existing
   // worker/provider reconciliation owners rather than releasing or re-reserving

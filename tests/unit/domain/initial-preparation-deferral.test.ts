@@ -21,7 +21,7 @@ describe("initial preparation deferral", () => {
     "reconsiders %s after a delay without granting provider permission",
     (reason) => {
       const now = new Date("2026-12-04T12:00:00Z");
-      const held = new InitialPreparationDeferred(reason, now);
+      const held = new InitialPreparationDeferred(reason, 300_000, now);
       expect(held.reason).toBe(reason);
       expect(held.dueAtMs).toBe(now.getTime() + 300_000);
     },
@@ -46,7 +46,7 @@ describe("initial preparation deferral", () => {
     "unknown",
   ])("never classifies %s as preparation retry", (reason) => {
     expect(isRecoverableInitialPreparation(reason)).toBe(false);
-    expect(() => new InitialPreparationDeferred(reason)).toThrow();
+    expect(() => new InitialPreparationDeferred(reason, 300_000)).toThrow();
   });
 
   it.each([
@@ -110,14 +110,18 @@ describe("initial preparation deferral", () => {
           "attempt-1",
         ),
       ).toBe(false);
-      expect(new InitialPreparationDeferred(reason).reason).toBe(reason);
+      expect(new InitialPreparationDeferred(reason, 300_000).reason).toBe(
+        reason,
+      );
     },
   );
 
   it("defers a stale offer without treating other admission denials as template deferrals", () => {
     expect(
-      new InitialPreparationDeferred("OFFER_SOURCE_CHANGED_BEFORE_PERMIT")
-        .reason,
+      new InitialPreparationDeferred(
+        "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
+        300_000,
+      ).reason,
     ).toBe("OFFER_SOURCE_CHANGED_BEFORE_PERMIT");
     for (const reason of [
       "local-no-contact",
@@ -178,7 +182,7 @@ describe("initial preparation deferral", () => {
         ),
       ).toBe(false);
     }
-    expect(new InitialPreparationDeferred(reason).reason).toBe(reason);
+    expect(new InitialPreparationDeferred(reason, 300_000).reason).toBe(reason);
   });
 
   it("generates a targeted successor distinct from the active job", () => {

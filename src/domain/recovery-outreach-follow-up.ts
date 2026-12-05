@@ -77,11 +77,10 @@ export type FollowUpDeferral = {
   dueAtMs: number;
 };
 
-export function scheduledFollowUpDeferral(
+export function isScheduledFollowUpDeferralReason(
   stage: FollowUpDeferral["stage"],
   reason: string,
-  nowMs = Date.now(),
-): FollowUpDeferral | null {
+): boolean {
   const allowed =
     stage === "preparation"
       ? FOLLOW_UP_PREPARATION_DEFERRALS
@@ -90,13 +89,23 @@ export function scheduledFollowUpDeferral(
         : stage === "prepared"
           ? PREPARED_FOLLOW_UP_DEFERRALS
           : FOLLOW_UP_CAPACITY_DEFERRALS;
-  if (!allowed.has(reason)) return null;
+  return allowed.has(reason);
+}
+
+export function scheduledFollowUpDeferral(
+  stage: FollowUpDeferral["stage"],
+  reason: string,
+  retryDelayMs: number,
+  nowMs = Date.now(),
+): FollowUpDeferral | null {
+  if (!isScheduledFollowUpDeferralReason(stage, reason)) return null;
   if (!Number.isFinite(nowMs)) throw new RangeError("Invalid follow-up clock");
-  // Exceeds the existing two-minute follow-up funding work lease.
+  if (!Number.isSafeInteger(retryDelayMs) || retryDelayMs <= 0)
+    throw new RangeError("Invalid follow-up retry delay");
   return {
     kind: "follow-up-deferred",
     stage,
     reason,
-    dueAtMs: nowMs + 5 * 60_000,
+    dueAtMs: nowMs + retryDelayMs,
   };
 }

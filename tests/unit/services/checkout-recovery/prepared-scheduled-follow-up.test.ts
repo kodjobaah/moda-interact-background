@@ -321,7 +321,7 @@ describe("original prepared scheduled follow-up evidence", () => {
     "provider-outcome-unknown",
   ])("never automatically defers %s", (reason) => {
     expect(
-      scheduledFollowUpDeferral("prepared", reason, now.getTime()),
+      scheduledFollowUpDeferral("prepared", reason, 300_000, now.getTime()),
     ).toBeNull();
   });
 });

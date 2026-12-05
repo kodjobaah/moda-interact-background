@@ -1,4 +1,27 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+
+vi.mock(
+  "../../../src/services/platform-configuration/consumers.js",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../src/services/platform-configuration/consumers.js")
+      >();
+    const { DELIVERY_CONTINUITY_DEFAULTS } =
+      await import("../../../src/services/platform-configuration/delivery-continuity-policy.js");
+    const { RECOVERY_EXECUTION_DEFAULTS } =
+      await import("../../../src/services/platform-configuration/contracts.js");
+    return {
+      ...actual,
+      readDeliveryContinuityPolicy: vi.fn(
+        async () => DELIVERY_CONTINUITY_DEFAULTS,
+      ),
+      readRecoveryExecutionPolicy: vi.fn(
+        async () => RECOVERY_EXECUTION_DEFAULTS,
+      ),
+    };
+  },
+);
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 vi.mock("../../../src/lib/db.js", () => ({ default: {} }));
 import {

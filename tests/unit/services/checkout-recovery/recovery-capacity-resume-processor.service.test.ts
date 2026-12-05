@@ -1389,7 +1389,10 @@ describe("capacity resume initial preparation deferral", () => {
   it("schedules a targeted preparation successor on the existing queue", async () => {
     const h = createHarness();
     schedule.mockClear();
-    const held = new InitialPreparationDeferred("NO_APPROVED_ASSIGNMENT");
+    const held = new InitialPreparationDeferred(
+      "NO_APPROVED_ASSIGNMENT",
+      300_000,
+    );
     h.initiate.mockRejectedValueOnce(held);
     await expect(
       h.service.resume("recovery-1", "credit-purchased"),

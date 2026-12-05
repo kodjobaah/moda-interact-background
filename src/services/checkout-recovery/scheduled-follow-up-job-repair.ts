@@ -1,3 +1,4 @@
+import { DELIVERY_CONTINUITY_BOUNDS } from "../platform-configuration/delivery-continuity-policy.js";
 import { isPreparedScheduledFollowUpRepairable } from "../recovery-allowance/prepared-scheduled-follow-up.js";
 import type { PrismaClient } from "@prisma/client";
 import {
@@ -73,7 +74,8 @@ export class ScheduledFollowUpJobRepair {
     if (
       !Number.isSafeInteger(input.limit) ||
       input.limit < 1 ||
-      input.limit > 250 ||
+      input.limit >
+        DELIVERY_CONTINUITY_BOUNDS.scheduledFollowUpRepairBatchSize[1] ||
       !Number.isFinite(now.getTime()) ||
       !Number.isSafeInteger(input.checkoutRecoveryLifetimeDays) ||
       input.checkoutRecoveryLifetimeDays < 0

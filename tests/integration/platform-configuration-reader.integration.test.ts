@@ -7,6 +7,10 @@ import {
 } from "@modainteract/moda-interact-shared/security/credentials/node";
 import { PrismaClient } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
+import {
+  DELIVERY_CONTINUITY_DEFAULTS,
+  DELIVERY_CONTINUITY_KEY,
+} from "../../src/services/platform-configuration/delivery-continuity-policy.js";
 import { createPrismaConfigurationRepository } from "../../src/services/platform-configuration/repository.js";
 import { createBackgroundPlatformConfigurationService } from "../../src/services/platform-configuration/service.js";
 
@@ -19,6 +23,68 @@ const describeWithDatabase =
 describeWithDatabase(
   "ARCH-043 PostgreSQL Background moderation configuration",
   () => {
+    it("reads a saved delivery continuity value from the existing configuration table", async () => {
+      const db = new PrismaClient({ datasourceUrl: url! });
+      const environment = "test";
+      const key = DELIVERY_CONTINUITY_KEY;
+      const where = { environment_key: { environment, key } };
+      let created = false;
+      try {
+        if (await db.platformConfiguration.findUnique({ where }))
+          throw new Error(
+            "Disposable integration test requires an empty delivery policy namespace",
+          );
+        const reader = createBackgroundPlatformConfigurationService({
+          environment,
+          repository: createPrismaConfigurationRepository(db),
+          unsealKeyring: () => {
+            throw new Error("Public policy requires no keyring");
+          },
+        });
+        expect(await reader.read(key)).toMatchObject({
+          version: 0,
+          value: DELIVERY_CONTINUITY_DEFAULTS,
+        });
+        const first = {
+          ...DELIVERY_CONTINUITY_DEFAULTS,
+          initialPreparationRetryDelayMs: 45_000,
+        };
+        await db.platformConfiguration.create({
+          data: { environment, key, value: first, version: 1 },
+        });
+        created = true;
+        expect(await reader.read(key)).toMatchObject({
+          version: 1,
+          value: first,
+        });
+        const next = {
+          ...first,
+          aiResponseRetryDelayMs: 47_000,
+          scheduledFollowUpRepairBatchSize: 200,
+        };
+        await db.platformConfiguration.update({
+          where,
+          data: { value: next, version: 2 },
+        });
+        expect(await reader.read(key)).toMatchObject({
+          version: 2,
+          value: next,
+        });
+        await db.platformConfiguration.update({
+          where,
+          data: {
+            value: { ...next, scheduledFollowUpRepairBatchSize: 251 },
+            version: 3,
+          },
+        });
+        await expect(reader.read(key)).rejects.toMatchObject({
+          code: "INVALID",
+        });
+      } finally {
+        if (created) await db.platformConfiguration.delete({ where });
+        await db.$disconnect();
+      }
+    });
     it("reads one sealed generic OpenAI key with moderation policy and observes rotation", async () => {
       const db = new PrismaClient({ datasourceUrl: url! });
       const environment = "test";

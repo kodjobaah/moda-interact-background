@@ -344,6 +344,35 @@ describe("InboundWhatsAppAbuseAdmissionService", () => {
     });
   });
 
+  it("preserves the original settled limiter error for diagnostics", async () => {
+    const failure = new Error("redis down");
+    const logs = logger();
+    const service = new InboundWhatsAppAbuseAdmissionService(
+      { eval: vi.fn().mockRejectedValue(failure) },
+      logs,
+      runtimeConfig,
+    );
+    await expect(
+      service.admitSettledTurn({
+        conversationId: "conversation-1",
+        observedVersion: 3,
+        shopId: "shop-1",
+        customerPhone: "+447700900000",
+        conversationType: "RECOVERY",
+        hasReplyContext: true,
+        checkoutRecoveryId: "recovery-1",
+      }),
+    ).resolves.toEqual({
+      kind: "denied",
+      stage: "settled-turn",
+      reason: "LIMITER_UNAVAILABLE",
+    });
+    expect(logs.error).toHaveBeenCalledWith(
+      "whatsapp.abuse_admission.limiter_failed",
+      { stage: "settled-turn", error: failure },
+    );
+  });
+
   it("uses discovery limits only without reply context", async () => {
     const redis = { eval: vi.fn().mockResolvedValue(0) };
     const service = new InboundWhatsAppAbuseAdmissionService(

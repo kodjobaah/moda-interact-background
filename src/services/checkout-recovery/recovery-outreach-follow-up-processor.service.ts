@@ -4,7 +4,7 @@ import {
 } from "./prepared-follow-up-continuity.js";
 import { inspectPreparedScheduledFollowUp } from "../recovery-allowance/prepared-scheduled-follow-up.js";
 import { AllowanceHeld } from "../recovery-allowance/storage.js";
-import { scheduledFollowUpDeferral } from "../../domain/recovery-outreach-follow-up.js";
+import { configuredScheduledFollowUpDeferral } from "../platform-configuration/delivery-continuity.js";
 import { effectiveInitialForFollowUp } from "../recovery-delivery-retry/effective-initial.js";
 import {
   recoveryAllowanceService,
@@ -313,7 +313,10 @@ export class RecoveryOutreachFollowUpProcessorService {
             initiationKey,
           });
           const deferred = released
-            ? scheduledFollowUpDeferral("preparation", selected.reason)
+            ? await configuredScheduledFollowUpDeferral(
+                "preparation",
+                selected.reason,
+              )
             : null;
           if (deferred) return deferred;
           return {
@@ -369,7 +372,10 @@ export class RecoveryOutreachFollowUpProcessorService {
           ) {
             // The current lease owner may still be working. Do not clear the
             // claim or acquire another reservation while it is live.
-            return scheduledFollowUpDeferral("funding", error.reason)!;
+            return (await configuredScheduledFollowUpDeferral(
+              "funding",
+              error.reason,
+            ))!;
           }
           throw error;
         }
@@ -405,7 +411,10 @@ export class RecoveryOutreachFollowUpProcessorService {
           // No funding was admitted. Reconsider this same job only for known
           // capacity denials; reservation-in-flight requires evidence/repair.
           const deferred = released
-            ? scheduledFollowUpDeferral("capacity", billing.reason)
+            ? await configuredScheduledFollowUpDeferral(
+                "capacity",
+                billing.reason,
+              )
             : null;
           if (deferred) return deferred;
           return { kind: "capacity-blocked", reason: billing.reason } as const;
@@ -427,7 +436,10 @@ export class RecoveryOutreachFollowUpProcessorService {
           // must prove exact unused funding under the allowance lease before
           // reactivation; an in-flight source alone never authorises a send.
           const deferred = released
-            ? scheduledFollowUpDeferral("funding", revalidated.reason)
+            ? await configuredScheduledFollowUpDeferral(
+                "funding",
+                revalidated.reason,
+              )
             : null;
           if (deferred) return deferred;
           return {

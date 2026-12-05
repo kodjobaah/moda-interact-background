@@ -256,7 +256,17 @@ export class InboundWhatsAppAbuseAdmissionService {
       const reason = denied?.reason ?? "LIMITER_UNAVAILABLE";
       this.recordAdmission(stage, "denied", reason, telemetry);
       return { kind: "denied", stage, reason };
-    } catch {
+    } catch (error) {
+      if (stage === "settled-turn") {
+        try {
+          this.logger.error("whatsapp.abuse_admission.limiter_failed", {
+            stage,
+            error,
+          });
+        } catch {
+          // A logging sink failure must not bypass the admission decision.
+        }
+      }
       this.recordAdmission(stage, "denied", "LIMITER_UNAVAILABLE", telemetry);
       return { kind: "denied", stage, reason: "LIMITER_UNAVAILABLE" };
     }

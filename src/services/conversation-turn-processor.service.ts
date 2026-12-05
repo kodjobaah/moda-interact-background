@@ -40,6 +40,14 @@ import {
 } from "../runtime/background-runtime-config.js";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import { resolveEligibleAt } from "./conversation-ai-delay/eligibility.js";
+import { readDeliveryContinuityPolicy } from "./platform-configuration/consumers.js";
+import {
+  agentResponseRetryDisposition,
+  temporaryAgentReservationRefusal,
+  temporaryShopDenial,
+} from "./conversation-ai-delay/response-deferral.js";
+import type { AgentTurnIdentity } from "./outbound-whatsapp-admission/agent-turn-receipt.js";
+import type { ShopExecutionDenialReason } from "./shop-execution-eligibility.service.js";
 
 export const PROCESSING_LEASE_MS = 120_000;
 
@@ -93,6 +101,7 @@ export type LoadedConversationTurn<TContext> = {
   clarificationText?: string;
   handledWithoutAgent?: boolean;
   shopUnavailable?: boolean;
+  shopUnavailableReason?: ShopExecutionDenialReason;
 };
 
 export type ConversationTurnProcessorDependencies<TContext, TResult> = {
@@ -109,6 +118,10 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
     | "applyDetectedLanguage"
   >;
   admission: {
+    /** A duplicate reservation alone is not evidence that the response arrived. */
+    hasConfirmedAgentTurnReceipt?: (
+      input: AgentTurnIdentity,
+    ) => Promise<boolean>;
     reserve: (input: {
       shopId: string;
       conversationId: string;
@@ -412,6 +425,48 @@ export class ConversationTurnProcessor<TContext, TResult> {
         await this.enqueue(conversationId, latest.inboundVersion);
       }
     };
+    let leaseReleasedForDeferral = false;
+    const deferOwnedTurn = async (reason: string, requestedDelay?: number) => {
+      const delay =
+        requestedDelay ??
+        (await readDeliveryContinuityPolicy()).aiResponseRetryDelayMs;
+      this.logger.info("whatsapp.turn.response_deferred", {
+        conversationId,
+        observedVersion,
+        reason,
+        delayMs: delay,
+      });
+      await this.dependencies.conversation.releaseTurn(
+        conversationId,
+        observedVersion,
+      );
+      leaseReleasedForDeferral = true;
+      const latest =
+        await this.dependencies.conversation.getTurnState(conversationId);
+      if (latest.inboundVersion > observedVersion) {
+        if (
+          latest.lastProcessedVersion < latest.inboundVersion &&
+          latest.pendingTurnStartedAt !== null
+        ) {
+          await this.enqueue(conversationId, latest.inboundVersion);
+        }
+        return;
+      }
+      if (turnStaleReason(latest, observedVersion)) return;
+      await this.schedule(conversationId, observedVersion, delay, activeJob);
+    };
+    const deferAgentDelivery = async (
+      delivery: OutboundAdmissionResult,
+      multipart: boolean,
+    ): Promise<boolean> => {
+      const disposition = agentResponseRetryDisposition(delivery, multipart);
+      if (disposition === null || delivery.kind !== "suppressed") return false;
+      await deferOwnedTurn(
+        delivery.deliveryOutcome?.reasonCode ?? delivery.reason,
+        disposition === "immediate" ? 0 : undefined,
+      );
+      return true;
+    };
     let admission: Admitted | null = null;
     let providerSendAttempted = false;
     let reservationFailed = false;
@@ -535,6 +590,10 @@ export class ConversationTurnProcessor<TContext, TResult> {
       }
 
       if (loaded.shopUnavailable) {
+        if (temporaryShopDenial(loaded.shopUnavailableReason)) {
+          await deferOwnedTurn(loaded.shopUnavailableReason);
+          return;
+        }
         await this.finishInactiveTurn(
           conversationId,
           observedVersion,
@@ -567,6 +626,10 @@ export class ConversationTurnProcessor<TContext, TResult> {
         checkoutRecoveryId: loaded.checkoutRecoveryId,
       });
       if (abuse.kind !== "allowed") {
+        if (abuse.reason === "LIMITER_UNAVAILABLE") {
+          await deferOwnedTurn(abuse.reason);
+          return;
+        }
         this.logger.debug("whatsapp.turn.suppressed", {
           conversationId,
           observedVersion,
@@ -705,18 +768,21 @@ export class ConversationTurnProcessor<TContext, TResult> {
           : {}),
       });
       if (reserved.kind !== "admitted") {
-        if (reserved.reason === "allowance-funding-held") {
-          await this.dependencies.conversation.releaseTurn(
-            conversationId,
-            observedVersion,
-          );
-          await this.schedule(
-            conversationId,
-            observedVersion,
-            30_000,
-            activeJob,
-          );
+        if (temporaryAgentReservationRefusal(reserved)) {
+          await deferOwnedTurn(reserved.reason);
           return;
+        }
+        if (reserved.reason === "duplicate") {
+          const confirmed =
+            await this.dependencies.admission.hasConfirmedAgentTurnReceipt?.({
+              shopId: loaded.shopId,
+              conversationId,
+              observedVersion,
+            });
+          if (!confirmed) {
+            await deferOwnedTurn("agent-admission-receipt-unconfirmed");
+            return;
+          }
         }
         await completeOwnedTurn();
         this.logger.debug("whatsapp.turn.completed", {
@@ -746,6 +812,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
       type GenerationOutcome =
         | { kind: "agent"; result: TResult }
         | { kind: "fallback"; fallback: AiFailureFallback };
+      let terminalDelivery: OutboundAdmissionResult | undefined;
       const result = await runCommerceAgentAfterAdmission<
         TContext,
         GenerationOutcome
@@ -844,10 +911,19 @@ export class ConversationTurnProcessor<TContext, TResult> {
           }
           return { kind: "fallback", fallback };
         },
-        sendPreparedText,
+        sendPreparedText: async (input) => {
+          const delivery = await sendPreparedText(input);
+          terminalDelivery = delivery;
+          return delivery;
+        },
         failPrepared,
       });
       if (result === null) {
+        if (
+          terminalDelivery &&
+          (await deferAgentDelivery(terminalDelivery, false))
+        )
+          return;
         await completeOwnedTurn();
         this.logger.debug("whatsapp.turn.completed", {
           conversationId,
@@ -1079,16 +1155,12 @@ export class ConversationTurnProcessor<TContext, TResult> {
         ...(productContextUpdate ? { productContextUpdate } : {}),
       });
       if (
-        deliveryResult.kind === "suppressed" &&
-        deliveryResult.reason === "allowance-capacity-reopened"
-      ) {
-        await this.dependencies.conversation.releaseTurn(
-          conversationId,
-          observedVersion,
-        );
-        await this.schedule(conversationId, observedVersion, 0, activeJob);
+        await deferAgentDelivery(
+          deliveryResult,
+          Boolean(composed.multipartPlan || composed.commonLayout),
+        )
+      )
         return;
-      }
       await completeOwnedTurn();
       this.logger.debug("whatsapp.turn.completed", {
         conversationId,
@@ -1162,10 +1234,12 @@ export class ConversationTurnProcessor<TContext, TResult> {
         });
         return;
       }
-      await this.dependencies.conversation.releaseTurn(
-        conversationId,
-        observedVersion,
-      );
+      if (!leaseReleasedForDeferral) {
+        await this.dependencies.conversation.releaseTurn(
+          conversationId,
+          observedVersion,
+        );
+      }
       throw error;
     }
   }

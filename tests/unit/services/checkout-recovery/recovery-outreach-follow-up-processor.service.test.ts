@@ -1,5 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock(
+  "../../../../src/services/platform-configuration/consumers.js",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../../src/services/platform-configuration/consumers.js")
+      >();
+    const { DELIVERY_CONTINUITY_DEFAULTS } =
+      await import("../../../../src/services/platform-configuration/delivery-continuity-policy.js");
+    const { RECOVERY_EXECUTION_DEFAULTS } =
+      await import("../../../../src/services/platform-configuration/contracts.js");
+    return {
+      ...actual,
+      readDeliveryContinuityPolicy: vi.fn(
+        async () => DELIVERY_CONTINUITY_DEFAULTS,
+      ),
+      readRecoveryExecutionPolicy: vi.fn(
+        async () => RECOVERY_EXECUTION_DEFAULTS,
+      ),
+    };
+  },
+);
+
 const mocks = vi.hoisted(() => ({
   prisma: {
     checkoutRecovery: { findUnique: vi.fn(), updateMany: vi.fn() },

@@ -1,5 +1,6 @@
+import { configuredInitialPreparationDeferral } from "../platform-configuration/delivery-continuity.js";
+import { readRecoveryExecutionPolicy } from "../platform-configuration/consumers.js";
 import {
-  InitialPreparationDeferred,
   isRecoverableInitialPreparation,
   isOriginalInitialPreparationOutcome,
 } from "../../domain/initial-preparation-deferral.js";
@@ -815,7 +816,7 @@ export class RecoveryInitiationService {
     });
     if (selected.kind !== "prepared") {
       if (isRecoverableInitialPreparation(selected.reason)) {
-        throw new InitialPreparationDeferred(selected.reason);
+        throw await configuredInitialPreparationDeferral(selected.reason);
       }
       return recovery;
     }
@@ -928,13 +929,16 @@ export class RecoveryInitiationService {
         const offerAdmissionValid =
           await automatedRecoveryTemplateService.validateAdmission(
             selected.admissionToken,
-            AbortSignal.timeout(15_000),
+            AbortSignal.timeout(
+              (await readRecoveryExecutionPolicy())
+                .outreachRevalidationTimeoutMs,
+            ),
           );
         if (!offerAdmissionValid) {
           // No provider permit has been requested. Keep the exact reservation
           // for the same logical initial, rather than leaving a released
           // reservation that the existing preflight cannot resume.
-          throw new InitialPreparationDeferred(
+          throw await configuredInitialPreparationDeferral(
             "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
           );
         }
@@ -1010,7 +1014,7 @@ export class RecoveryInitiationService {
               : "provider-outcome-unknown",
           );
         }
-        throw new InitialPreparationDeferred(result.reason);
+        throw await configuredInitialPreparationDeferral(result.reason);
       }
       // Preserve the prepared message and usage identity. A confirmed cooldown
       // releases its unused funding inside the final SQL permit transaction.

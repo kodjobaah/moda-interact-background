@@ -1,4 +1,9 @@
 import { Buffer } from "node:buffer";
+import {
+  DELIVERY_CONTINUITY_DEFAULTS,
+  DELIVERY_CONTINUITY_KEY,
+  DELIVERY_CONTINUITY_BOUNDS,
+} from "../../../../src/services/platform-configuration/delivery-continuity-policy.js";
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import {
@@ -91,9 +96,9 @@ function setup(initial: ConfigurationRow[]) {
 }
 
 describe("ARCH-043 Background typed configuration read boundary", () => {
-  it("recognises 20 exact registry identities, reads twelve purposes, and denies the other eight", async () => {
-    expect(new Set(REGISTERED_KEYS).size).toBe(20);
-    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(12);
+  it("recognises 21 exact registry identities, reads thirteen purposes, and denies the other eight", async () => {
+    expect(new Set(REGISTERED_KEYS).size).toBe(21);
+    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(13);
     const { service, readRows } = setup([]);
     for (const key of REGISTERED_KEYS.filter(
       (key) => !BACKGROUND_READABLE_KEYS.includes(key as never),
@@ -230,6 +235,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
         bucketName: "moda-interact-shop-brands",
       },
       "commerce.recoveryExecution": RECOVERY_EXECUTION_DEFAULTS,
+      [DELIVERY_CONTINUITY_KEY]: DELIVERY_CONTINUITY_DEFAULTS,
       "ai.providers": {
         openAiApiKey: "openai-generic-secret",
         groqApiKey: "groq-generic-secret",
@@ -245,6 +251,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
           "omini.moderation",
           "shopBrand.publicMedia",
           "commerce.recoveryExecution",
+          DELIVERY_CONTINUITY_KEY,
         ].includes(key)
           ? value
           : seal(key, 1, value),
@@ -254,7 +261,43 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
     for (const key of BACKGROUND_READABLE_KEYS) {
       expect((await context.service.read(key)).value).toEqual(values[key]);
     }
-    expect(context.readRows).toHaveBeenCalledTimes(12);
+    expect(context.readRows).toHaveBeenCalledTimes(13);
+  });
+
+  it("uses delivery continuity defaults only for an absent row and observes new revisions", async () => {
+    const context = setup([]);
+    expect(await context.service.read(DELIVERY_CONTINUITY_KEY)).toEqual({
+      key: DELIVERY_CONTINUITY_KEY,
+      version: 0,
+      value: DELIVERY_CONTINUITY_DEFAULTS,
+    });
+    const updated = {
+      ...DELIVERY_CONTINUITY_DEFAULTS,
+      aiResponseRetryDelayMs: 47_000,
+    };
+    context.update([row(DELIVERY_CONTINUITY_KEY, updated, 2)]);
+    expect(await context.service.read(DELIVERY_CONTINUITY_KEY)).toMatchObject({
+      version: 2,
+      value: updated,
+    });
+    for (const [field, [min, max]] of Object.entries(
+      DELIVERY_CONTINUITY_BOUNDS,
+    )) {
+      for (const invalid of [min - 1, max + 1, 1.5, "5000", undefined]) {
+        context.update([
+          row(DELIVERY_CONTINUITY_KEY, { ...updated, [field]: invalid }, 3),
+        ]);
+        await expect(
+          context.service.read(DELIVERY_CONTINUITY_KEY),
+        ).rejects.toMatchObject({ code: "INVALID" });
+      }
+    }
+    context.update([
+      row(DELIVERY_CONTINUITY_KEY, { ...updated, unrecognised: 1 }, 4),
+    ]);
+    await expect(
+      context.service.read(DELIVERY_CONTINUITY_KEY),
+    ).rejects.toMatchObject({ code: "INVALID" });
   });
 
   it("uses the approved public ShopBrand media defaults on read without creating a row", async () => {
