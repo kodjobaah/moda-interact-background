@@ -1,3 +1,4 @@
+import { AllowanceHeld } from "../recovery-allowance/storage.js";
 import { scheduledFollowUpDeferral } from "../../domain/recovery-outreach-follow-up.js";
 import { effectiveInitialForFollowUp } from "../recovery-delivery-retry/effective-initial.js";
 import {
@@ -45,7 +46,10 @@ export class RecoveryOutreachFollowUpProcessorService {
     private readonly storedConsent: StoredRecoveryConsentReader = recoveryStoredConsentService,
     private readonly allowance: Pick<
       RecoveryAllowanceService,
-      "limits" | "beginFollowUp" | "attachFollowUp"
+      | "limits"
+      | "beginFollowUp"
+      | "attachFollowUp"
+      | "resumeScheduledFollowUpFunding"
     > = recoveryAllowanceService,
     private readonly wooLock: Pick<
       WooCheckoutLeaseGuard,
@@ -329,17 +333,50 @@ export class RecoveryOutreachFollowUpProcessorService {
           }
           return { kind: "suppressed", reason: "already-claimed" } as const;
         }
-        const allowanceBlockId = await this.allowance.beginFollowUp({
-          shopId: recovery.shopId,
-          recoveryId,
-          attemptId: attempt.id,
-          limits: await this.allowance.limits(recovery.shopId),
-        });
-        let billing = await this.billingService.admit({
-          shopId: recovery.shopId,
-          recoveryId,
-          outreachAttemptId: attempt.id,
-        });
+        let allowanceBlockId: Awaited<
+          ReturnType<RecoveryAllowanceService["beginFollowUp"]>
+        >;
+        try {
+          allowanceBlockId = await this.allowance.beginFollowUp({
+            shopId: recovery.shopId,
+            recoveryId,
+            attemptId: attempt.id,
+            limits: await this.allowance.limits(recovery.shopId),
+          });
+        } catch (error) {
+          if (
+            error instanceof AllowanceHeld &&
+            error.reason === "follow-up-funding-leased"
+          ) {
+            // The current lease owner may still be working. Do not clear the
+            // claim or acquire another reservation while it is live.
+            return scheduledFollowUpDeferral("funding", error.reason)!;
+          }
+          throw error;
+        }
+        const existingFunding =
+          await this.allowance.resumeScheduledFollowUpFunding({
+            shopId: recovery.shopId,
+            recoveryId,
+            attemptId: attempt.id,
+            intent: allowanceBlockId,
+          });
+        if (existingFunding.kind === "held") {
+          // Unproven lineage or a lost funding lease is not a definitive
+          // pre-provider denial. Preserve ownership for reconciliation.
+          return {
+            kind: "capacity-blocked",
+            reason: existingFunding.reason,
+          } as const;
+        }
+        let billing =
+          existingFunding.kind === "absent"
+            ? await this.billingService.admit({
+                shopId: recovery.shopId,
+                recoveryId,
+                outreachAttemptId: attempt.id,
+              })
+            : existingFunding;
         if (billing.kind === "blocked") {
           const released = await this.followUpPolicy.releaseScheduledClaim({
             recoveryId,
@@ -362,11 +399,18 @@ export class RecoveryOutreachFollowUpProcessorService {
         if (revalidated.kind === "blocked") {
           // RecoveryBillingService.revalidateBeforeProvider has already
           // compensated/released the provisional credit on a blocked result.
-          await this.followUpPolicy.releaseScheduledClaim({
+          const released = await this.followUpPolicy.releaseScheduledClaim({
             recoveryId,
             attemptId: attempt.id,
             initiationKey,
           });
+          // We have not reserved a message or called a provider. The next run
+          // must prove exact unused funding under the allowance lease before
+          // reactivation; an in-flight source alone never authorises a send.
+          const deferred = released
+            ? scheduledFollowUpDeferral("funding", revalidated.reason)
+            : null;
+          if (deferred) return deferred;
           return {
             kind: "capacity-blocked",
             reason: revalidated.reason,

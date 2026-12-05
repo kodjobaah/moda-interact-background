@@ -30,6 +30,7 @@ export function installFollowUpWorkerPorts(input: {
   f: LifecycleCheckout;
   fault: MediaFault;
   afterAllowedModeration?: () => Promise<void>;
+  expectedReservedBeforePrepare?: number;
 }) {
   const { db, h, f, fault } = input;
   const moderation = lifecycleModeration(db);
@@ -105,7 +106,12 @@ export function installFollowUpWorkerPorts(input: {
             throw new Error(
               "Worker did not bind the claimed attempt to media preparation",
             );
-          await expectCredits(db, f.shop.id, 0, 1);
+          await expectCredits(
+            db,
+            f.shop.id,
+            input.expectedReservedBeforePrepare ?? 0,
+            1,
+          );
           const media = await createMediaFixture(
             db,
             { ...request.productImage, stage: "FOLLOW_UP" },

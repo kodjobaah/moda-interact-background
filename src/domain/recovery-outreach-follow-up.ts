@@ -37,9 +37,22 @@ const FOLLOW_UP_CAPACITY_DEFERRALS = new Set<string>([
   "billing-period-reconciliation",
 ]);
 
+// Funding stage is limited to a live lease conflict or a denial after a
+// successful admission but before message creation. Do not use it for provider
+// exceptions or generic reservation-in-flight results from initial admission.
+const FOLLOW_UP_FUNDING_DEFERRALS = new Set<string>([
+  ...FOLLOW_UP_CAPACITY_DEFERRALS,
+  "follow-up-funding-leased",
+  "reservation-in-flight",
+  "paused",
+  "subscription-frozen",
+  "contract-required",
+  "feature-unavailable",
+]);
+
 export type FollowUpDeferral = {
   kind: "follow-up-deferred";
-  stage: "preparation" | "capacity";
+  stage: "preparation" | "capacity" | "funding";
   reason: string;
   dueAtMs: number;
 };
@@ -52,7 +65,9 @@ export function scheduledFollowUpDeferral(
   const allowed =
     stage === "preparation"
       ? FOLLOW_UP_PREPARATION_DEFERRALS
-      : FOLLOW_UP_CAPACITY_DEFERRALS;
+      : stage === "funding"
+        ? FOLLOW_UP_FUNDING_DEFERRALS
+        : FOLLOW_UP_CAPACITY_DEFERRALS;
   if (!allowed.has(reason)) return null;
   if (!Number.isFinite(nowMs)) throw new RangeError("Invalid follow-up clock");
   // Exceeds the existing two-minute follow-up funding work lease.

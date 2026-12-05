@@ -1,3 +1,11 @@
+import { initialOutreachDiagnostic } from "../recovery-delivery-retry/error-diagnostic.js";
+import {
+  resumeScheduledFollowUpFunding,
+  type ScheduledFollowUpFundingInput,
+  type ScheduledFollowUpFunding,
+} from "./scheduled-follow-up-funding.js";
+import { RecoveryCompensationLineageError } from "../recovery-delivery-compensation/types.js";
+import { ExistingHoldSignal } from "../recovery-billing/reserved-recovery-funding.js";
 import {
   FOLLOW_UP_RETRY_BLOCK_PREFIX,
   isFollowUpRetryBlock,
@@ -138,6 +146,30 @@ export class RecoveryAllowanceService {
       });
       return { id: result.block.id, token };
     });
+  }
+  async resumeScheduledFollowUpFunding(
+    input: ScheduledFollowUpFundingInput,
+  ): Promise<ScheduledFollowUpFunding> {
+    try {
+      return await this.database.$transaction(
+        (tx) => resumeScheduledFollowUpFunding(tx, input, this.clock()),
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (error) {
+      logger.error("recovery.allowance.scheduled_follow_up_funding_failed", {
+        shopId: input.shopId,
+        recoveryId: input.recoveryId,
+        attemptId: input.attemptId,
+        blockId: input.intent.id,
+        sourceError: initialOutreachDiagnostic(error),
+      });
+      if (
+        error instanceof RecoveryCompensationLineageError ||
+        error instanceof ExistingHoldSignal
+      )
+        return { kind: "held", reason: "reservation-in-flight" };
+      throw error;
+    }
   }
   async attachFollowUp(
     intent: { id: string; token: string },

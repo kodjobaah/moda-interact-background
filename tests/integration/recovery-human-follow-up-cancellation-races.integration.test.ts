@@ -25,6 +25,9 @@ suite(
         const claim = (
           await f.commands.claimDueHumanCommands({ limit: 1, now: new Date() })
         )[0]!;
+        // The real claim service scans the entire shared disposable database.
+        // A lease belonging to another fixture cannot prove this race.
+        expect(claim.id).toBe(commandId);
         await f.changeOwner("HUMAN", "AI", 1);
         const [cancel, automation] = await Promise.all([
           f
@@ -96,6 +99,7 @@ suite(
             leaseMs: 5_000,
           })
         )[0]!;
+        expect(claim.id).toBe(commandId);
         await vi.waitFor(
           async () => {
             const [lease] = await f.db.$queryRawUnsafe<
@@ -162,6 +166,7 @@ suite(
         const claim = (
           await f.commands.claimDueHumanCommands({ limit: 1, now: new Date() })
         )[0]!;
+        expect(claim.id).toBe(commandId);
         const [cancel, permit] = await Promise.all([
           f
             .cancellationService()
@@ -233,6 +238,7 @@ suite(
         const lease = (
           await f.commands.claimDueHumanCommands({ limit: 1, now: new Date() })
         )[0]!;
+        expect(lease.id).toBe(commandId);
         const fence = new OutboundSendFenceService(f.db, f.durableEligibility);
         const input = {
           senderType: "HUMAN" as const,

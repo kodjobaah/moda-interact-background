@@ -7,6 +7,11 @@ import { PurchasedRecoveryReservationService } from "../../src/services/purchase
 import { inspectFollowUpCredit } from "../../src/services/recovery-conversation/recovery-follow-up-billing.service.js";
 import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
 import { humanDispatchFixture } from "./fixtures/recovery-human-dispatch.fixture.js";
+import { RecoveryAllowanceService } from "../../src/services/recovery-allowance/renewal.service.js";
+import {
+  approvedMerchantFollowUpFixture,
+  followUpTemplateParameters,
+} from "./fixtures/arch047-human-follow-up.fixture.js";
 
 const suite =
   process.env.TEST_DATABASE_URL &&
@@ -61,9 +66,10 @@ async function purchasedFixture(f: Fixture, lots = 2) {
   return lotIds;
 }
 
-async function claimedPurchased(f: Fixture, lots = 2) {
+async function claimedPurchased(f: Fixture, lots = 2, templateName?: string) {
   const lotIds = await purchasedFixture(f, lots);
-  const { commandId, attemptId } = await f.addMerchantFollowUpCommand();
+  const { commandId, attemptId } =
+    await f.addMerchantFollowUpCommand(templateName);
   const sourceKey = createRecoveryIdempotencyKey(
     f.shopId,
     `recovery-outreach:${attemptId}`,
@@ -452,9 +458,23 @@ suite("ARCH-040-BACKGROUND-009 purchased follow-up release and repair", () => {
   }, 60_000);
 
   it("serializes the final provider permit against cancellation: never release an admitted lot", async () => {
-    const f = await humanDispatchFixture("purchased-permit-race");
+    const seeded = await approvedMerchantFollowUpFixture(
+      "purchased-permit-race",
+    );
     try {
-      const p = await claimedPurchased(f, 1);
+      const { f, identity } = seeded;
+      await f.addFundedInitialAllowance();
+      const p = await claimedPurchased(f, 1, identity.providerTemplateName);
+      // Attach the actual purchased reservation (not the approved fixture's
+      // free-credit mock) to the existing sequence-two allowance.
+      const allowance = new RecoveryAllowanceService(f.db);
+      const intent = await allowance.beginFollowUp({
+        shopId: f.shopId,
+        recoveryId: f.recoveryId,
+        attemptId: p.attemptId,
+        limits: { outboundHardLimit: 20, terminalMessageReservedSlots: 1 },
+      });
+      await allowance.attachFollowUp(intent, p.sourceKey);
       const finalPermit = new OutboundSendFenceService(f.db, async () => null);
       const [permit, cancelled] = await Promise.all([
         finalPermit.admitFinalSend({
@@ -467,6 +487,15 @@ suite("ARCH-040-BACKGROUND-009 purchased follow-up release and repair", () => {
           leaseToken: p.leaseToken,
           recipient: f.recipient,
           now: new Date(),
+          deliveryKind: "TEMPLATE",
+          proactive: {
+            consent: null,
+            verifiedCategory: "MARKETING",
+            templateName: identity.providerTemplateName,
+            languageCode: identity.providerLanguageCode,
+            templateRegistration: identity,
+            templateParameters: followUpTemplateParameters(),
+          },
         }),
         cancellation(f, p.purchase).cancelClaimed(
           p.commandId,
@@ -493,6 +522,7 @@ suite("ARCH-040-BACKGROUND-009 purchased follow-up release and repair", () => {
           ).initiationKey,
         ).toBe(`merchant-${f.recoveryId}`);
       } else {
+        expect(permit).toEqual({ kind: "suppressed", reason: "invalid-lease" });
         expect(cancelled).toBe("released");
         expect((await shopCreditState(f)).reservedQuantity).toBe(0);
         expect(
@@ -513,7 +543,7 @@ suite("ARCH-040-BACKGROUND-009 purchased follow-up release and repair", () => {
       ).toBe(1);
       expect(f.providerHttpRequests).toHaveLength(0);
     } finally {
-      await f.close();
+      await seeded.cleanup();
     }
   }, 60_000);
 });

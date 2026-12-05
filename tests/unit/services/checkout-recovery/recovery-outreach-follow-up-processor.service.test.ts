@@ -90,6 +90,8 @@ vi.mock(
   }),
 );
 
+import { AllowanceHeld } from "../../../../src/services/recovery-allowance/storage.js";
+import type { ScheduledFollowUpFunding } from "../../../../src/services/recovery-allowance/scheduled-follow-up-funding.js";
 import type { RecoveryBillingService } from "../../../../src/services/recovery-billing.service.js";
 import { RecoveryOutreachFinalizationService } from "../../../../src/services/checkout-recovery/recovery-outreach-finalization.service.js";
 import { RecoveryOutreachFollowUpProcessorService } from "../../../../src/services/checkout-recovery/recovery-outreach-follow-up-processor.service.js";
@@ -162,6 +164,9 @@ function createProcessor(
     })),
     beginFollowUp: vi.fn(async () => ({ id: "allowance-2", token: "lease-2" })),
     attachFollowUp: vi.fn(async () => {}),
+    resumeScheduledFollowUpFunding: vi.fn(
+      async (): Promise<ScheduledFollowUpFunding> => ({ kind: "absent" }),
+    ),
   };
   return {
     allowance,
@@ -876,6 +881,80 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
       kind: "capacity-blocked",
       reason: "reservation-in-flight",
     });
+    expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it("reuses exact existing funding without another capacity admission", async () => {
+    setRecovery();
+    const { processor, billing, allowance } = createProcessor();
+    allowance.resumeScheduledFollowUpFunding.mockResolvedValue({
+      kind: "admitted",
+      admission: admission as never,
+    });
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "sent",
+      attemptId: attempt.id,
+    });
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(allowance.resumeScheduledFollowUpFunding).toHaveBeenCalledWith({
+      shopId: recovery.shopId,
+      recoveryId: recovery.id,
+      attemptId: attempt.id,
+      intent: { id: "allowance-2", token: "lease-2" },
+    });
+    expect(allowance.attachFollowUp).toHaveBeenCalledWith(
+      { id: "allowance-2", token: "lease-2" },
+      admission.sourceKey,
+    );
+  });
+
+  it("retains the claim on an unproven existing funding source", async () => {
+    setRecovery();
+    const { processor, billing, allowance } = createProcessor();
+    allowance.resumeScheduledFollowUpFunding.mockResolvedValue({
+      kind: "held",
+      reason: "reservation-in-flight",
+    });
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "capacity-blocked",
+      reason: "reservation-in-flight",
+    });
+    expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it("defers a live allowance lease without disturbing the current claim", async () => {
+    setRecovery();
+    const { processor, billing, allowance } = createProcessor();
+    allowance.beginFollowUp.mockRejectedValue(
+      new AllowanceHeld("follow-up-funding-leased"),
+    );
+    await expect(processor.process(recovery.id)).resolves.toMatchObject({
+      kind: "follow-up-deferred",
+      stage: "funding",
+      reason: "follow-up-funding-leased",
+    });
+    expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+  });
+
+  it("defers a known pre-message funding revalidation denial", async () => {
+    setRecovery();
+    const { processor, billing } = createProcessor({
+      revalidateBeforeProvider: vi.fn(async () => ({
+        kind: "blocked" as const,
+        reason: "billing-period-reconciliation" as const,
+      })),
+    });
+    await expect(processor.process(recovery.id)).resolves.toMatchObject({
+      kind: "follow-up-deferred",
+      stage: "funding",
+      reason: "billing-period-reconciliation",
+    });
+    expect(mocks.claim.releaseScheduledClaim).toHaveBeenCalledOnce();
+    expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
     expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
   });
 

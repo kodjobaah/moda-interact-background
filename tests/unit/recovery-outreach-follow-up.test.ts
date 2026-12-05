@@ -195,6 +195,9 @@ describe("recovery outreach follow-up", () => {
     ["capacity", "capacity-exhausted"],
     ["capacity", "billing-period-closing"],
     ["capacity", "billing-period-reconciliation"],
+    ["funding", "follow-up-funding-leased"],
+    ["funding", "billing-period-reconciliation"],
+    ["funding", "reservation-in-flight"],
   ] as const)("defers %s %s for five minutes", (stage, reason) => {
     expect(scheduledFollowUpDeferral(stage, reason, 1_000)).toEqual({
       kind: "follow-up-deferred",
@@ -211,6 +214,8 @@ describe("recovery outreach follow-up", () => {
     ["preparation", "PREVIOUS_OFFER_UNKNOWN"],
     ["capacity", "reservation-in-flight"],
     ["capacity", "feature-unavailable"],
+    ["funding", "provider-outcome-unknown"],
+    ["funding", "identity-conflict"],
   ] as const)("does not automatically defer %s %s", (stage, reason) => {
     expect(scheduledFollowUpDeferral(stage, reason, 1_000)).toBeNull();
   });

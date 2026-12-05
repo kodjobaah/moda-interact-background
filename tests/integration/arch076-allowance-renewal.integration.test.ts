@@ -17,6 +17,11 @@ import {
 } from "../../src/services/recovery-allowance/storage.js";
 import { freeRecoveryReservationService } from "../../src/services/free-recovery-reservation.service.js";
 import type { RecoveryBillingService } from "../../src/services/recovery-billing.service.js";
+import { startPooledHumanDispatchMocks } from "./fixtures/recovery-human-sender.fixture.js";
+import {
+  followUpTemplateParameters,
+  seedApprovedFollowUpRegistration,
+} from "./fixtures/approved-follow-up-registration.fixture.js";
 
 const suite =
   process.env.TEST_DATABASE_URL &&
@@ -820,7 +825,23 @@ suite("ARCH-076 funded allowance blocks", () => {
 
   it("genuine HUMAN sequence-two template consumes one opening slot; ordinary human control cannot renew", async () => {
     const f = await fixture(limits, 25 * 60 * 60_000);
+    let sender:
+      Awaited<ReturnType<typeof startPooledHumanDispatchMocks>> | undefined;
+    let registration:
+      Awaited<ReturnType<typeof seedApprovedFollowUpRegistration>> | undefined;
     try {
+      sender = await startPooledHumanDispatchMocks(f.db, {
+        shopId: f.shopId,
+        conversationId: f.conversationId,
+        recipient: "12025550123",
+      });
+      registration = await seedApprovedFollowUpRegistration({
+        db: f.db,
+        shopId: f.shopId,
+        recoveryId: f.recoveryId,
+        senderWabaId: sender.mocks.provider.getProviderAccountId(),
+      });
+      const { identity } = registration;
       await f.db.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(
           `UPDATE "whatsapp"."Conversation" SET "controlMode"='HUMAN',"controlRevision"=1,"controlChangedAt"=statement_timestamp() WHERE "id"=$1`,
@@ -877,8 +898,8 @@ suite("ARCH-076 funded allowance blocks", () => {
           expectedControlRevision: 1,
           followUpClaimKey: claimKey,
           recoveryOutreachAttemptId: attempt.id,
-          templateName: "recovery_follow_up",
-          templateLanguageCode: "en",
+          templateName: identity.providerTemplateName,
+          templateLanguageCode: identity.providerLanguageCode,
         },
       });
       const claimed = (
@@ -888,12 +909,7 @@ suite("ARCH-076 funded allowance blocks", () => {
         })
       )[0]!;
       expect(claimed.id).toBe(command.id);
-      const fence = new OutboundSendFenceService(
-        f.db,
-        async () => null,
-        () => new Date(),
-        async () => null,
-      );
+      const fence = new OutboundSendFenceService(f.db, async () => null);
       const input = {
         senderType: "HUMAN" as const,
         shopId: f.shopId,
@@ -908,18 +924,16 @@ suite("ARCH-076 funded allowance blocks", () => {
         proactive: {
           consent: null,
           verifiedCategory: "MARKETING" as const,
-          templateName: "recovery_follow_up",
-          languageCode: "en",
-          templateRegistration: {
-            shopId: f.shopId,
-            providerTemplateName: "recovery_follow_up",
-            providerLanguageCode: "en",
-            purpose: "FOLLOW_UP_NO_OFFER",
-          } as never,
+          templateName: identity.providerTemplateName,
+          languageCode: identity.providerLanguageCode,
+          templateRegistration: identity,
+          templateParameters: followUpTemplateParameters(),
         },
       };
       const permit = await fence.admitFinalSend(input);
-      expect(permit.kind).toBe("admitted");
+      expect(permit, JSON.stringify(permit)).toMatchObject({
+        kind: "admitted",
+      });
       expect((await fence.admitFinalSend(input)).kind).toBe("suppressed");
       if (permit.kind !== "admitted") throw new Error(JSON.stringify(permit));
       const sent = await f.db.conversationMessage.findUniqueOrThrow({
@@ -970,8 +984,24 @@ suite("ARCH-076 funded allowance blocks", () => {
           .fundContinuation({ ...f.input, expectedControlRevision: 1 }, limits),
       ).toBe(false);
       expect(f.admissions).toBe(0);
+      expect(sender.mocks.requests).toHaveLength(0);
     } finally {
-      await f.close();
+      // The command claim query is global. Do not leave a CLAIMED command in
+      // the shared disposable database to be reclaimed by a later test.
+      try {
+        await registration?.cleanup();
+      } finally {
+        try {
+          await f.db.shop.deleteMany({ where: { id: f.shopId } });
+          await sender?.cleanupAfterOwnerDeletion();
+        } finally {
+          try {
+            await sender?.mocks.close();
+          } finally {
+            await f.close();
+          }
+        }
+      }
     }
   }, 60_000);
 
