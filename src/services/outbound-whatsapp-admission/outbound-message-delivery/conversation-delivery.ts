@@ -279,9 +279,8 @@ export async function sendPreparedConversation(
     }
   }
 
-  // A replayable text preparation carries all inputs needed for a later send.
-  // Never attach the marker to a multipart/image, a product-context proposal,
-  // a legacy recovery footer, or a previously prepared unmarked message.
+  // Mark only complete single-message preparations. Multipart records carry
+  // their own immutable source and provider-attempt evidence.
   const replayIdentity = agentTextReplay?.receipt;
   const replayPlan =
     plan ?? ({ schemaVersion: 1, kind: "TEXT", body: outboundText } as const);
@@ -289,12 +288,9 @@ export async function sendPreparedConversation(
     agentTextReplay &&
     replayIdentity &&
     !terminal &&
-    !productContextUpdate &&
     !prepareRecoveryFooter &&
     previewUrl === undefined &&
     replyToProviderMessageId === undefined &&
-    (!plan || plan.kind === "TEXT") &&
-    replayIdentity.firstPair === null &&
     agentTextReplay.recipientDigest === agentTextRecipientDigest(to) &&
     validConversationPlan(replayPlan, outboundText, shopId, replayIdentity) &&
     (!presentationReceipt ||
@@ -308,10 +304,17 @@ export async function sendPreparedConversation(
       expectedControlRevision:
         expectedControlRevision ?? replayIdentity.controlRevision,
     }) &&
-    agentTextReplay.recoveryId === null &&
-    !recoveryShopHeader
+    (agentTextReplay.recoveryId === null
+      ? replayPlan.kind === "TEXT" &&
+        replayIdentity.firstPair === null &&
+        !productContextUpdate &&
+        !recoveryShopHeader
+      : canonicalJson(agentTextReplay.evidence.header) ===
+          canonicalJson(recoveryShopHeader) &&
+        canonicalJson(agentTextReplay.evidence.productContextUpdate) ===
+          canonicalJson(productContextUpdate ?? null))
   ) {
-    // The normal standalone final permit now checks the original turn identity.
+    // Final admission checks the original turn identity.
     plan = replayPlan;
     presentationReceipt = replayIdentity;
     expectedControlRevision = replayIdentity.controlRevision;

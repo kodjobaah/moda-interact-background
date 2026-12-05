@@ -2,7 +2,10 @@ import type { WhatsAppSenderIdentity } from "../../../integration/whatsapp/types
 import type { CommerceConversationProductContext } from "@modainteract/moda-interact-shared/commerce";
 import type { ConversationMediaDeliveryPlan } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
-import type { ConversationDeliveryReceipt } from "../../conversation-delivery-plan.js";
+import type {
+  AgentTextReplayIdentity,
+  ConversationDeliveryReceipt,
+} from "../../conversation-delivery-plan.js";
 import type { StoredRecoveryConsentSnapshot } from "../recovery-stored-consent.service.js";
 import type { FinalTemplateIdentity } from "../../recovery-template-integration/final-template-registration.service.js";
 import type {
@@ -45,6 +48,7 @@ export type DispatchInput = {
   expectedInboundVersion?: number;
   productContextUpdate?: CommerceConversationProductContext;
   expectedContent?: string;
+  agentTextReplay?: AgentTextReplayIdentity;
   commandId?: string;
   leaseToken?: string;
   messageId?: string;

@@ -1,12 +1,19 @@
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
-  readFrozenBrandMedia,
+  readPersistedConversationPlan,
+  readFrozenRecoveryAgentReply,
+  agentTextRecipientDigest,
   readFrozenCommonText,
   asMessageDeliveryReceipt,
   matchesConversationReceipt,
   sameConversationPlan,
   validConversationPlan,
 } from "../../conversation-delivery-plan.js";
+import { trustedHttpsUrl } from "../../conversation-wrappers/repository.js";
+import {
+  isCheckoutRecoveryWithinLifetime,
+  parseCheckoutRecoveryLifetimeDays,
+} from "../../recovery-lifetime/checkout-recovery-lifetime.js";
 import { currentBrandPlanMatches } from "../../conversation-brand-media.js";
 import { currentRecoveryShopHeaderMatches } from "../recovery-shop-header-verification.js";
 import { parsePreparedEvidence } from "../human-prepared-command.service.js";
@@ -61,7 +68,7 @@ export async function checkBrandImage(
             command!.preparedWrapperEvidence,
             command!.preparedAt,
           )?.mediaPreparation
-        : readFrozenBrandMedia(
+        : readPersistedConversationPlan(
             (
               await first<{ outboundPresentation: unknown }>(
                 tx,
@@ -70,7 +77,7 @@ export async function checkBrandImage(
                 context.id,
               )
             )?.outboundPresentation,
-          );
+          )?.brand;
     if (
       !storedMedia ||
       !(await currentRecoveryShopHeaderMatches(
@@ -138,7 +145,7 @@ export async function checkPreparedPresentation(
       input.senderType,
     );
     const frozenBrand = stored[0]
-      ? readFrozenBrandMedia(stored[0].outboundPresentation)
+      ? readPersistedConversationPlan(stored[0].outboundPresentation)?.brand
       : null;
     if (
       input.deliveryPlan.kind === "BRAND_IMAGE" &&
@@ -172,6 +179,87 @@ export async function checkPreparedPresentation(
         kind: "suppressed",
         reason: "invalid-presentation",
       } as const;
+    if (input.agentTextReplay) {
+      const prepared = readFrozenRecoveryAgentReply(
+        stored[0]!.outboundPresentation,
+      );
+      const evidence = prepared?.agentText.evidence;
+      if (
+        !prepared ||
+        !evidence ||
+        input.senderType !== "AGENT" ||
+        prepared.agentText.recoveryId !== context.recoveryId ||
+        prepared.agentText.recipientDigest !==
+          agentTextRecipientDigest(input.recipient) ||
+        canonicalJson(prepared.agentText) !==
+          canonicalJson(input.agentTextReplay) ||
+        canonicalJson(prepared.agentText.receipt) !==
+          canonicalJson(input.presentationReceipt) ||
+        canonicalJson(evidence.header) !==
+          canonicalJson(input.recoveryShopHeader) ||
+        canonicalJson(evidence.productContextUpdate) !==
+          canonicalJson(input.productContextUpdate ?? null)
+      )
+        return { kind: "suppressed", reason: "invalid-presentation" } as const;
+      if (
+        evidence.checkoutUrl &&
+        !(await currentPreparedCheckoutUrlMatches(
+          tx,
+          context,
+          evidence.checkoutUrl,
+        ))
+      )
+        return {
+          kind: "suppressed",
+          reason: "prepared-checkout-url-stale",
+        } as const;
+    }
   }
   return null;
+}
+
+async function currentPreparedCheckoutUrlMatches(
+  tx: SqlTransaction,
+  context: RecoveryContext,
+  checkoutUrl: string,
+): Promise<boolean> {
+  const recovery = await first<{
+    domain: string;
+    checkoutUrl: string | null;
+    expiredAt: Date | null;
+    lastExternalActivityAt: Date;
+    checkoutRecoveryLifetimeDays: number;
+  }>(
+    tx,
+    `SELECT s."domain",r."checkoutUrl",r."expiredAt",r."lastExternalActivityAt",p."checkoutRecoveryLifetimeDays"
+      FROM "commerce"."CheckoutRecovery" r
+      JOIN "commerce"."Shop" s ON s."id"=r."shopId"
+      JOIN "public"."BackgroundRuntimeConfig" p ON p."id"='default'
+      WHERE r."id"=$1 AND r."shopId"=$2 AND r."status" IN ('DETECTED','MESSAGE_SENT','ENGAGED')
+      FOR SHARE OF r,p`,
+    context.recoveryId,
+    context.shopId,
+  );
+  if (
+    !recovery ||
+    trustedHttpsUrl(recovery.checkoutUrl, recovery.domain) !== checkoutUrl
+  )
+    return false;
+  const now = new Date();
+  let lifetime: number;
+  try {
+    lifetime = parseCheckoutRecoveryLifetimeDays(
+      recovery.checkoutRecoveryLifetimeDays,
+    );
+  } catch {
+    return false;
+  }
+  return (
+    (!recovery.expiredAt || recovery.expiredAt > now) &&
+    isCheckoutRecoveryWithinLifetime({
+      lastExternalActivityAt: recovery.lastExternalActivityAt,
+      now,
+      checkoutRecoveryLifetimeDays: lifetime,
+    })
+  );
 }

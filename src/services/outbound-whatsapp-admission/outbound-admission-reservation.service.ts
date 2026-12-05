@@ -114,6 +114,17 @@ export class OutboundAdmissionReservationService {
           deliveryPlan: frozen.plan,
           presentationReceipt: frozen.agentText.receipt,
           agentTextReplay: frozen.agentText,
+          ...(frozen.agentText.recoveryId !== null
+            ? {
+                recoveryShopHeader: frozen.agentText.evidence.header,
+                ...(frozen.agentText.evidence.productContextUpdate
+                  ? {
+                      productContextUpdate:
+                        frozen.agentText.evidence.productContextUpdate,
+                    }
+                  : {}),
+              }
+            : {}),
           expectedInboundVersion: input.observedVersion,
           expectedControlRevision: input.expectedControlRevision,
         };

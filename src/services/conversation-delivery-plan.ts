@@ -8,6 +8,16 @@ import {
   type BrandMediaPolicyRef,
 } from "./conversation-brand-media.js";
 import { hasPreparedRecoveryShopHeader } from "./conversation-wrappers/recovery-shop-header.js";
+import {
+  CommerceConversationProductContextSchema,
+  type CommerceConversationProductContext,
+} from "@modainteract/moda-interact-shared/commerce";
+import { wrapperApplicationKey } from "./conversation-wrappers/application-key.js";
+import { hasPreparedRecoveryCheckoutFooter } from "./conversation-wrappers/recovery-checkout-footer.js";
+import {
+  readRecoveryShopHeader,
+  type RecoveryShopHeaderReceipt,
+} from "./conversation-wrappers/recovery-shop-header.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
   ConversationMediaDeliveryPlanSchema,
@@ -232,6 +242,8 @@ export function readPersistedConversationPlan(value: unknown): {
 } | null {
   const agentText = readFrozenAgentText(value);
   if (agentText) return agentText;
+  const recovery = readFrozenRecoveryAgentReply(value);
+  if (recovery) return recovery;
   const common = readFrozenCommonText(value);
   if (common) return { plan: common.plan, common };
   const brand = readFrozenBrandMedia(value);
@@ -313,9 +325,158 @@ export function freezeCommonText(
  * Recovery wrappers need their own complete checkout/footer evidence. */
 export type AgentTextReplayIdentity = {
   receipt: ConversationDeliveryReceipt;
-  recoveryId: null;
   recipientDigest: string;
-};
+} & (
+  | { recoveryId: null }
+  | {
+      recoveryId: string;
+      evidence: {
+        checkoutUrl: string | null;
+        header: RecoveryShopHeaderReceipt;
+        productContextUpdate: CommerceConversationProductContext | null;
+        wrapper: {
+          applicationKey: string;
+          wrapperDefinitionId: string;
+          localeId: string;
+          contentHash: string;
+          slotEditVersion: number;
+          responseDigest: string;
+          bindsPlan: boolean;
+        } | null;
+      };
+    }
+);
+
+type RecoveryAgentReplyIdentity = Extract<
+  AgentTextReplayIdentity,
+  { recoveryId: string }
+>;
+
+export function readFrozenRecoveryAgentReply(value: unknown): {
+  plan: ConversationMediaDeliveryPlan;
+  brand?: FrozenBrandMediaEnvelope;
+  agentText: RecoveryAgentReplyIdentity;
+} | null {
+  if (
+    !record(value) ||
+    !exact(value, [
+      "schemaVersion",
+      "kind",
+      "identity",
+      "presentation",
+      "digest",
+    ]) ||
+    value.schemaVersion !== 1 ||
+    value.kind !== "RECOVERY_AGENT_REPLY" ||
+    !record(value.identity) ||
+    !exact(value.identity, [
+      "receipt",
+      "recoveryId",
+      "recipientDigest",
+      "evidence",
+    ]) ||
+    !id(value.identity.recoveryId) ||
+    typeof value.identity.recipientDigest !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.identity.recipientDigest) ||
+    !record(value.identity.evidence) ||
+    !exact(value.identity.evidence, [
+      "checkoutUrl",
+      "header",
+      "productContextUpdate",
+      "wrapper",
+    ]) ||
+    value.digest !== hash(canonicalJson([value.identity, value.presentation]))
+  )
+    return null;
+
+  const rawReceipt = readBrandPreparationReceipt(value.identity.receipt);
+  const receipt = rawReceipt && asMessageDeliveryReceipt(rawReceipt);
+  const { checkoutUrl, productContextUpdate, wrapper } =
+    value.identity.evidence;
+  const header = readRecoveryShopHeader(value.identity.evidence.header);
+  const brand = readFrozenBrandMedia(value.presentation);
+  const parsed = ConversationMediaDeliveryPlanSchema.safeParse(
+    value.presentation,
+  );
+  const plan = brand?.plan ?? (parsed.success ? parsed.data : null);
+  const product =
+    CommerceConversationProductContextSchema.safeParse(productContextUpdate);
+  if (
+    !receipt ||
+    !header ||
+    !plan ||
+    !plan.body.trim() ||
+    header.shopId !== receipt.shopId ||
+    !validConversationPlan(plan, plan.body, receipt.shopId, receipt) ||
+    !hasPreparedRecoveryShopHeader(plan.body, header) ||
+    (plan.kind === "BRAND_IMAGE" && !brand) ||
+    (brand &&
+      (canonicalJson(brand.receipt) !== canonicalJson(rawReceipt) ||
+        canonicalJson(brand.recoveryShopHeader) !== canonicalJson(header))) ||
+    (checkoutUrl !== null &&
+      (typeof checkoutUrl !== "string" ||
+        !hasPreparedRecoveryCheckoutFooter(plan.body, checkoutUrl))) ||
+    (productContextUpdate !== null && !product.success)
+  )
+    return null;
+
+  let wrapperEvidence: RecoveryAgentReplyIdentity["evidence"]["wrapper"] = null;
+  if (wrapper !== null) {
+    if (
+      !record(wrapper) ||
+      !exact(wrapper, [
+        "applicationKey",
+        "wrapperDefinitionId",
+        "localeId",
+        "contentHash",
+        "slotEditVersion",
+        "responseDigest",
+        "bindsPlan",
+      ]) ||
+      !id(wrapper.wrapperDefinitionId) ||
+      !id(wrapper.localeId) ||
+      !id(wrapper.contentHash) ||
+      !id(wrapper.responseDigest) ||
+      typeof wrapper.slotEditVersion !== "number" ||
+      !revision(wrapper.slotEditVersion) ||
+      typeof wrapper.bindsPlan !== "boolean" ||
+      wrapper.applicationKey !==
+        wrapperApplicationKey({
+          conversationId: receipt.conversationId,
+          messageIdentity: receipt.messageId,
+          source: "AI",
+          wrapperDefinitionId: wrapper.wrapperDefinitionId,
+          localeId: wrapper.localeId,
+          contentHash: wrapper.contentHash,
+          editVersion: wrapper.slotEditVersion,
+          responseDigest: wrapper.responseDigest,
+          body: plan.body,
+          recoveryCheckoutUrl: checkoutUrl ?? undefined,
+          recoveryShopHeader: header,
+          deliveryPlan: wrapper.bindsPlan ? plan : undefined,
+        })
+    )
+      return null;
+    wrapperEvidence =
+      wrapper as RecoveryAgentReplyIdentity["evidence"]["wrapper"];
+  }
+
+  return {
+    plan,
+    ...(brand ? { brand } : {}),
+    agentText: {
+      receipt,
+      recoveryId: value.identity.recoveryId,
+      recipientDigest: value.identity.recipientDigest,
+      evidence: {
+        checkoutUrl,
+        header,
+        productContextUpdate: product.success ? product.data : null,
+        wrapper: wrapperEvidence,
+      },
+    },
+  };
+}
 
 export const agentTextRecipientDigest = (recipient: string): string =>
   hash(recipient);
@@ -374,19 +535,32 @@ export function freezeAgentText(
   identity: AgentTextReplayIdentity,
   presentation: unknown,
 ) {
+  if (identity.recoveryId !== null && !identity.evidence)
+    throw new Error("INVALID_AGENT_TEXT_PREPARATION");
   const stored = {
     receipt: messageBrandReceipt(identity.receipt),
     recoveryId: identity.recoveryId,
     recipientDigest: identity.recipientDigest,
   };
+  const storedIdentity =
+    identity.recoveryId === null
+      ? stored
+      : { ...stored, evidence: identity.evidence };
   const envelope = {
     schemaVersion: 1,
-    kind: "AGENT_TEXT_REPLAY",
-    identity: stored,
+    kind:
+      identity.recoveryId === null
+        ? "AGENT_TEXT_REPLAY"
+        : "RECOVERY_AGENT_REPLY",
+    identity: storedIdentity,
     presentation,
-    digest: hash(canonicalJson([stored, presentation])),
+    digest: hash(canonicalJson([storedIdentity, presentation])),
   };
-  if (!readFrozenAgentText(envelope))
+  if (
+    !(identity.recoveryId === null
+      ? readFrozenAgentText(envelope)
+      : readFrozenRecoveryAgentReply(envelope))
+  )
     throw new Error("INVALID_AGENT_TEXT_PREPARATION");
   return envelope;
 }

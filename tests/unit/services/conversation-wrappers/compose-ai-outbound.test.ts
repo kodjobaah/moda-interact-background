@@ -68,6 +68,7 @@ describe("ARCH-047-BG008 prepared AI outbound composition", () => {
       text: `Welcome! ${input.generatedResponse} Goodbye!`,
       wrapper: {
         applicationKey,
+        responseDigest: "digest",
         wrapperDefinitionId: "definition-1",
         localeId: "locale-fr",
         contentHash: "digest",

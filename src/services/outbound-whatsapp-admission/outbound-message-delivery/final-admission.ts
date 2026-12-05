@@ -77,6 +77,16 @@ export async function fenceProviderSend(
       "SCHEDULED_FOLLOW_UP_SCOPE_INVALID",
       "final_permit",
     );
+  if (
+    input.agentTextReplay?.recoveryId &&
+    ownership?.recoveryId !== input.agentTextReplay.recoveryId
+  ) {
+    return suppressed(
+      "conversation-invalid",
+      "stale-control-revision",
+      "final_permit",
+    );
+  }
   if (!ownership) {
     if (input.deliveryPlan?.kind === "BRAND_IMAGE") {
       await ctx.failPrepared(input.messageId);
@@ -222,6 +232,9 @@ export async function fenceProviderSend(
   try {
     permit = await ctx.recoveryFence.admitFinalSend({
       senderType: message.senderType,
+      ...(input.agentTextReplay?.recoveryId
+        ? { agentTextReplay: input.agentTextReplay }
+        : {}),
       ...(input.recoveryShopHeader
         ? { recoveryShopHeader: input.recoveryShopHeader }
         : {}),
@@ -277,6 +290,15 @@ export async function fenceProviderSend(
   }
   if (permit.kind === "admitted")
     return { kind: "sender", sender: permit.sender };
+  if (
+    input.agentTextReplay?.recoveryId &&
+    [
+      "sender-assignment-unavailable",
+      "recipient-suppressed",
+      "allowance-funding-unavailable",
+    ].includes(permit.reason)
+  )
+    return suppressed("conversation-invalid", permit.reason, "final_permit");
   if (proactive) {
     deliveryLogger.info("shopify.consent.outbound.blocked", {
       shopId: input.shopId,

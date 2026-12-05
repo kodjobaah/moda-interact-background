@@ -44,7 +44,6 @@ export async function sendMultipartConversation(
     | "moderation"
     | "multipart"
     | "ownership"
-    | "prepareUnadmittedContent"
   >,
   {
     compositeReceipt,
@@ -145,13 +144,6 @@ export async function sendMultipartConversation(
     now: new Date(),
     ...(productContextUpdate ? { productContextUpdate } : {}),
   });
-  if (
-    !(await ctx.prepareUnadmittedContent(messageId, text, undefined, {
-      shopId,
-      conversationId,
-    }))
-  )
-    return suppressed("duplicate", "PREPARATION_WRITE_REFUSED", "multipart");
   await engine.freeze(source);
   const moderationRefusal = await approvePreparedOutbound(ctx, {
     shopId,

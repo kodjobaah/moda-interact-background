@@ -793,7 +793,6 @@ export class ConversationTurnProcessor<TContext, TResult> {
           if (!confirmed) {
             const revision = controlRevision ?? state.controlRevision;
             if (
-              loaded.checkoutRecoveryId === null &&
               state.controlMode === "AI" &&
               Number.isSafeInteger(revision) &&
               this.dependencies.admission.resumePreparedAgentTurn &&
@@ -1171,18 +1170,41 @@ export class ConversationTurnProcessor<TContext, TResult> {
       const agentTextReplay:
         | import("./conversation-delivery-plan.js").AgentTextReplayIdentity
         | undefined =
-        !productContextUpdate &&
         !composed.commonLayout &&
         !composed.multipartPlan &&
         this.dependencies.admission.resumePreparedAgentTurn &&
-        !composed.presentedPairs?.length &&
-        !composed.recoveryShopHeader &&
-        loaded.checkoutRecoveryId === null &&
-        (!composed.deliveryPlan || composed.deliveryPlan.kind === "TEXT") &&
+        (loaded.checkoutRecoveryId
+          ? !!composed.recoveryShopHeader
+          : !productContextUpdate &&
+            !composed.presentedPairs?.length &&
+            !composed.recoveryShopHeader &&
+            (!composed.deliveryPlan ||
+              composed.deliveryPlan.kind === "TEXT")) &&
         state.controlMode === "AI" &&
         Number.isSafeInteger(controlRevision ?? state.controlRevision)
           ? {
-              recoveryId: null,
+              ...(loaded.checkoutRecoveryId && composed.recoveryShopHeader
+                ? {
+                    recoveryId: loaded.checkoutRecoveryId,
+                    evidence: {
+                      checkoutUrl: composed.recoveryCheckoutUrl ?? null,
+                      header: composed.recoveryShopHeader,
+                      productContextUpdate: productContextUpdate ?? null,
+                      wrapper: composed.wrapper
+                        ? {
+                            applicationKey: composed.wrapper.applicationKey,
+                            wrapperDefinitionId:
+                              composed.wrapper.wrapperDefinitionId,
+                            localeId: composed.wrapper.localeId,
+                            contentHash: composed.wrapper.contentHash,
+                            responseDigest: composed.wrapper.responseDigest,
+                            slotEditVersion: composed.wrapper.slotEditVersion,
+                            bindsPlan: composed.deliveryPlan !== undefined,
+                          }
+                        : null,
+                    },
+                  }
+                : { recoveryId: null }),
               recipientDigest: agentTextRecipientDigest(loaded.to),
               receipt: {
                 shopId: loaded.shopId,
@@ -1190,7 +1212,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
                 messageId: reserved.messageId,
                 inboundVersion: observedVersion,
                 controlRevision: controlRevision ?? state.controlRevision,
-                firstPair: null,
+                firstPair: composed.presentedPairs?.[0] ?? null,
               },
             }
           : undefined;
@@ -1213,7 +1235,10 @@ export class ConversationTurnProcessor<TContext, TResult> {
                 conversationId,
                 messageId: reserved.messageId,
                 inboundVersion: observedVersion,
-                controlRevision: controlRevision ?? -1,
+                controlRevision:
+                  agentTextReplay?.receipt.controlRevision ??
+                  controlRevision ??
+                  -1,
                 firstPair: composed.presentedPairs?.[0] ?? null,
               },
             }
@@ -1229,7 +1254,10 @@ export class ConversationTurnProcessor<TContext, TResult> {
                 conversationId,
                 messageId: reserved.messageId,
                 inboundVersion: observedVersion,
-                controlRevision: controlRevision ?? -1,
+                controlRevision:
+                  agentTextReplay?.receipt.controlRevision ??
+                  controlRevision ??
+                  -1,
                 firstPair: composed.presentedPairs?.[0] ?? null,
               },
             }

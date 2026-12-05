@@ -3,8 +3,13 @@ import {
   agentTextRecipientDigest,
   freezeAgentText,
   readFrozenAgentText,
+  readFrozenRecoveryAgentReply,
   readPersistedConversationPlan,
 } from "../../../../src/services/conversation-delivery-plan.js";
+import { withRecoveryShopHeader } from "../../../../src/services/conversation-wrappers/recovery-shop-header.js";
+import { withRecoveryCheckoutFooter } from "../../../../src/services/conversation-wrappers/recovery-checkout-footer.js";
+import { wrapperApplicationKey } from "../../../../src/services/conversation-wrappers/application-key.js";
+import { checkPreparedPresentation } from "../../../../src/services/recovery-conversation/outbound-send-fence/presentation.js";
 import { inspectPreparedAgentText } from "../../../../src/services/outbound-whatsapp-admission/prepared-agent-text.js";
 
 const turn = {
@@ -184,5 +189,183 @@ describe("prepared AI text recovery evidence", () => {
     expect(await f.inspect()).toBeNull();
     f.tx.usageEvent.count.mockResolvedValueOnce(1);
     expect(await f.inspect()).toBeNull();
+  });
+});
+
+describe("prepared checkout-recovery replies", () => {
+  const header = {
+    schemaVersion: 1,
+    shopId: turn.shopId,
+    name: "Test Shop",
+    websiteUrl: "https://store.example.com",
+  } as const;
+  const checkoutUrl = "https://store.example.com/checkout";
+  const plan = {
+    schemaVersion: 1,
+    kind: "TEXT",
+    body: "Test Shop · https://store.example.com",
+  } as const;
+
+  function recoveryFixture(platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY") {
+    const recoveryTurn = { ...turn, checkoutRecoveryId: "recovery-1" };
+    const replyPlan = {
+      ...plan,
+      body: withRecoveryShopHeader(
+        withRecoveryCheckoutFooter("Prepared reply", checkoutUrl),
+        header,
+      ),
+    };
+    const productContextUpdate = {
+      schemaVersion: 1 as const,
+      shopId: turn.shopId,
+      conversationId: turn.conversationId,
+      platform,
+      references: [],
+      updatedAt: "2026-12-05T12:00:00Z",
+    };
+    const wrapper = {
+      wrapperDefinitionId: "wrapper-1",
+      localeId: "en",
+      contentHash: "locale-hash",
+      slotEditVersion: 2,
+      responseDigest: "response-digest",
+      bindsPlan: true,
+    };
+    const applicationKey = wrapperApplicationKey({
+      ...wrapper,
+      editVersion: wrapper.slotEditVersion,
+      conversationId: turn.conversationId,
+      messageIdentity: receipt.messageId,
+      source: "AI",
+      body: replyPlan.body,
+      deliveryPlan: replyPlan,
+      recoveryCheckoutUrl: checkoutUrl,
+      recoveryShopHeader: header,
+    });
+    const replay = {
+      ...identity,
+      recoveryId: recoveryTurn.checkoutRecoveryId,
+      evidence: {
+        checkoutUrl,
+        header,
+        productContextUpdate,
+        wrapper: { ...wrapper, applicationKey },
+      },
+    };
+    const frozen = freezeAgentText(replay, replyPlan);
+    return { recoveryTurn, replay, replyPlan, frozen, productContextUpdate };
+  }
+
+  it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
+    "resumes the original %s reply and product proposal from its existing allowance",
+    async (platform) => {
+      const { recoveryTurn, replay, replyPlan, frozen } =
+        recoveryFixture(platform);
+      const { tx } = fixture();
+      tx.conversation.findFirst.mockResolvedValue({
+        shopId: null,
+        checkoutRecovery: { shopId: turn.shopId, status: "ENGAGED" },
+      });
+      tx.conversationMessage.findFirst.mockResolvedValue({
+        id: receipt.messageId,
+        content: replyPlan.body,
+        outboundPresentation: frozen,
+      });
+      const inspect = () => inspectPreparedAgentText(tx as never, recoveryTurn);
+      expect(await inspect()).toMatchObject({
+        frozen: { plan: replyPlan, agentText: replay },
+      });
+      expect(tx.conversationMessage.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            allowanceBlockId: { not: null },
+            providerDispatchAdmittedAt: null,
+            deliveryParts: { none: {} },
+          }),
+        }),
+      );
+      expect(
+        readFrozenRecoveryAgentReply({ ...frozen, presentation: plan }),
+      ).toBeNull();
+      tx.conversationMessage.findFirst.mockResolvedValueOnce({
+        id: receipt.messageId,
+        content: replyPlan.body,
+        outboundPresentation: replyPlan,
+      });
+      expect(await inspect()).toBeNull();
+    },
+  );
+
+  it("rechecks the current checkout URL and original product proposal inside final admission", async () => {
+    const { replay, replyPlan, frozen, productContextUpdate } =
+      recoveryFixture();
+    const stored = [{ outboundPresentation: frozen, content: replyPlan.body }];
+    const checkout = {
+      domain: "store.example.com",
+      checkoutUrl,
+      expiredAt: null,
+      lastExternalActivityAt: new Date(),
+      checkoutRecoveryLifetimeDays: 21,
+    };
+    const tx = { $queryRawUnsafe: vi.fn() };
+    const input = {
+      senderType: "AGENT" as const,
+      deliveryKind: "TEXT" as const,
+      shopId: turn.shopId,
+      conversationId: turn.conversationId,
+      recoveryId: replay.recoveryId,
+      expectedInboundVersion: turn.observedVersion,
+      expectedControlRevision: turn.expectedControlRevision,
+      expectedContent: replyPlan.body,
+      deliveryPlan: replyPlan,
+      presentationReceipt: receipt,
+      recoveryShopHeader: header,
+      recipient: turn.to,
+      agentTextReplay: replay,
+      productContextUpdate,
+      now: new Date(),
+    };
+    const context = {
+      id: turn.conversationId,
+      shopId: turn.shopId,
+      recoveryId: replay.recoveryId,
+    };
+    const check = (request = input) =>
+      checkPreparedPresentation(
+        tx as never,
+        request,
+        context as never,
+        receipt.messageId,
+      );
+    tx.$queryRawUnsafe
+      .mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce([checkout]);
+    expect(await check()).toBeNull();
+    tx.$queryRawUnsafe
+      .mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce([
+        { ...checkout, checkoutUrl: checkoutUrl + "/changed" },
+      ]);
+    expect(await check()).toMatchObject({
+      reason: "prepared-checkout-url-stale",
+    });
+    tx.$queryRawUnsafe
+      .mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce([
+        { ...checkout, checkoutRecoveryLifetimeDays: 0 },
+      ]);
+    expect(await check()).toMatchObject({
+      reason: "prepared-checkout-url-stale",
+    });
+    tx.$queryRawUnsafe.mockResolvedValueOnce(stored);
+    expect(
+      await check({
+        ...input,
+        productContextUpdate: {
+          ...productContextUpdate,
+          updatedAt: "2026-12-05T13:00:00Z",
+        },
+      }),
+    ).toMatchObject({ reason: "invalid-presentation" });
   });
 });

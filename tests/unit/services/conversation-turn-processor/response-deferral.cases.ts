@@ -104,17 +104,28 @@ export function registerResponseDeferralCases({
       else expectPending(t);
     },
   );
-  it.each([false, true])(
-    "resumes a duplicate without generating or completing without receipt (confirmed=%s)",
-    async (confirmed) => {
+  it.each([
+    { confirmed: false, recoveryId: null },
+    { confirmed: true, recoveryId: null },
+    { confirmed: false, recoveryId: "recovery-1" },
+    { confirmed: true, recoveryId: "recovery-1" },
+  ])(
+    "resumes the prepared duplicate without generating again ($confirmed, $recoveryId)",
+    async ({ confirmed, recoveryId }) => {
       const t = harness();
+      if (recoveryId)
+        t.loadTurn.mockResolvedValue({
+          ...t.loaded,
+          conversationType: "RECOVERY",
+          checkoutRecoveryId: recoveryId,
+        });
       t.conversation.getTurnState.mockResolvedValue({
         inboundVersion: 3,
         lastProcessedVersion: 0,
         lastInboundAt: new Date("2026-09-08T12:00:03Z"),
         pendingTurnStartedAt: new Date("2026-09-08T12:00:00Z"),
         pendingAiNotBeforeAt: null,
-        pendingAiControlRevision: null,
+        pendingAiControlRevision: recoveryId ? 4 : null,
         controlMode: "AI",
         controlRevision: 4,
         processingInboundVersion: null,
@@ -140,7 +151,7 @@ export function registerResponseDeferralCases({
         expect.objectContaining({
           ...job,
           expectedControlRevision: 4,
-          checkoutRecoveryId: null,
+          checkoutRecoveryId: recoveryId,
           to: t.loaded.to,
           claimedAt: expect.any(Date),
         }),

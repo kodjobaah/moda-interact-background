@@ -1,7 +1,6 @@
 import {
   freezeCommonText,
   freezeAgentText,
-  readFrozenAgentText,
   type AgentTextReplayIdentity,
   freezeBrandMedia,
   readPersistedConversationPlan,
@@ -77,6 +76,9 @@ export async function frozenPending(
       plan: parsed.plan,
       ...(receipt ? { receipt } : {}),
       ...(parsed.agentText ? { agentText: parsed.agentText } : {}),
+      ...(parsed.agentText?.recoveryId
+        ? { header: parsed.agentText.evidence.header }
+        : {}),
       ...(persisted
         ? {
             header: persisted.recoveryShopHeader,
@@ -189,17 +191,18 @@ export async function prepareUnadmittedContent(
           row.content !== content)
       )
         return false;
-      const existingReplay = readFrozenAgentText(row.outboundPresentation);
+      const existingReplay = readPersistedConversationPlan(
+        row.outboundPresentation,
+      )?.agentText;
       if (
         existingReplay &&
-        canonicalJson(existingReplay.agentText) !==
-          canonicalJson(agentTextReplay ?? null)
+        canonicalJson(existingReplay) !== canonicalJson(agentTextReplay ?? null)
       )
         return false;
       if (
         agentTextReplay &&
         (row.senderType !== "AGENT" ||
-          plan.kind !== "TEXT" ||
+          (agentTextReplay.recoveryId === null && plan.kind !== "TEXT") ||
           !receipt ||
           canonicalJson(receipt) !== canonicalJson(agentTextReplay.receipt) ||
           !scope ||

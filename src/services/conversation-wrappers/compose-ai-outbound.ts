@@ -39,6 +39,7 @@ export type AiOutboundComposition =
       commonLayout?: import("../recovery-multipart/common-layout.js").CommonLayoutReceipt;
       multipartPlan?: import("@modainteract/moda-interact-shared/commerce/presentation").RecoveryCompositeMultipartDeliveryPlanV2;
       recoveryShopHeader?: RecoveryShopHeaderReceipt;
+      recoveryCheckoutUrl?: string;
       brandMediaPolicy?: BrandMediaPolicyRef;
       deliveryPlan?: ConversationMediaDeliveryPlan;
       presentedPairs?: readonly {
@@ -47,6 +48,7 @@ export type AiOutboundComposition =
       }[];
       wrapper: null | Readonly<{
         applicationKey: string;
+        responseDigest: string;
         wrapperDefinitionId: string;
         localeId: string;
         contentHash: string;
@@ -134,6 +136,9 @@ export async function composeAiOutbound(
     return {
       kind: "ready",
       text: result.body,
+      ...(result.recoveryCheckoutUrl
+        ? { recoveryCheckoutUrl: result.recoveryCheckoutUrl }
+        : {}),
       ...(result.commonLayout
         ? {
             commonLayout: result.commonLayout,
@@ -155,6 +160,7 @@ export async function composeAiOutbound(
         : {}),
       wrapper: {
         applicationKey: result.applicationKey,
+        responseDigest: result.responseDigest,
         wrapperDefinitionId: result.wrapperDefinitionId,
         localeId: result.localeId,
         contentHash: result.contentHash,
@@ -212,6 +218,9 @@ export async function composeAiOutbound(
     return {
       kind: "ready",
       text: result.body,
+      ...(result.recoveryCheckoutUrl
+        ? { recoveryCheckoutUrl: result.recoveryCheckoutUrl }
+        : {}),
       ...(result.recoveryShopHeader
         ? { recoveryShopHeader: result.recoveryShopHeader }
         : {}),

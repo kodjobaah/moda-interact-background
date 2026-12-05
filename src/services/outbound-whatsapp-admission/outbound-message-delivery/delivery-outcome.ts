@@ -99,6 +99,7 @@ const dispositions = new Map<string, DeliveryDisposition>([
     "invalid-presentation",
     "brand-media-stale",
     "recovery-shop-header-stale",
+    "prepared-checkout-url-stale",
     "product-context-conflict",
     "moderation_content_stale",
     "woo-prepared-content-changed",

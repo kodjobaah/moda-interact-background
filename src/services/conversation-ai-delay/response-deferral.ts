@@ -48,6 +48,11 @@ export function agentResponseRetryDisposition(
     return "deferred";
   if (
     outcome.stage === "final_permit" &&
+    outcome.reasonCode === "prepared-checkout-url-stale"
+  )
+    return "deferred";
+  if (
+    outcome.stage === "final_permit" &&
     outcome.disposition === "DEFERRED" &&
     [
       "sender-assignment-unavailable",

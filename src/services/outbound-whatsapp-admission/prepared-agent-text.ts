@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import {
   agentTextRecipientDigest,
   readFrozenAgentText,
+  readFrozenRecoveryAgentReply,
 } from "../conversation-delivery-plan.js";
 import type { AgentTurnIdentity } from "./agent-turn-receipt.js";
 
@@ -19,7 +20,6 @@ export async function inspectPreparedAgentText(
   input: PreparedAgentTurnIdentity,
 ) {
   if (
-    input.checkoutRecoveryId !== null ||
     !input.shopId ||
     !input.conversationId ||
     !input.to ||
@@ -41,8 +41,13 @@ export async function inspectPreparedAgentText(
       pendingTurnStartedAt: { not: null },
       processingInboundVersion: input.observedVersion,
       processingStartedAt: input.claimedAt,
-      shopId: input.shopId,
-      type: { not: "RECOVERY" },
+      ...(input.checkoutRecoveryId === null
+        ? { shopId: input.shopId, type: { not: "RECOVERY" } }
+        : {
+            type: "RECOVERY",
+            OR: [{ shopId: input.shopId }, { shopId: null }],
+            checkoutRecovery: { is: { shopId: input.shopId } },
+          }),
     },
     select: {
       shopId: true,
@@ -102,7 +107,8 @@ export async function inspectPreparedAgentText(
       recoveryOutreachAttempt: null,
       deliveryRetryIntent: null,
       marketingRestrictionClearance: null,
-      allowanceBlockId: null,
+      allowanceBlockId:
+        input.checkoutRecoveryId === null ? null : { not: null },
     },
     select: { id: true, content: true, outboundPresentation: true },
   });
@@ -119,7 +125,10 @@ export async function inspectPreparedAgentText(
     })) !== 0
   )
     return null;
-  const frozen = readFrozenAgentText(message.outboundPresentation);
+  const frozen =
+    input.checkoutRecoveryId === null
+      ? readFrozenAgentText(message.outboundPresentation)
+      : readFrozenRecoveryAgentReply(message.outboundPresentation);
   if (!frozen || frozen.plan.body !== message.content) return null;
   const { receipt, recoveryId, recipientDigest } = frozen.agentText;
   if (

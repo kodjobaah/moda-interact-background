@@ -89,6 +89,7 @@ async function fixture(
   actor: "AGENT" | "HUMAN" = "AGENT",
   three = false,
   logo = false,
+  deferModeration = false,
 ) {
   const f = await humanDispatchFixture(`arch075-${label}`, {
     checkoutLifetimeDays: 7,
@@ -305,10 +306,6 @@ async function fixture(
         withHumanRecoveryCheckoutFooter(answer, url),
         header,
       );
-      await f.db.conversationMessage.update({
-        where: { id: messageId },
-        data: { content: body },
-      });
     }
     const footer = withHumanRecoveryCheckoutFooter("", url);
     let head: RecoveryMultipartDeliveryPart = {
@@ -499,20 +496,22 @@ async function fixture(
       schedule,
       () => clock,
       consent,
+      f.persistedAllowModeration(),
     );
     await engine.freeze(source);
-    await f.persistedAllowModeration().assessText({
-      subject:
-        actor === "HUMAN"
-          ? { kind: "HUMAN_COMMAND", commandId: command!.id }
-          : { kind: "AGENT_MESSAGE", messageId },
-      shopId: f.shopId,
-      conversationId: f.conversationId,
-      effectiveText: body,
-      inputKind: "TEXT",
-      policyVersion: moderationConfig().policyVersion,
-      now,
-    });
+    if (!deferModeration)
+      await f.persistedAllowModeration().assessText({
+        subject:
+          actor === "HUMAN"
+            ? { kind: "HUMAN_COMMAND", commandId: command!.id }
+            : { kind: "AGENT_MESSAGE", messageId },
+        shopId: f.shopId,
+        conversationId: f.conversationId,
+        effectiveText: body,
+        inputKind: "TEXT",
+        policyVersion: moderationConfig().policyVersion,
+        now,
+      });
     const list = () =>
       f.db.conversationDeliveryPart.findMany({
         where: { messageId },
@@ -557,6 +556,21 @@ async function fixture(
   }
 }
 suite("ARCH075 real PostgreSQL ordered delivery engine", () => {
+  it("repairs a frozen AI reply that stopped before moderation", async () => {
+    const f = await fixture("before-moderation", "AGENT", false, false, true);
+    try {
+      expect((await f.root()).content).toBe(f.source.body);
+      expect(await f.engine.continue(f.source.messageId)).toBe("waiting");
+      expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
+      expect(await f.engine.continue(f.source.messageId)).toBe("acknowledged");
+      expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
+      expect(await f.engine.continue(f.source.messageId)).toBe("waiting");
+      expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
+    } finally {
+      await f.close();
+    }
+  }, 120_000);
+
   it("concurrent freeze/continuation spends one logical normal Free admission and waits for DELIVERED, not ACK", async () => {
     const f = await fixture("ordered");
     try {

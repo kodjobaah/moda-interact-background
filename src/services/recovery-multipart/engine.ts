@@ -1,3 +1,8 @@
+import {
+  moderationAssessmentService,
+  type ModerationAssessmentService,
+} from "../conversation-moderation/moderation-assessment.service.js";
+import { PENDING_AUTOMATED_WHATSAPP_CONTENT } from "../outbound-whatsapp-admission/outbound-whatsapp-admission.types.js";
 import { moderationConfig } from "../conversation-moderation/moderation-policy.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -74,6 +79,10 @@ export class RecoveryMultipartDeliveryEngine {
     private readonly schedule: ScheduleContinuation = noSchedule,
     private readonly clock: () => Date = () => new Date(),
     private readonly consent: StoredRecoveryConsentReader = recoveryStoredConsentService,
+    private readonly moderation: Pick<
+      ModerationAssessmentService,
+      "assessText"
+    > = moderationAssessmentService,
   ) {}
 
   /** Trusted producer API only. Existing frozen roots can replay exact bytes,
@@ -149,9 +158,17 @@ export class RecoveryMultipartDeliveryEngine {
           providerDispatchKey: null,
         };
       }
-      if (!root || root.content !== source.body)
-        throw new Error("MULTIPART_ROOT_INVALID");
+      if (!root) throw new Error("MULTIPART_ROOT_INVALID");
       const existing = readFrozenMultipart(root.outboundPresentation);
+      if (
+        root.content !== source.body &&
+        !(
+          source.actor === "AGENT" &&
+          root.content === PENDING_AUTOMATED_WHATSAPP_CONTENT &&
+          root.outboundPresentation === null
+        )
+      )
+        throw new Error("MULTIPART_ROOT_INVALID");
       if (existing && canonicalJson(existing) !== canonicalJson(source))
         throw new Error("MULTIPART_FROZEN_CONFLICT");
       if (!existing) {
@@ -159,10 +176,12 @@ export class RecoveryMultipartDeliveryEngine {
           throw new Error("MULTIPART_LEGACY_FROZEN");
         const count = await changed(
           tx,
-          `UPDATE "whatsapp"."ConversationMessage" SET "outboundPresentation"=$2::jsonb
-          WHERE "id"=$1 AND "outboundPresentation" IS NULL AND "providerDispatchKey" IS NULL AND "status"='PENDING'`,
+          `UPDATE "whatsapp"."ConversationMessage" SET "outboundPresentation"=$2::jsonb,"content"=$3
+          WHERE "id"=$1 AND "outboundPresentation" IS NULL AND "providerDispatchKey" IS NULL
+            AND "providerDispatchAdmittedAt" IS NULL AND "status"='PENDING'`,
           source.messageId,
           JSON.stringify(source),
+          source.body,
         );
         if (count !== 1) throw new Error("MULTIPART_FREEZE_CAS_LOST");
       }
@@ -285,8 +304,29 @@ export class RecoveryMultipartDeliveryEngine {
       if (
         permit.reason === "moderation_content_stale" &&
         (await this.moderationMayProgress(source))
-      )
+      ) {
+        // A restart can leave an immutable AGENT group before whole-message
+        // moderation. Use its exact root body; the next permit still requires ALLOW.
+        if (source.actor === "AGENT" && part.ordinal === 0) {
+          const decision = await this.moderation.assessText({
+            subject: { kind: "AGENT_MESSAGE", messageId },
+            shopId: source.receipt.shopId,
+            conversationId: source.receipt.conversationId,
+            effectiveText: source.body,
+            inputKind: "TEXT",
+            policyVersion: moderationConfig().policyVersion,
+            now: this.clock(),
+          });
+          if (
+            decision.kind === "block" ||
+            decision.kind === "review_required"
+          ) {
+            await this.cancelTail(source, "multipart_authority_refused");
+            return "cancelled";
+          }
+        }
         return "waiting";
+      }
       if (
         [
           "multipart-predecessor-pending",
