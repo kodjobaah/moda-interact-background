@@ -6,6 +6,7 @@ import {
 } from "../recovery-allowance/prepared-scheduled-follow-up.js";
 import { automatedRecoveryTemplateService } from "../recovery-template-integration/automated-recovery-template.service.js";
 import { outboundWhatsAppAdmissionService } from "../outbound-whatsapp-admission.service.js";
+import type { OutboundAdmissionResult } from "../outbound-whatsapp-admission.service.js";
 import type { RecoveryOutreachFinalizationService } from "./recovery-outreach-finalization.service.js";
 
 type Finalization = Parameters<
@@ -19,6 +20,36 @@ type PreparedFinalizer = Pick<
   "requireConfirmedMessage" | "finalizeConfirmedOutreach"
 >;
 const held = { kind: "suppressed", reason: "already-claimed" } as const;
+
+/** A refusal can retain the opener without proving it is safe to resend.
+ * Only the exact current proof permits a timed retry. Inconclusive evidence
+ * stays held; never let the original-send caller release a retained opener. */
+export async function retainedScheduledFollowUpRefusal(
+  scope: PreparedScheduledFollowUpScope & { sourceKey: string },
+  result: Extract<OutboundAdmissionResult, { kind: "suppressed" }>,
+) {
+  const outcome = result.deliveryOutcome;
+  if (!outcome) return null;
+  const deferred =
+    outcome.providerDispatchState === "NOT_DISPATCHED" &&
+    (outcome.stage === "final_permit" || outcome.stage === "moderation")
+      ? scheduledFollowUpDeferral("prepared", outcome.reasonCode)
+      : null;
+  if (deferred) {
+    const current = await inspectPreparedScheduledFollowUp(scope);
+    return current.kind === "ready" ? deferred : result;
+  }
+  if (
+    ((outcome.stage === "preparation" || outcome.stage === "final_permit") &&
+      outcome.reasonCode.startsWith("scheduled-follow-up-")) ||
+    (outcome.stage === "final_permit" &&
+      outcome.reasonCode === "SCHEDULED_FOLLOW_UP_SCOPE_INVALID") ||
+    (outcome.providerDispatchState === "UNKNOWN" &&
+      result.reason !== "duplicate")
+  )
+    return result;
+  return null;
+}
 
 /** Never go through new-message reservation, claim release or new funding.
  * The existing final permit must prove the same opener a second time. */
@@ -77,18 +108,7 @@ export async function resumePreparedScheduledFollowUp(input: {
       },
     });
   if (result.kind === "suppressed") {
-    const outcome = result.deliveryOutcome;
-    const deferred =
-      outcome?.providerDispatchState === "NOT_DISPATCHED" &&
-      (outcome.stage === "final_permit" || outcome.stage === "moderation")
-        ? scheduledFollowUpDeferral("prepared", outcome.reasonCode)
-        : null;
-    if (deferred) {
-      // A refusal reason alone is never proof of non-dispatch.
-      const current = await inspectPreparedScheduledFollowUp(exact);
-      if (current.kind === "ready") return deferred;
-    }
-    return result;
+    return (await retainedScheduledFollowUpRefusal(exact, result)) ?? result;
   }
   const persisted =
     await outboundWhatsAppAdmissionService.findExistingAdmission(

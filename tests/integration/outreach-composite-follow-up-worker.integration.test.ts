@@ -162,16 +162,9 @@ integration("Composite scheduled follow-up worker lifecycle", () => {
     90_000,
   );
 
-  it.each(
-    platforms.flatMap((platform) =>
-      (["changed-product", "stop"] as const).map((refusal) => ({
-        platform,
-        refusal,
-      })),
-    ),
-  )(
-    "$platform scheduled worker releases unspent funding after late $refusal",
-    async ({ platform, refusal }) => {
+  it.each(platforms)(
+    "%s scheduled worker releases unspent funding after late STOP",
+    async (platform) => {
       const { f, initial, job, before } = await h.establishInitial(platform);
       const ports = installFollowUpWorkerPorts({
         db,
@@ -179,24 +172,12 @@ integration("Composite scheduled follow-up worker lifecycle", () => {
         f,
         fault: "none",
         afterAllowedModeration: async () => {
-          // Both preparation and credit reservation have completed. Change the
-          // actual authority before the worker requests its provider permit.
-          if (refusal === "stop")
-            await writeLocalStop(db, {
-              shopId: f.shop.id,
-              canonical: recipient,
-              eventId: randomUUID(),
-              at: new Date(),
-            });
-          else
-            await db.checkoutRecovery.update({
-              where: { id: f.recovery.id },
-              data: {
-                lineItems: [
-                  { ...f.lineItems[0], variantId: "changed-variant" },
-                ],
-              },
-            });
+          await writeLocalStop(db, {
+            shopId: f.shop.id,
+            canonical: recipient,
+            eventId: randomUUID(),
+            at: new Date(),
+          });
         },
       });
       let worker: ReturnType<typeof h.startWorker> | undefined;
@@ -210,10 +191,7 @@ integration("Composite scheduled follow-up worker lifecycle", () => {
         await job.promote();
         expect(await job.waitUntilFinished(h.events, 45_000)).toMatchObject({
           kind: "suppressed",
-          reason:
-            refusal === "stop"
-              ? "conversation-invalid"
-              : "TEMPLATE_REGISTRATION_UNAVAILABLE",
+          reason: "conversation-invalid",
         });
         expect(ports.preparations).toHaveLength(1);
         expect(ports.assessments).toHaveLength(1);

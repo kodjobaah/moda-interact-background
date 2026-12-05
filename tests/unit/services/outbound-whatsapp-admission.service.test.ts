@@ -52,6 +52,85 @@ describe("OutboundWhatsAppAdmissionService", () => {
     }
   });
 
+  describe("original scheduled follow-up scope", () => {
+    const scope = {
+      recoveryId: "recovery-1",
+      attemptId: "attempt-2",
+      sourceKey: "funding-2",
+    };
+    const input = {
+      ...baseAdmissionInput,
+      senderType: "AUTOMATION" as const,
+      idempotencyKey: `recovery-outreach:${scope.attemptId}`,
+      recoveryCreditSourceKey: scope.sourceKey,
+      expectedControlRevision: 4,
+      to: "+15551234567",
+      templateName: "follow_up",
+      languageCode: "en",
+      scheduledFollowUp: scope,
+      templateRegistration: {
+        purpose: "FOLLOW_UP_NO_OFFER",
+      } as NonNullable<
+        Parameters<
+          ReturnType<typeof admissionHarness>["facade"]["sendTemplate"]
+        >[0]["templateRegistration"]
+      >,
+    };
+
+    it("reserves once and sends the original message through the scoped resume permit", async () => {
+      const { facade } = admissionHarness();
+      const admitted = {
+        kind: "admitted" as const,
+        shopId: input.shopId,
+        conversationId: input.conversationId,
+        messageId: "message-2",
+        terminal: false,
+        executionScope: "recovery" as const,
+      };
+      const reserve = vi.spyOn(facade, "reserve").mockResolvedValue(admitted);
+      const resume = vi
+        .spyOn(facade, "resumeScheduledFollowUpTemplate")
+        .mockResolvedValue(admitted);
+      expect(await facade.sendTemplate(input)).toEqual(admitted);
+      expect(reserve).toHaveBeenCalledOnce();
+      expect(resume).toHaveBeenCalledExactlyOnceWith({
+        ...scope,
+        shopId: input.shopId,
+        conversationId: input.conversationId,
+        messageId: admitted.messageId,
+        template: input,
+      });
+    });
+
+    it.each([
+      { senderType: "AGENT" as const },
+      { idempotencyKey: "different-attempt" },
+      { recoveryCreditSourceKey: "different-funding" },
+      { expectedControlRevision: undefined },
+      { templateRegistration: undefined },
+      { clarification: true as const },
+      {
+        initialOutreach: {
+          shopId: input.shopId,
+          recoveryId: scope.recoveryId,
+          outreachAttemptId: "attempt-1",
+        },
+      },
+    ])("rejects mismatched scope before reservation: %j", async (override) => {
+      const { facade } = admissionHarness();
+      const reserve = vi.spyOn(facade, "reserve");
+      const resume = vi.spyOn(facade, "resumeScheduledFollowUpTemplate");
+      expect(
+        await facade.sendTemplate({ ...input, ...override }),
+      ).toMatchObject({
+        kind: "suppressed",
+        deliveryOutcome: { reasonCode: "SCHEDULED_FOLLOW_UP_SCOPE_INVALID" },
+      });
+      expect(reserve).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    });
+  });
+
   it("persists durable intent before provider delivery", async () => {
     const test = admissionHarness();
 

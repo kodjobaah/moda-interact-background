@@ -1,4 +1,8 @@
-import { resumePreparedScheduledFollowUp } from "./prepared-follow-up-continuity.js";
+import {
+  resumePreparedScheduledFollowUp,
+  retainedScheduledFollowUpRefusal,
+} from "./prepared-follow-up-continuity.js";
+import { inspectPreparedScheduledFollowUp } from "../recovery-allowance/prepared-scheduled-follow-up.js";
 import { AllowanceHeld } from "../recovery-allowance/storage.js";
 import { scheduledFollowUpDeferral } from "../../domain/recovery-outreach-follow-up.js";
 import { effectiveInitialForFollowUp } from "../recovery-delivery-retry/effective-initial.js";
@@ -443,6 +447,24 @@ export class RecoveryOutreachFollowUpProcessorService {
             canonicalLanguageTag: selected.prepared.canonicalLanguageTag,
             providerLanguageCode: selected.prepared.providerLanguageCode,
           });
+        // Physical retry chains retain their existing dispatch owner. The
+        // original sequence-two opener can use the already proven resume path
+        // from its first execution, so known pre-permit refusals retain it.
+        const originalScope =
+          initial.sequence === 1 &&
+          initial.trigger === "INITIAL" &&
+          initial.outboundMessageId &&
+          !recovery.outreachAttempts.some((item) => item.sequence >= 3)
+            ? {
+                shopId: recovery.shopId,
+                recoveryId,
+                conversationId: recovery.conversation.id,
+                attemptId: attempt.id,
+                recipient: attempt.recipient,
+                expectedControlRevision: owner.revision,
+                sourceKey: billing.admission.sourceKey,
+              }
+            : null;
         let providerSendCompleted = false;
         try {
           const result = await outboundWhatsAppAdmissionService.sendTemplate({
@@ -455,9 +477,25 @@ export class RecoveryOutreachFollowUpProcessorService {
             content,
             to: attempt.recipient,
             ...selected.send,
+            ...(originalScope
+              ? {
+                  scheduledFollowUp: {
+                    recoveryId,
+                    attemptId: attempt.id,
+                    sourceKey: originalScope.sourceKey,
+                  },
+                }
+              : {}),
           });
           providerSendCompleted = true;
           if (result.kind === "suppressed") {
+            if (originalScope) {
+              const retained = await retainedScheduledFollowUpRefusal(
+                originalScope,
+                result,
+              );
+              if (retained) return retained;
+            }
             if (result.reason === "duplicate") {
               const existing =
                 await outboundWhatsAppAdmissionService.findExistingAdmission(
@@ -546,6 +584,24 @@ export class RecoveryOutreachFollowUpProcessorService {
           return { kind: "sent", attemptId: attempt.id } as const;
         } catch (error) {
           if (!providerSendCompleted && !isSynchronousRecipientFailure(error)) {
+            if (originalScope) {
+              let evidence;
+              try {
+                evidence =
+                  await inspectPreparedScheduledFollowUp(originalScope);
+              } catch (inspectionError) {
+                throw new AggregateError(
+                  [error, inspectionError],
+                  "SCHEDULED_FOLLOW_UP_FAILURE_EVIDENCE_UNAVAILABLE",
+                  { cause: error },
+                );
+              }
+              // An exception before the permit is not a provider failure.
+              // Preserve the pending message and let existing queue repair
+              // retry it. A real/uncertain provider outcome keeps the old
+              // provider-failure path below.
+              if (evidence.kind === "ready") throw error;
+            }
             await this.billingService.handleProviderFailure({
               admission: billing.admission,
               error,

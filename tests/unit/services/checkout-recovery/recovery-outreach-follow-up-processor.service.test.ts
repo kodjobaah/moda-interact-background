@@ -124,6 +124,7 @@ const recovery = {
     {
       id: "attempt-1",
       sequence: 1,
+      trigger: "INITIAL",
       recipient: "15551234567",
       status: "WAITING_FOR_RESPONSE",
       sentAt,
@@ -170,7 +171,11 @@ function createProcessor(
   // This suite exercises follow-up behavior after durable ownership/claim checks.
   // Inject those collaborators; their SQL and locks have separate tests.
   const ownership = {
-    readTurnOwnership: vi.fn(async () => ({ mode: "AI", shopId: "shop-1" })),
+    readTurnOwnership: vi.fn(async () => ({
+      mode: "AI",
+      shopId: "shop-1",
+      revision: 4,
+    })),
   };
   const allowance = {
     limits: vi.fn(async () => ({
@@ -1143,6 +1148,149 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
     // Billing revalidation has already handled the blocked credit release.
     expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
     expect(mocks.prisma.checkoutRecovery.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["final_permit", "TEMPLATE_REGISTRATION_UNAVAILABLE"],
+    ["final_permit", "sender-assignment-unavailable"],
+    ["final_permit", "recipient-suppressed"],
+    ["final_permit", "recipient-retry-cooldown"],
+    ["moderation", "MODERATION_RETRY"],
+    ["moderation", "MODERATION_ALLOWANCE_STALE"],
+  ] as const)(
+    "retains and defers a first-send refusal at %s: %s",
+    async (stage, reasonCode) => {
+      setRecovery();
+      mocks.outbound.sendTemplate.mockResolvedValueOnce({
+        kind: "suppressed",
+        reason: "conversation-invalid",
+        deliveryOutcome: {
+          stage,
+          reasonCode,
+          providerDispatchState: "NOT_DISPATCHED",
+        },
+      });
+      mocks.preparedInspection.mockResolvedValueOnce({
+        kind: "ready",
+        messageId: confirmedMessage.id,
+        blockId: "allowance-2",
+        admission,
+      });
+      const { processor, billing } = createProcessor();
+      await expect(processor.process(recovery.id)).resolves.toMatchObject({
+        kind: "follow-up-deferred",
+        stage: "prepared",
+        reason: reasonCode,
+      });
+      expect(mocks.outbound.sendTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedControlRevision: 4,
+          scheduledFollowUp: {
+            attemptId: attempt.id,
+            recoveryId: recovery.id,
+            sourceKey: admission.sourceKey,
+          },
+        }),
+      );
+      expect(mocks.preparedInspection).toHaveBeenCalledWith({
+        shopId: recovery.shopId,
+        recoveryId: recovery.id,
+        conversationId: recovery.conversation.id,
+        attemptId: attempt.id,
+        recipient: attempt.recipient,
+        expectedControlRevision: 4,
+        sourceKey: admission.sourceKey,
+      });
+      expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+      expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+      expect(billing.commitSuccessfulInitiation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      stage: "final_permit",
+      reasonCode: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+      providerDispatchState: "NOT_DISPATCHED",
+    },
+    {
+      stage: "preparation",
+      reasonCode: "scheduled-follow-up-funding-unavailable",
+      providerDispatchState: "NOT_DISPATCHED",
+    },
+    {
+      stage: "final_permit",
+      reasonCode: "already-admitted-or-sent",
+      providerDispatchState: "UNKNOWN",
+    },
+  ])(
+    "does not release an unproven retained first-send outcome: $reasonCode",
+    async (deliveryOutcome) => {
+      setRecovery();
+      const result = {
+        kind: "suppressed",
+        reason: "conversation-invalid",
+        deliveryOutcome,
+      };
+      mocks.outbound.sendTemplate.mockResolvedValueOnce(result);
+      const { processor, billing } = createProcessor();
+      await expect(processor.process(recovery.id)).resolves.toEqual(result);
+      expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+      expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+      expect(billing.commitSuccessfulInitiation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps explicit moderation denial on the existing cleanup path", async () => {
+    setRecovery();
+    const result = {
+      kind: "suppressed",
+      reason: "conversation-invalid",
+      deliveryOutcome: {
+        stage: "moderation",
+        reasonCode: "MODERATION_BLOCKED",
+        providerDispatchState: "NOT_DISPATCHED",
+      },
+    };
+    mocks.outbound.sendTemplate.mockResolvedValueOnce(result);
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toEqual(result);
+    expect(mocks.preparedInspection).not.toHaveBeenCalled();
+    expect(billing.releaseBeforeProvider).toHaveBeenCalledWith(admission);
+    expect(mocks.claim.releaseScheduledClaim).toHaveBeenCalledOnce();
+  });
+
+  it("propagates a proven pre-permit interruption without closing the opener", async () => {
+    setRecovery();
+    const error = new Error("moderation transport interrupted");
+    mocks.outbound.sendTemplate.mockRejectedValueOnce(error);
+    mocks.preparedInspection.mockResolvedValueOnce({
+      kind: "ready",
+      messageId: confirmedMessage.id,
+      blockId: "allowance-2",
+      admission,
+    });
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).rejects.toBe(error);
+    expect(billing.handleProviderFailure).not.toHaveBeenCalled();
+    expect(mocks.attempt.markStatus).not.toHaveBeenCalled();
+    expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+  });
+
+  it("propagates both errors when the failure evidence cannot be inspected", async () => {
+    setRecovery();
+    const error = new Error("send interrupted");
+    const inspectionError = new Error("database unavailable");
+    mocks.outbound.sendTemplate.mockRejectedValueOnce(error);
+    mocks.preparedInspection.mockRejectedValueOnce(inspectionError);
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).rejects.toMatchObject({
+      message: "SCHEDULED_FOLLOW_UP_FAILURE_EVIDENCE_UNAVAILABLE",
+      errors: [error, inspectionError],
+      cause: error,
+    });
+    expect(billing.handleProviderFailure).not.toHaveBeenCalled();
+    expect(mocks.attempt.markStatus).not.toHaveBeenCalled();
   });
 
   it("routes provider failures through billing and marks the attempt failed", async () => {

@@ -1,3 +1,4 @@
+import type { PreparedTemplateInput } from "./outbound-whatsapp-admission/outbound-message-delivery/contracts.js";
 import { inspectPreparedScheduledFollowUp } from "./recovery-allowance/prepared-scheduled-follow-up.js";
 import { suppressed } from "./outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
 import type { RecoveryShopHeaderReceipt } from "./conversation-wrappers/recovery-shop-header.js";
@@ -232,8 +233,31 @@ export class OutboundWhatsAppAdmissionService {
       Omit<SendTemplateInput, "to"> & {
         to: string;
         expectedControlRevision?: number;
+        scheduledFollowUp?: NonNullable<
+          PreparedTemplateInput["scheduledFollowUp"]
+        >;
       },
   ): Promise<OutboundAdmissionResult> {
+    const scope = input.scheduledFollowUp;
+    if (
+      scope &&
+      (input.initialOutreach ||
+        input.continuation ||
+        input.clarification ||
+        input.senderType !== "AUTOMATION" ||
+        input.idempotencyKey !== `recovery-outreach:${scope.attemptId}` ||
+        !scope.recoveryId ||
+        !scope.attemptId ||
+        !scope.sourceKey ||
+        scope.sourceKey !== input.recoveryCreditSourceKey ||
+        input.expectedControlRevision === undefined ||
+        !input.templateRegistration?.purpose.startsWith("FOLLOW_UP_"))
+    )
+      return suppressed(
+        "conversation-invalid",
+        "SCHEDULED_FOLLOW_UP_SCOPE_INVALID",
+        "preparation",
+      );
     if (
       input.initialOutreach &&
       (input.senderType !== "AUTOMATION" ||
@@ -246,6 +270,36 @@ export class OutboundWhatsAppAdmissionService {
     const admission = await this.reserve(input);
     if (admission.kind !== "admitted") return admission;
 
+    if (scope) {
+      // The original send and a resumed send use exactly the same persisted
+      // opener proof, moderation and final permit. Never reserve a second row.
+      // executionScope describes the billing policy used for reservation, not
+      // whether the conversation belongs to a recovery. An active contract
+      // returns "general". The exact persisted recovery proof below is still
+      // mandatory, including for that billing scope.
+      if (
+        admission.terminal ||
+        (admission.executionScope !== "general" &&
+          admission.executionScope !== "recovery")
+      ) {
+        await this.failPrepared(admission.messageId);
+        return suppressed(
+          "conversation-invalid",
+          "SCHEDULED_FOLLOW_UP_SCOPE_INVALID",
+          "preparation",
+        );
+      }
+      return this.resumeScheduledFollowUpTemplate({
+        ...scope,
+        shopId: admission.shopId,
+        conversationId: admission.conversationId,
+        messageId: admission.messageId,
+        template: {
+          ...input,
+          expectedControlRevision: input.expectedControlRevision!,
+        },
+      });
+    }
     return this.delivery.sendPreparedTemplate(admission, input);
   }
 
