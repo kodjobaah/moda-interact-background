@@ -5,6 +5,7 @@ import {
   nextSubscriptionReconcileAt,
 } from "../../../src/services/billing-subscription-reconciliation.service.js";
 import { shopifyUsageEventPublisherService } from "../../../src/services/shopify-usage-event-publisher.service.js";
+import { recoveryCapacityResumeService } from "../../../src/services/recovery-capacity-resume.service.js";
 import { ShopifyPlanChangeTransitionService } from "../../../src/services/shopify-plan-change-transition.service.js";
 import {
   now,
@@ -101,13 +102,24 @@ describe("BillingSubscriptionReconciliationService", () => {
         planKind: BillingPlanKind.PAID_METERED,
       });
 
-    await test.service.reconcileJob(
-      createSubscriptionReconcilePayload("shop-1", "subscription-1", now),
-    );
+    const scheduleResume = vi
+      .spyOn(recoveryCapacityResumeService, "schedule")
+      .mockResolvedValue("resume-job");
+    try {
+      await test.service.reconcileJob(
+        createSubscriptionReconcilePayload("shop-1", "subscription-1", now),
+      );
 
-    expect(transition).toHaveBeenCalledOnce();
-    expect(test.database.subscription.updateMany).not.toHaveBeenCalled();
-    transition.mockRestore();
+      expect(transition).toHaveBeenCalledOnce();
+      expect(test.database.subscription.updateMany).not.toHaveBeenCalled();
+      expect(scheduleResume).toHaveBeenCalledExactlyOnceWith({
+        shopId: "shop-1",
+        trigger: "plan-change",
+      });
+    } finally {
+      scheduleResume.mockRestore();
+      transition.mockRestore();
+    }
   });
 
   it("keeps established entitlement on Partner failure and publishes one bounded retry", async () => {

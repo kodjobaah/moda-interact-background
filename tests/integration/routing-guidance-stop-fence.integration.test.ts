@@ -1,8 +1,13 @@
 import "dotenv/config";
 import { randomInt, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { WhatsAppInboundEvent } from "../../src/integration/whatsapp/types.js";
+import { platformConsumerConfiguration } from "../../src/services/platform-configuration/consumers.js";
+import type {
+  BackgroundReadableKey,
+  ConfigurationSnapshot,
+} from "../../src/services/platform-configuration/contracts.js";
 import { sendRoutingGuidance } from "../../src/services/routing-guidance.service.js";
 import { writeLocalStop } from "../../src/services/whatsapp-contact-opt-out/stop-writer.js";
 
@@ -41,20 +46,24 @@ async function untilSignalled(
     clearTimeout(timeout);
   }
 }
+const sender = {
+  providerAccountId: "900451",
+  providerPhoneNumberId: "800451",
+};
+
 function fakeGuidance(canonical: string) {
   const provider = {
-    resolveSender: vi.fn(async () => ({
-      providerAccountId: "waba",
-      providerPhoneNumberId: "phone",
-    })),
+    resolveSender: vi.fn(async () => sender),
     sendWhatsAppText: vi.fn(async () => ({ providerMessageId: randomUUID() })),
   };
-  const cache = { set: vi.fn(async () => "OK") };
+  const cache = {
+    set: vi.fn(async () => "OK" as const),
+    eval: vi.fn(async () => 0),
+  };
   const event: WhatsAppInboundEvent = {
     schemaVersion: 1,
     provider: "whatsapp",
-    providerAccountId: "waba",
-    providerPhoneNumberId: "phone",
+    ...sender,
     providerMessageId: `wamid-${randomUUID()}`,
     customerPhone: canonical,
     contextMessageId: null,
@@ -67,8 +76,61 @@ function fakeGuidance(canonical: string) {
 describeWithDatabase(
   "ARCH-045 platform guidance and STOP recipient-lock ordering",
   () => {
+    const db = new PrismaClient({ datasourceUrl: url! });
+    let createdSenderPolicyId: string | undefined;
+    let restoreSenderReader: (() => void) | undefined;
+
+    beforeAll(async () => {
+      const where = {
+        environment_key: { environment: "test", key: "messaging.sender" },
+      };
+      let row = await db.platformConfiguration.findUnique({ where });
+      if (!row) {
+        row = await db.platformConfiguration.create({
+          data: { ...where.environment_key, value: { fixture: true } },
+        });
+        createdSenderPolicyId = row.id;
+      }
+      const { id: rowId, version } = row;
+      // Keep the real SQL version and sender-eligibility checks. Only the
+      // credential reader and provider transport use fixture values.
+      const readConfiguration = platformConsumerConfiguration.read.bind(
+        platformConsumerConfiguration,
+      );
+      const reader = vi.spyOn(platformConsumerConfiguration, "read");
+      restoreSenderReader = () => reader.mockRestore();
+      reader.mockImplementation(
+        async <K extends BackgroundReadableKey>(
+          key: K,
+        ): Promise<ConfigurationSnapshot<K>> => {
+          if (key !== "messaging.sender") return readConfiguration(key);
+          return {
+            key,
+            rowId,
+            version,
+            value: {
+              businessAccountId: sender.providerAccountId,
+              phoneNumberId: sender.providerPhoneNumberId,
+              accessToken: "fixture-token",
+            },
+          } as ConfigurationSnapshot<K>;
+        },
+      );
+    });
+
+    afterAll(async () => {
+      restoreSenderReader?.();
+      try {
+        if (createdSenderPolicyId)
+          await db.platformConfiguration.deleteMany({
+            where: { id: createdSenderPolicyId },
+          });
+      } finally {
+        await db.$disconnect();
+      }
+    });
+
     it("STOP that acquires the recipient lock first prevents a later platform provider call", async () => {
-      const db = new PrismaClient({ datasourceUrl: url! });
       const suffix = randomUUID().replaceAll("-", "");
       const { phone, canonical } = recipientFor(41);
       const shopId = `guidance-stop-${suffix}`;
@@ -103,7 +165,7 @@ describeWithDatabase(
                   customerPhone: tx.customerPhone,
                   $queryRawUnsafe: async (sql: string, ...args: unknown[]) => {
                     const value = await tx.$queryRawUnsafe(sql, ...args);
-                    if (sql.includes("pg_advisory_xact_lock")) {
+                    if (sql.includes("WITH recipient_lock AS MATERIALIZED")) {
                       holdingStop.resolve();
                       await releaseStop.promise;
                     }
@@ -122,7 +184,7 @@ describeWithDatabase(
               async (tx) =>
                 fn({
                   $queryRawUnsafe: async (sql: string, ...args: unknown[]) => {
-                    if (sql.includes("pg_advisory_xact_lock"))
+                    if (sql.includes("WITH recipient_lock AS MATERIALIZED"))
                       attemptedGuidanceLock.resolve();
                     return tx.$queryRawUnsafe(sql, ...args);
                   },
@@ -145,8 +207,8 @@ describeWithDatabase(
 
         const guidance = sendRoutingGuidance(event, "NO_RECOVERY", {
           database: guidanceDatabase as never,
-          cache: cache as never,
-          provider: provider as never,
+          cache,
+          provider,
         });
         pending.push(guidance);
         await untilSignalled(
@@ -159,7 +221,10 @@ describeWithDatabase(
         expect(provider.sendWhatsAppText).not.toHaveBeenCalled();
         releaseStop.resolve();
         expect((await stop).changed).toBe(1);
-        await guidance;
+        expect(await guidance).toEqual({
+          kind: "suppressed",
+          reason: "NO_CONTACT",
+        });
         expect(provider.sendWhatsAppText).not.toHaveBeenCalled();
         expect(
           (
@@ -172,12 +237,10 @@ describeWithDatabase(
         releaseStop.resolve();
         await Promise.allSettled(pending);
         await db.shop.deleteMany({ where: { id: shopId } });
-        await db.$disconnect();
       }
     }, 15_000);
 
     it("guidance admitted before STOP can finish, but future guidance is suppressed", async () => {
-      const db = new PrismaClient({ datasourceUrl: url! });
       const suffix = randomUUID().replaceAll("-", "");
       const { phone, canonical } = recipientFor(42);
       const shopId = `guidance-first-${suffix}`;
@@ -231,7 +294,7 @@ describeWithDatabase(
                 fn({
                   customerPhone: tx.customerPhone,
                   $queryRawUnsafe: async (sql: string, ...args: unknown[]) => {
-                    if (sql.includes("pg_advisory_xact_lock"))
+                    if (sql.includes("WITH recipient_lock AS MATERIALIZED"))
                       stopAttemptedLock.resolve();
                     return tx.$queryRawUnsafe(sql, ...args);
                   },
@@ -242,8 +305,8 @@ describeWithDatabase(
         const { event, provider, cache } = fakeGuidance(canonical);
         const first = sendRoutingGuidance(event, "NO_RECOVERY", {
           database: guidanceDatabase as never,
-          cache: cache as never,
-          provider: provider as never,
+          cache,
+          provider,
         });
         pending.push(first);
         await untilSignalled(
@@ -263,22 +326,23 @@ describeWithDatabase(
         );
         expect(provider.sendWhatsAppText).not.toHaveBeenCalled();
         releaseGuidance.resolve();
-        await first;
+        expect(await first).toEqual({ kind: "sent" });
         expect(provider.sendWhatsAppText).toHaveBeenCalledOnce();
         expect((await stop).changed).toBe(1);
 
         const later = fakeGuidance(canonical);
-        await sendRoutingGuidance(later.event, "NO_RECOVERY", {
-          database: db,
-          cache: later.cache as never,
-          provider: later.provider as never,
-        });
+        await expect(
+          sendRoutingGuidance(later.event, "NO_RECOVERY", {
+            database: db,
+            cache: later.cache,
+            provider: later.provider,
+          }),
+        ).resolves.toEqual({ kind: "suppressed", reason: "NO_CONTACT" });
         expect(later.provider.sendWhatsAppText).not.toHaveBeenCalled();
       } finally {
         releaseGuidance.resolve();
         await Promise.allSettled(pending);
         await db.shop.deleteMany({ where: { id: shopId } });
-        await db.$disconnect();
       }
     }, 15_000);
   },
