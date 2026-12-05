@@ -3,7 +3,7 @@ import {
   readDispatchSenderSnapshot,
   type DispatchSenderSnapshot,
 } from "./recovery-sender-pool/dispatch-sender.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import {
   createLogger,
@@ -38,12 +38,15 @@ export type RoutingGuidanceOutcome =
   | {
       kind: "failed";
       reason:
-        "CACHE_UNAVAILABLE" | "DB_ADMISSION_FAILED" | "PROVIDER_SEND_FAILED";
+        | "CACHE_UNAVAILABLE"
+        | "DB_ADMISSION_FAILED"
+        | "SENDER_UNAVAILABLE"
+        | "PROVIDER_SEND_FAILED";
     };
 
 type GuidanceDependencies = {
   database?: Pick<PrismaClient, "$transaction">;
-  cache?: Pick<typeof connectionRedis, "set">;
+  cache?: Pick<typeof connectionRedis, "set" | "eval">;
   provider?: Pick<typeof whatsAppService, "resolveSender" | "sendWhatsAppText">;
   logger?: Pick<StructuredLogger, "info" | "error">;
 };
@@ -52,6 +55,14 @@ const logger = createLogger({
   serviceName: "moda-messaging-worker",
   environment: resolveDeploymentEnvironmentName(),
 });
+
+// Release only this worker's claim after a known pre-provider failure.
+const RELEASE_GUIDANCE_CLAIM = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
 
 const MAX_ERROR_SOURCE_CHARS = 2048;
 const MAX_ERROR_LOG_CHARS = 512;
@@ -209,8 +220,8 @@ export async function sendRoutingGuidance(
     sender = await provider.resolveSender();
     senderSnapshot = await readDispatchSenderSnapshot();
   } catch (error) {
-    logFailure(log, event, "sender-resolution", "PROVIDER_SEND_FAILED", error);
-    return { kind: "failed", reason: "PROVIDER_SEND_FAILED" };
+    logFailure(log, event, "sender-resolution", "SENDER_UNAVAILABLE", error);
+    return { kind: "failed", reason: "SENDER_UNAVAILABLE" };
   }
   if (
     event.providerAccountId !== sender.providerAccountId ||
@@ -229,8 +240,9 @@ export async function sendRoutingGuidance(
     .update(event.providerMessageId)
     .digest("hex");
   const key = `moda:${resolveDeploymentEnvironmentName()}:whatsapp:clarification:${digest}`;
+  const claim = randomUUID();
   try {
-    if ((await cache.set(key, "1", "EX", 86400, "NX")) !== "OK") {
+    if ((await cache.set(key, claim, "EX", 86400, "NX")) !== "OK") {
       logSuppressed(log, event, "DUPLICATE");
       return { kind: "suppressed", reason: "DUPLICATE" };
     }
@@ -262,6 +274,18 @@ export async function sendRoutingGuidance(
     );
   } catch (error) {
     logFailure(log, event, "database-admission", "DB_ADMISSION_FAILED", error);
+    try {
+      await cache.eval(RELEASE_GUIDANCE_CLAIM, 1, key, claim);
+    } catch (releaseError) {
+      logFailure(
+        log,
+        event,
+        "redis-claim-release",
+        "CACHE_UNAVAILABLE",
+        releaseError,
+      );
+      return { kind: "failed", reason: "CACHE_UNAVAILABLE" };
+    }
     return { kind: "failed", reason: "DB_ADMISSION_FAILED" };
   }
   if (!admitted) {

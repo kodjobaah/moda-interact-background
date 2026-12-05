@@ -160,7 +160,13 @@ export class InboundWhatsAppAudioService {
       reservation.transcriptionStatus === "REJECTED" ||
       reservation.transcriptionStatus === "FAILED"
     )
-      return { kind: "failed", fallback: UNREADABLE };
+      return {
+        kind: "failed",
+        fallback:
+          reservation.transcriptionFailureCode === "VOICE_TOO_LONG"
+            ? TOO_LONG
+            : UNREADABLE,
+      };
     try {
       if (event.content.type !== "audio")
         throw new Error("audio-event-required");
@@ -370,9 +376,14 @@ export class InboundWhatsAppAudioService {
           return false;
         }
         const now = new Date();
-        const pending = await recordProcessableInbound(tx, conversationId, now, {
-          conversationAlreadyLocked: true,
-        });
+        const pending = await recordProcessableInbound(
+          tx,
+          conversationId,
+          now,
+          {
+            conversationAlreadyLocked: true,
+          },
+        );
         const updated = await tx.conversationMessage.updateMany({
           where: { id, transcriptionStatus: "PENDING" },
           data: {

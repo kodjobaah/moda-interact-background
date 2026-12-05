@@ -271,6 +271,22 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
       version: 0,
       value: DELIVERY_CONTINUITY_DEFAULTS,
     });
+    const {
+      inboundReplyMaxDelayedRetries,
+      inboundReplyRetryDelayMs,
+      ...previousPolicy
+    } = DELIVERY_CONTINUITY_DEFAULTS;
+    const savedPolicy = { ...previousPolicy, aiResponseRetryDelayMs: 45_000 };
+    context.update([row(DELIVERY_CONTINUITY_KEY, savedPolicy, 1)]);
+    expect(await context.service.read(DELIVERY_CONTINUITY_KEY)).toMatchObject({
+      version: 1,
+      value: {
+        ...savedPolicy,
+        inboundReplyMaxDelayedRetries,
+        inboundReplyRetryDelayMs,
+      },
+    });
+
     const updated = {
       ...DELIVERY_CONTINUITY_DEFAULTS,
       aiResponseRetryDelayMs: 47_000,

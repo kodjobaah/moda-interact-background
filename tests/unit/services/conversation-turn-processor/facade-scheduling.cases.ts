@@ -77,7 +77,7 @@ export function registerSchedulingCases(
     expect(test.runAgent).not.toHaveBeenCalled();
   });
 
-  it("does not delay AUTOMATION clarification while an AGENT deadline is pending", async () => {
+  it("does not hold a clarification for the AI response deadline", async () => {
     const test = harness({ now: () => new Date(first.getTime() + 20_000) });
     test.conversation.getTurnState.mockResolvedValue(
       state({
@@ -96,7 +96,7 @@ export function registerSchedulingCases(
 
     expect(test.admission.reserve).toHaveBeenCalledWith(
       expect.objectContaining({
-        senderType: "AUTOMATION",
+        senderType: "AGENT",
         content: "Please send a shorter question.",
       }),
     );

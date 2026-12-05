@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 
 const mocks = vi.hoisted(() => ({
   guidance: vi.fn(),
+  readDeliveryContinuityPolicy: vi.fn(),
   templateStatus: vi.fn(),
   dispatch: null as null | ((job: unknown) => Promise<void>),
   logRecords: [] as string[],
@@ -64,6 +65,15 @@ vi.mock(
   "../../../src/services/recovery-sender-pool/routing-runtime.js",
   () => ({ routingRuntime: mocks.routingRuntime }),
 );
+vi.mock(
+  "../../../src/services/platform-configuration/consumers.js",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../src/services/platform-configuration/consumers.js")
+    >()),
+    readDeliveryContinuityPolicy: mocks.readDeliveryContinuityPolicy,
+  }),
+);
 vi.mock("../../../src/services/routing-guidance.service.js", () => ({
   sendRoutingGuidance: mocks.guidance,
 }));
@@ -82,6 +92,9 @@ vi.mock("../../../src/services/inbound-whatsapp-audio.service.js", () => ({
   inboundWhatsAppAudioService: { process: mocks.audio },
 }));
 vi.mock("bullmq", () => ({
+  DelayedError: class DelayedError extends Error {
+    override name = "DelayedError";
+  },
   Queue: class {
     add() {
       return Promise.resolve();
@@ -189,6 +202,10 @@ describe("WhatsApp worker inbound execution gate", () => {
     mocks.throwSink = false;
     mocks.workerListeners = {};
     mocks.guidance.mockResolvedValue({ kind: "sent" });
+    mocks.readDeliveryContinuityPolicy.mockResolvedValue({
+      inboundReplyMaxDelayedRetries: 4,
+      inboundReplyRetryDelayMs: 47_000,
+    });
     mocks.abuse.admitRaw.mockResolvedValue({ kind: "allowed" });
     mocks.optOut.mockResolvedValue(false);
     mocks.reachability.mockResolvedValue("recorded");
@@ -207,6 +224,63 @@ describe("WhatsApp worker inbound execution gate", () => {
       shopId: "shop-1",
     });
     mocks.routing.isCurrentActiveRoute.mockResolvedValue(true);
+  });
+
+  it("gives only pre-provider inbound replies a bounded delay after the last ordinary attempt", async () => {
+    createWhatsappWorker();
+    mocks.routing.resolveInboundMessage.mockResolvedValue({
+      kind: "guidance",
+      reason: "MULTIPLE_RECOVERIES",
+    });
+    mocks.guidance.mockResolvedValue({
+      kind: "failed",
+      reason: "DB_ADMISSION_FAILED",
+    });
+    const moveToDelayed = vi.fn(
+      async (_timestamp: number, _token: string) => {},
+    );
+    const job = {
+      id: "inbound-1",
+      name: "message-received",
+      data: event,
+      attemptsMade: 2,
+      attemptsStarted: 3,
+      opts: { attempts: 3 },
+      token: "active-token",
+      moveToDelayed,
+    };
+    const before = Date.now();
+    await expect(
+      mocks.dispatch!({ ...job, attemptsStarted: 6 }),
+    ).rejects.toMatchObject({
+      name: "DelayedError",
+    });
+    expect(moveToDelayed).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Number),
+      "active-token",
+    );
+    const [scheduledAt] = moveToDelayed.mock.calls[0]!;
+    expect(scheduledAt).toBeGreaterThanOrEqual(before + 47_000);
+    expect(scheduledAt).toBeLessThanOrEqual(Date.now() + 47_000);
+    await expect(
+      mocks.dispatch!({ ...job, attemptsStarted: 7 }),
+    ).rejects.toThrow("ROUTING_GUIDANCE_RETRY:DB_ADMISSION_FAILED");
+
+    mocks.readDeliveryContinuityPolicy.mockResolvedValueOnce({
+      inboundReplyMaxDelayedRetries: 0,
+      inboundReplyRetryDelayMs: 47_000,
+    });
+    await expect(mocks.dispatch!(job)).rejects.toThrow(
+      "ROUTING_GUIDANCE_RETRY:DB_ADMISSION_FAILED",
+    );
+    expect(moveToDelayed).toHaveBeenCalledOnce();
+
+    mocks.guidance.mockResolvedValue({
+      kind: "failed",
+      reason: "PROVIDER_SEND_FAILED",
+    });
+    await expect(mocks.dispatch!(job)).resolves.toBeUndefined();
+    expect(moveToDelayed).toHaveBeenCalledOnce();
   });
 
   it("hands unresolved pooled input to the durable routing runtime without merchant effects", async () => {

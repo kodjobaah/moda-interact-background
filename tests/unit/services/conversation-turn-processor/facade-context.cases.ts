@@ -142,11 +142,68 @@ export function registerContextCases(context: ConversationTurnFacadeContext) {
     expect(test.runAgent).not.toHaveBeenCalled();
     expect(test.admission.reserve).toHaveBeenCalledWith(
       expect.objectContaining({
-        senderType: "AUTOMATION",
+        senderType: "AGENT",
         content: expect.stringContaining("checkout-1"),
       }),
     );
     expect(test.admission.sendPreparedText).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the same clarification turn when final admission is temporarily refused", async () => {
+    const t = harness();
+    t.loaded.clarificationText = "Which basket?";
+    t.admission.sendPreparedText.mockResolvedValueOnce({
+      kind: "suppressed",
+      reason: "conversation-invalid",
+      deliveryOutcome: {
+        disposition: "DEFERRED",
+        reasonCode: "sender-assignment-unavailable",
+        stage: "final_permit",
+        providerDispatchState: "NOT_DISPATCHED",
+      },
+    });
+    const job = { conversationId: "conversation-1", observedVersion: 3 };
+    await t.processor.process(job);
+    expect(t.conversation.completeTurn).not.toHaveBeenCalled();
+    expect(t.queue.add).toHaveBeenCalledWith(
+      "process-conversation-turn",
+      job,
+      expect.anything(),
+    );
+    expect(t.logger.debug).not.toHaveBeenCalledWith(
+      "whatsapp.turn.completed",
+      expect.objectContaining({ outcome: "clarification-sent" }),
+    );
+    await t.processor.process(job);
+    expect(t.conversation.completeTurn).toHaveBeenCalledOnce();
+    expect(
+      t.admission.reserve.mock.calls.map(([input]) => input.idempotencyKey),
+    ).toEqual([
+      "clarification:conversation-1:3",
+      "clarification:conversation-1:3",
+    ]);
+  });
+
+  it("reports an admitted pending clarification separately from a sent clarification", async () => {
+    const t = harness();
+    t.loaded.clarificationText = "Which basket?";
+    t.admission.sendPreparedText.mockResolvedValueOnce({
+      kind: "admitted",
+      terminal: false,
+      deliveryState: "pending",
+    });
+    await t.processor.process({
+      conversationId: "conversation-1",
+      observedVersion: 3,
+    });
+    expect(t.logger.debug).toHaveBeenCalledWith(
+      "whatsapp.turn.completed",
+      expect.objectContaining({ outcome: "clarification-pending" }),
+    );
+    expect(t.logger.debug).not.toHaveBeenCalledWith(
+      "whatsapp.turn.completed",
+      expect.objectContaining({ outcome: "clarification-sent" }),
+    );
   });
 
   it("uses deterministic ordering already assembled by the conversation snapshot", async () => {

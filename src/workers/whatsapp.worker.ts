@@ -11,7 +11,7 @@ import {
   processMultipartStatus,
   MULTIPART_CONTINUATION_JOB,
 } from "../services/recovery-multipart/runtime.js";
-import { Queue, Worker } from "bullmq";
+import { DelayedError, Queue, Worker } from "bullmq";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { createBullMQTelemetry } from "@modainteract/moda-interact-shared/observability/bullmq";
 import { observeConversationTurn } from "@modainteract/moda-interact-shared/observability/genai";
@@ -21,10 +21,14 @@ import {
   type MetaTemplateStatusObservationV2,
 } from "@modainteract/moda-interact-shared/whatsapp-template-events";
 
+import { readDeliveryContinuityPolicy } from "../services/platform-configuration/consumers.js";
 import { connectionRedis } from "../lib/redis.js";
 import type { WhatsAppInboundEvent } from "../integration/whatsapp/types.js";
 import prisma from "../lib/db.js";
-import { processRoutedInboundMessage } from "../services/whatsapp-inbound-processing.service.js";
+import {
+  processRoutedInboundMessage,
+  RetryableInboundReplyError,
+} from "../services/whatsapp-inbound-processing.service.js";
 import { observeWorkerJob } from "../observability/worker-metrics.js";
 
 import { runCommerceAgent } from "../agents/commerce.agent.js";
@@ -131,11 +135,34 @@ export function createWhatsappWorker() {
           configuredAttempts: job.opts.attempts ?? 1,
         });
         switch (job.name) {
-          case "message-received":
-            await processInboundJobData(job.data, job.id, {
-              finalAttempt: job.attemptsMade + 1 >= (job.opts.attempts ?? 1),
-            });
+          case "message-received": {
+            const attempts = job.opts.attempts ?? 1;
+            const finalAttempt = job.attemptsMade + 1 >= attempts;
+            try {
+              await processInboundJobData(job.data, job.id, { finalAttempt });
+            } catch (error) {
+              // A terminal transcription can first expose its fallback on the
+              // last normal attempt. Delay the original job under the current policy.
+              if (
+                !(error instanceof RetryableInboundReplyError) ||
+                !finalAttempt ||
+                !job.token
+              )
+                throw error;
+              const policy = await readDeliveryContinuityPolicy();
+              if (
+                job.attemptsStarted >=
+                attempts + policy.inboundReplyMaxDelayedRetries
+              )
+                throw error;
+              await job.moveToDelayed(
+                Date.now() + policy.inboundReplyRetryDelayMs,
+                job.token,
+              );
+              throw new DelayedError();
+            }
             return;
+          }
 
           case "process-conversation-turn":
             await conversationTurnProcessor.process(

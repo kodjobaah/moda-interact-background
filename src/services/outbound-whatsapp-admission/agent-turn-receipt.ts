@@ -4,6 +4,7 @@ export type AgentTurnIdentity = Readonly<{
   shopId: string;
   conversationId: string;
   observedVersion: number;
+  purpose?: "clarification";
 }>;
 
 /** This is a read-only receipt proof, never authority to resume a send.
@@ -17,7 +18,7 @@ export async function hasConfirmedAgentTurnReceipt(
     async (tx) => {
       const usage = await tx.usageEvent.findUnique({
         where: {
-          idempotencyKey: `agent:${input.conversationId}:${input.observedVersion}`,
+          idempotencyKey: `${input.purpose ?? "agent"}:${input.conversationId}:${input.observedVersion}`,
         },
         select: {
           shopId: true,

@@ -697,16 +697,34 @@ export class ConversationTurnProcessor<TContext, TResult> {
           shopId: loaded.shopId,
           conversationId,
           idempotencyKey: `clarification:${conversationId}:${observedVersion}`,
-          senderType: "AUTOMATION",
+          senderType: "AGENT",
           content: loaded.clarificationText,
           clarification: true,
         });
         if (clarification.kind !== "admitted") {
+          if (temporaryAgentReservationRefusal(clarification)) {
+            await deferOwnedTurn(clarification.reason);
+            return;
+          }
+          const confirmed =
+            clarification.reason === "duplicate" &&
+            (await this.dependencies.admission.hasConfirmedAgentTurnReceipt?.({
+              shopId: loaded.shopId,
+              conversationId,
+              observedVersion,
+              purpose: "clarification",
+            }));
+          if (clarification.reason === "duplicate" && !confirmed) {
+            await deferOwnedTurn("clarification-receipt-unconfirmed");
+            return;
+          }
           await completeOwnedTurn();
           this.logger.debug("whatsapp.turn.completed", {
             conversationId,
             observedVersion,
-            outcome: "clarification-suppressed",
+            outcome: confirmed
+              ? "clarification-sent"
+              : "clarification-suppressed",
           });
           return;
         }
@@ -720,17 +738,31 @@ export class ConversationTurnProcessor<TContext, TResult> {
           );
           return;
         }
-        await sendPreparedText({
+        const delivery = await sendPreparedText({
           ...clarification,
           to: loaded.to,
           text: loaded.clarificationText,
           prepareRecoveryFooter: true,
         });
+        if (
+          delivery.kind === "suppressed" &&
+          (delivery.reason === "duplicate" ||
+            delivery.deliveryOutcome?.disposition === "RECONCILE")
+        ) {
+          await deferOwnedTurn("clarification-receipt-unconfirmed");
+          return;
+        }
+        if (await deferAgentDelivery(delivery, false)) return;
         await completeOwnedTurn();
         this.logger.debug("whatsapp.turn.completed", {
           conversationId,
           observedVersion,
-          outcome: "clarification-sent",
+          outcome:
+            delivery.kind === "suppressed"
+              ? "clarification-suppressed"
+              : delivery.deliveryState === "pending"
+                ? "clarification-pending"
+                : "clarification-sent",
         });
         return;
       }

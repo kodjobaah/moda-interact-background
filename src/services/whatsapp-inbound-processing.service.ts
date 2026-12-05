@@ -11,11 +11,19 @@ import { checkoutRecoveryService } from "./checkout-recovery.service.js";
 import { persistVerifiedInbound } from "./recovery-sender-pool/inbound-writer.js";
 
 import { routingRuntime } from "./recovery-sender-pool/routing-runtime.js";
+import {
+  agentResponseRetryDisposition,
+  temporaryAgentReservationRefusal,
+} from "./conversation-ai-delay/response-deferral.js";
 import { inboundWhatsAppAudioService } from "./inbound-whatsapp-audio.service.js";
 import { conversationService } from "./conversation.service.js";
 import { outboundWhatsAppAdmissionService } from "./outbound-whatsapp-admission.service.js";
 import { AiTurnOwnershipService } from "./recovery-conversation/ai-turn-ownership.service.js";
 import { recipientReachabilityPositiveService } from "./recipient-reachability-positive.service.js";
+
+/** The existing inbound job can delay a known pre-provider refusal without
+ * reusing a provider permit or consuming a transcript retry. */
+export class RetryableInboundReplyError extends Error {}
 
 export type RoutedInboundDependencies = {
   routing: Pick<typeof routingRuntime, "accept" | "receivingScope">;
@@ -171,6 +179,13 @@ async function processRoutedInboundMessageInternal(
         outcome: outcome.kind,
         outcomeReason: outcome.reason,
       });
+      if (
+        outcome.kind === "failed" &&
+        outcome.reason !== "PROVIDER_SEND_FAILED"
+      )
+        throw new RetryableInboundReplyError(
+          `ROUTING_GUIDANCE_RETRY:${outcome.reason}`,
+        );
     }
     return;
   }
@@ -282,6 +297,14 @@ async function processRoutedInboundMessageInternal(
       });
       await enqueueTurn(route.conversationId, state.inboundVersion);
     } else if (result.fallback) {
+      if (route.kind === "resolved" && audioOwnership?.mode !== "AI") {
+        log.debug("whatsapp.inbound.audio_fallback_suppressed", {
+          messageDigest,
+          conversationId: route.conversationId,
+          reason: "AI_CONTROL_UNAVAILABLE",
+        });
+        return;
+      }
       if (!(await dependencies.router.isCurrentActiveRoute(route))) {
         log.warn("whatsapp.inbound.audio_fallback_suppressed", {
           ...routeIdentifiers(route),
@@ -292,21 +315,39 @@ async function processRoutedInboundMessageInternal(
         });
         return;
       }
-      await outboundWhatsAppAdmissionService.sendText({
+      const delivery = await outboundWhatsAppAdmissionService.sendText({
         shopId: route.shopId,
         conversationId: route.conversationId,
         idempotencyKey: `voice-fallback:${event.providerMessageId}`,
-        senderType: "AUTOMATION",
+        senderType: "AGENT",
         ...(audioOwnership
           ? { expectedControlRevision: audioOwnership.revision }
           : {}),
         to: event.customerPhone,
         text: result.fallback,
       });
-      log.debug("whatsapp.inbound.audio_fallback_sent", {
-        messageDigest,
-        conversationId: route.conversationId,
-      });
+      if (delivery.kind === "suppressed") {
+        const reason = delivery.deliveryOutcome?.reasonCode ?? delivery.reason;
+        log.warn("whatsapp.inbound.audio_fallback_not_sent", {
+          messageDigest,
+          conversationId: route.conversationId,
+          reason,
+        });
+        if (
+          temporaryAgentReservationRefusal(delivery) ||
+          agentResponseRetryDisposition(delivery, false) !== null
+        )
+          throw new RetryableInboundReplyError(
+            `AUDIO_FALLBACK_RETRY:${reason}`,
+          );
+        return;
+      }
+      log.debug(
+        delivery.deliveryState === "pending"
+          ? "whatsapp.inbound.audio_fallback_pending"
+          : "whatsapp.inbound.audio_fallback_sent",
+        { messageDigest, conversationId: route.conversationId },
+      );
     }
     return;
   }

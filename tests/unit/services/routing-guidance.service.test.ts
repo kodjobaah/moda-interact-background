@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 const mocks = vi.hoisted(() => ({
   set: vi.fn(),
+  eval: vi.fn(),
   send: vi.fn(),
   noContact: vi.fn(),
   query: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("../../../src/lib/db.js", () => ({
   default: { $transaction: mocks.transaction },
 }));
 vi.mock("../../../src/lib/redis.js", () => ({
-  connectionRedis: { set: mocks.set },
+  connectionRedis: { set: mocks.set, eval: mocks.eval },
 }));
 vi.mock("../../../src/runtime/deployment-environment.js", () => ({
   resolveDeploymentEnvironmentName: () => "test",
@@ -78,6 +79,7 @@ function send(
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.set.mockResolvedValue("OK");
+  mocks.eval.mockResolvedValue(1);
   mocks.senderPermit.mockResolvedValue({
     providerAccountId: "waba",
     providerPhoneNumberId: "phone",
@@ -110,7 +112,7 @@ it.each([
     await expect(send(reason)).resolves.toEqual({ kind: "sent" });
     expect(mocks.set).toHaveBeenCalledWith(
       `moda:test:whatsapp:clarification:${createHash("sha256").update("inbound").digest("hex")}`,
-      "1",
+      expect.stringMatching(/^[a-f0-9-]{36}$/),
       "EX",
       86400,
       "NX",
@@ -242,6 +244,38 @@ it("fails closed and logs the original database admission exception", async () =
       errorMessage: "database unavailable",
     }),
   );
+});
+
+it("releases its own pre-provider claim and sends only once on retry", async () => {
+  let owner: string | undefined;
+  mocks.set.mockImplementation(async (_key: string, token: string) => {
+    if (owner) return null;
+    owner = token;
+    return "OK";
+  });
+  mocks.eval.mockImplementation(async (_script, _keys, _key, token) => {
+    if (token !== owner) return 0;
+    owner = undefined;
+    return 1;
+  });
+  mocks.transaction.mockRejectedValueOnce(new Error("database unavailable"));
+  expect(await send("NO_RECOVERY")).toEqual({
+    kind: "failed",
+    reason: "DB_ADMISSION_FAILED",
+  });
+  expect(mocks.eval).toHaveBeenCalledWith(
+    expect.stringContaining("redis.call('GET', KEYS[1]) == ARGV[1]"),
+    1,
+    mocks.set.mock.calls[0]![0],
+    mocks.set.mock.calls[0]![1],
+  );
+  expect(await send("NO_RECOVERY")).toEqual({ kind: "sent" });
+  expect(await send("NO_RECOVERY")).toEqual({
+    kind: "suppressed",
+    reason: "DUPLICATE",
+  });
+  expect(mocks.send).toHaveBeenCalledOnce();
+  expect(mocks.eval).toHaveBeenCalledOnce();
 });
 
 it("does not send until recipient lock and no-contact checks complete", async () => {

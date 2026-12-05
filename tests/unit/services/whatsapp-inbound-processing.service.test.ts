@@ -148,7 +148,7 @@ beforeEach(() => {
     controlMode: "AI",
     pendingTurnStartedAt: new Date(event.occurredAt),
   });
-  h.turnOwnership.mockResolvedValue({ revision: 3 });
+  h.turnOwnership.mockResolvedValue({ revision: 3, mode: "AI" });
   h.sendText.mockResolvedValue(undefined);
 });
 
@@ -331,6 +331,77 @@ describe("processRoutedInboundMessage generation safety", () => {
     );
     expect(h.sendText).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ kind: "admitted" }, "whatsapp.inbound.audio_fallback_sent"],
+    [
+      { kind: "admitted", deliveryState: "pending" },
+      "whatsapp.inbound.audio_fallback_pending",
+    ],
+  ])(
+    "uses the dispatch outcome for the voice fallback (%j)",
+    async (result, entry) => {
+      h.audioProcess.mockResolvedValue({
+        kind: "failed",
+        fallback: "Try text instead",
+      });
+      h.sendText.mockResolvedValue(result);
+      const audioEvent: WhatsAppInboundEvent = {
+        ...event,
+        content: {
+          type: "audio",
+          mediaId: "media",
+          mimeType: "audio/ogg",
+          sha256: null,
+        },
+      };
+      await processRoutedInboundMessage(audioEvent, {}, logger, vi.fn());
+      expect(logMock.debug).toHaveBeenCalledWith(entry, expect.anything());
+      if ("deliveryState" in result)
+        expect(logMock.debug).not.toHaveBeenCalledWith(
+          "whatsapp.inbound.audio_fallback_sent",
+          expect.anything(),
+        );
+      expect(h.sendText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          idempotencyKey: `voice-fallback:${event.providerMessageId}`,
+          senderType: "AGENT",
+          expectedControlRevision: 3,
+        }),
+      );
+    },
+  );
+
+  it("surfaces a retryable voice fallback refusal and never reports it as sent", async () => {
+    h.audioProcess.mockResolvedValue({
+      kind: "failed",
+      fallback: "Try text instead",
+    });
+    h.sendText.mockResolvedValue({
+      kind: "suppressed",
+      reason: "subscription-frozen",
+    });
+    await expect(
+      processRoutedInboundMessage(
+        {
+          ...event,
+          content: {
+            type: "audio",
+            mediaId: "media",
+            mimeType: "audio/ogg",
+            sha256: null,
+          },
+        },
+        {},
+        logger,
+        vi.fn(),
+      ),
+    ).rejects.toThrow("AUDIO_FALLBACK_RETRY:subscription-frozen");
+    expect(logMock.debug).not.toHaveBeenCalledWith(
+      "whatsapp.inbound.audio_fallback_sent",
+      expect.anything(),
+    );
   });
 
   it("keeps STOP ahead of routing and abuse admission", async () => {

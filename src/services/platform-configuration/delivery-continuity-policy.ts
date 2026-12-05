@@ -1,7 +1,13 @@
-/** Operational defaults are used only for a missing PlatformConfiguration row. */
+/** Default values for a missing row or newly added inbound reply fields. */
 export const DELIVERY_CONTINUITY_KEY = "recovery.deliveryContinuity" as const;
 
+export const INBOUND_REPLY_RETRY_DEFAULTS = Object.freeze({
+  inboundReplyMaxDelayedRetries: 2,
+  inboundReplyRetryDelayMs: 30_000,
+});
+
 export const DELIVERY_CONTINUITY_DEFAULTS = Object.freeze({
+  ...INBOUND_REPLY_RETRY_DEFAULTS,
   initialPreparationRetryDelayMs: 300_000,
   scheduledFollowUpRetryDelayMs: 300_000,
   aiResponseRetryDelayMs: 30_000,
@@ -21,6 +27,8 @@ export const DELIVERY_CONTINUITY_BOUNDS: Readonly<
   initialPreparationRetryDelayMs: [1_000, 86_400_000],
   scheduledFollowUpRetryDelayMs: [120_000, 86_400_000],
   aiResponseRetryDelayMs: [1_000, 86_400_000],
+  inboundReplyMaxDelayedRetries: [0, 20],
+  inboundReplyRetryDelayMs: [1_000, 86_400_000],
   scheduledFollowUpRepairBatchSize: [1, 250],
   scheduledFollowUpMinimumQueueDelayMs: [1, 60_000],
 });
