@@ -70,6 +70,7 @@ export async function composeAiOutbound(
     conversationId: string;
     messageId: string;
     generatedResponse: string;
+    recoveryLanguageFallbackRecipient?: string;
     mediaDeadlineAt?: number;
     hostComposedReplyCandidates?: readonly string[];
     commercePresentation?: CommercePresentationInput;
@@ -88,9 +89,13 @@ export async function composeAiOutbound(
     ...(input.commercePresentation
       ? { commercePresentation: input.commercePresentation }
       : {}),
+    ...(input.recoveryLanguageFallbackRecipient
+      ? {
+          recoveryLanguageFallbackRecipient:
+            input.recoveryLanguageFallbackRecipient,
+        }
+      : {}),
     source: "AI",
-    // BG005 reads the committed conversation language itself. Passing the
-    // model's low-confidence guess here could contradict that durable choice.
   });
   if (result.kind === "rendered") {
     if (

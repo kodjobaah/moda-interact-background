@@ -30,7 +30,13 @@ export type {
   WrapperRefusal,
 };
 export type VerifiedWrapperContext = SharedVerifiedWrapperContext &
-  Readonly<{ recoveryShopHeader?: RecoveryShopHeaderReceipt }>;
+  Readonly<{
+    recoveryShopHeader?: RecoveryShopHeaderReceipt;
+    customerOutreachLanguage?: {
+      languageTag: string;
+      languageSource: "SHOPIFY" | "CUSTOMER_EXPLICIT";
+    };
+  }>;
 export type CommercePresentationInput = Readonly<{
   envelope: CommerceFinalResponse;
   verified: CommerceVerifiedPresentation;
@@ -98,6 +104,8 @@ export type RenderConversationResponseInput = Readonly<{
   hostComposedReplyCandidates?: readonly string[];
   commercePresentation?: CommercePresentationInput;
   languageTag?: string | null;
+  /** Trusted turn recipient used only for the AI recovery locale fallback. */
+  recoveryLanguageFallbackRecipient?: string;
   /** Previously prepared outcome owned by the outbound caller for the same message. */
   previousApplication?: WrappedResult;
   /** Server-owned HUMAN freezer capability; never model/client supplied. */

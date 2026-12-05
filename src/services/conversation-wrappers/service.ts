@@ -45,6 +45,7 @@ import { renderPreparedWrapper, MAX_WHATSAPP_TEXT_LENGTH } from "./render.js";
 import { chooseSlot, languageChoices, validDefinition } from "./selection.js";
 import { canonicalTag } from "./selection.js";
 import { resolveModaConfigurationLocale } from "@modainteract/moda-interact-shared/internationalization";
+import { customerOutreachLocale } from "../recovery-template-integration/customer-outreach-locale.js";
 
 const defaultLogger = createLogger({
   serviceName: "moda-messaging-worker",
@@ -260,11 +261,28 @@ export class ConversationWrapperService {
         return { ...prior, replayed: true };
       }
 
-      const context = await this.repository.loadContext(input.conversationId);
-      if (context === "TENANT_MISMATCH")
+      const storedContext = await this.repository.loadContext(
+        input.conversationId,
+      );
+      if (storedContext === "TENANT_MISMATCH")
         return this.refuse("rejected", "TENANT_MISMATCH", input);
-      if (!context)
+      if (!storedContext)
         return this.refuse("unavailable", "CONVERSATION_UNAVAILABLE", input);
+      let context = storedContext;
+      if (input.source === "AI" && input.recoveryLanguageFallbackRecipient) {
+        const merchantLocale = resolveModaConfigurationLocale(
+          storedContext.merchantLanguageTag,
+        );
+        context = {
+          ...storedContext,
+          conversationLanguageTag:
+            customerOutreachLocale(
+              storedContext.customerOutreachLanguage,
+              input.recoveryLanguageFallbackRecipient,
+            ) ?? merchantLocale,
+          merchantLanguageTag: merchantLocale,
+        };
+      }
       const checkoutUrl = context.checkoutAvailable
         ? context.variables["checkout.url"]
         : undefined;
@@ -288,12 +306,10 @@ export class ConversationWrapperService {
         return this.refuse("rejected", "PREPARED_INVALID", input);
       if (common)
         return (
-          (await composeCommonReply(
-            input,
-            context,
-            common,
-            { ...this.dependencies, logger: this.logger },
-          )) ?? this.refuse("rejected", "PREPARED_INVALID", input)
+          (await composeCommonReply(input, context, common, {
+            ...this.dependencies,
+            logger: this.logger,
+          })) ?? this.refuse("rejected", "PREPARED_INVALID", input)
         );
       if (input.commercePresentation) {
         const compositionInput = {

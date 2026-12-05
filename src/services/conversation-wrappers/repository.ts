@@ -121,6 +121,7 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
         shopId: true,
         customerId: true,
         languageTag: true,
+        languageSource: true,
         shop: { select: shopFields },
         customer: { select: customerFields },
         checkoutRecovery: {
@@ -241,6 +242,17 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
       conversationId,
       shopId: shop.id,
       conversationLanguageTag: conversation.languageTag,
+      ...(recovery &&
+      conversation.languageTag &&
+      (conversation.languageSource === "SHOPIFY" ||
+        conversation.languageSource === "CUSTOMER_EXPLICIT")
+        ? {
+            customerOutreachLanguage: {
+              languageTag: conversation.languageTag,
+              languageSource: conversation.languageSource,
+            },
+          }
+        : {}),
       merchantLanguageTag: shop.defaultLanguageTag,
       variables,
       checkoutAvailable: checkoutUrl !== null,

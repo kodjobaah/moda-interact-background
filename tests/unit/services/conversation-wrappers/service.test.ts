@@ -113,6 +113,63 @@ const input = {
 };
 
 describe("ARCH-047 BG005 selection and facade", () => {
+  it.each([
+    {
+      recipient: "33612345678",
+      merchant: "en-GB",
+      saved: "de",
+      expected: "fr",
+    },
+    {
+      recipient: "32470123456",
+      merchant: "fr-BE",
+      saved: "de",
+      expected: "fr",
+    },
+    {
+      recipient: "32470123456",
+      merchant: "zu-ZA",
+      saved: "fr",
+      expected: "en",
+    },
+  ])(
+    "uses wrapper locale $expected for recovery recipient $recipient and merchant $merchant",
+    async ({ recipient, merchant, saved, expected }) => {
+      const { service } = harness([slot("AI")], {
+        ...context,
+        conversationLanguageTag: saved,
+        merchantLanguageTag: merchant,
+      });
+      expect(
+        await service.renderConversationResponse({
+          ...input,
+          recoveryLanguageFallbackRecipient: recipient,
+        }),
+      ).toMatchObject({
+        kind: "rendered",
+        body: expect.stringContaining(response),
+        languageTag: expected,
+      });
+    },
+  );
+
+  it("prefers stored Shopify shopper evidence over the phone-region fallback", async () => {
+    const { service } = harness([slot("AI")], {
+      ...context,
+      conversationLanguageTag: "fr-BE",
+      customerOutreachLanguage: {
+        languageTag: "fr-BE",
+        languageSource: "SHOPIFY",
+      },
+    });
+    expect(
+      await service.renderConversationResponse({
+        ...input,
+        recoveryLanguageFallbackRecipient: "447400123491",
+      }),
+    ).toMatchObject({ kind: "rendered", languageTag: "fr" });
+  });
+
   it("applies AI/HUMAN override, then SHARED, without fallback from invalid override", async () => {
     const { service } = harness([slot("SHARED"), slot("AI")]);
     const ai = await service.renderConversationResponse(input);

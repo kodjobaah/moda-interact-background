@@ -47,7 +47,7 @@ const compiled: PreparedWrapper = {
 };
 
 /** Every fixture is created through actual Prisma models and schema foreign keys. */
-async function seed(db: PrismaClient) {
+async function seed(db: PrismaClient, audience: "AI" | "SHARED" = "SHARED") {
   // The wrapper uses the persisted recovery lifetime; fixtures explicitly bound
   // it so active/stale URL assertions do not depend on a missing runtime row.
   await db.backgroundRuntimeConfig.upsert({
@@ -105,7 +105,7 @@ async function seed(db: PrismaClient) {
     data: {
       id: definitionId,
       kind: "MODA_CONVERSATION_WRAPPER",
-      audience: "SHARED",
+      audience,
       sourceLanguageTag: "en",
       astSchemaVersion: 1,
       sourceHash: digest(`source:${suffix}`),
@@ -145,7 +145,7 @@ async function seed(db: PrismaClient) {
   });
   await db.whatsAppConversationWrapperActiveSlot.create({
     data: {
-      audience: "SHARED",
+      audience,
       definitionId,
       editVersion: 1,
       updatedByAdminId: adminId,
@@ -176,7 +176,9 @@ enabled("ARCH-047 BG005 PostgreSQL wrapper/tenant integration", () => {
   });
 
   it("resolves the active slot and verified recovery checkout, then honours a versioned activation change", async () => {
-    const fixture = await seed(db);
+    // Live checkouts in the SHARED slot require a published common layout.
+    // This test projects a legacy wrapper through its AI audience slot.
+    const fixture = await seed(db, "AI");
     try {
       const request = {
         conversationId: fixture.conversationId,
@@ -189,15 +191,15 @@ enabled("ARCH-047 BG005 PostgreSQL wrapper/tenant integration", () => {
         kind: "rendered",
         wrapperDefinitionId: fixture.definitionId,
         localeId: fixture.localeId,
-        audience: "SHARED",
+        audience: "AI",
         slotEditVersion: 1,
       });
       if (first.kind !== "rendered")
         throw new Error("Expected published wrapper");
-      expect(first.body).toContain(fixture.expectedUrl);
-      expect(
-        first.body.endsWith("\n\nYour checkout: " + fixture.expectedUrl),
-      ).toBe(true);
+      expect(first.recoveryCheckoutUrl).toBe(fixture.expectedUrl);
+      expect(first.body.slice(first.body.lastIndexOf("\n\n"))).toBe(
+        `\n\n──────────\nYour checkout: ${fixture.expectedUrl}`,
+      );
       expect(first.body.split(fixture.expectedUrl)).toHaveLength(2);
       expect(first.body).toContain("Trusted Shop");
       const secondDefinitionId = `wtdef_${digest(`${fixture.definitionId}:second`)}`;
@@ -225,11 +227,11 @@ enabled("ARCH-047 BG005 PostgreSQL wrapper/tenant integration", () => {
           reviewedByAdminId: fixture.adminId,
         },
       });
-      await db.whatsAppConversationWrapperActiveSlot.create({
+      await db.whatsAppConversationWrapperActiveSlot.update({
+        where: { audience: "AI" },
         data: {
-          audience: "AI",
           definitionId: secondDefinitionId,
-          editVersion: 1,
+          editVersion: { increment: 1 },
           updatedByAdminId: fixture.adminId,
         },
       });
@@ -241,6 +243,7 @@ enabled("ARCH-047 BG005 PostgreSQL wrapper/tenant integration", () => {
         kind: "rendered",
         wrapperDefinitionId: secondDefinitionId,
         audience: "AI",
+        slotEditVersion: 2,
       });
       await db.whatsAppConversationWrapperActiveSlot.update({
         where: { audience: "AI" },
@@ -251,7 +254,7 @@ enabled("ARCH-047 BG005 PostgreSQL wrapper/tenant integration", () => {
           ...request,
           messageIdentity: "message-three",
         }),
-      ).toMatchObject({ kind: "rendered", audience: "AI", slotEditVersion: 2 });
+      ).toMatchObject({ kind: "rendered", audience: "AI", slotEditVersion: 3 });
       const replay = await service.renderConversationResponse({
         ...request,
         previousApplication: first,
@@ -264,7 +267,7 @@ enabled("ARCH-047 BG005 PostgreSQL wrapper/tenant integration", () => {
       });
     } finally {
       await db.whatsAppConversationWrapperActiveSlot.deleteMany({
-        where: { audience: { in: ["SHARED", "AI"] } },
+        where: { audience: "AI" },
       });
     }
   });

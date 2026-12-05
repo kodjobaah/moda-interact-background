@@ -121,6 +121,54 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
     }
   });
 
+  it.each([
+    ["fr", 0.8, true],
+    ["fr", 0.81, false],
+    ["zu-ZA", 0.95, true],
+    [null, null, true],
+  ] as const)(
+    "uses recovery wrapper fallback for language %s at confidence %s when expected",
+    async (detectedLanguageTag, detectedLanguageConfidence, fallback) => {
+      const test = harness();
+      test.conversation.getTurnState.mockResolvedValue(
+        state({
+          pendingAiControlRevision: 3,
+          controlRevision: 3,
+          controlMode: "AI",
+        }),
+      );
+      test.loadTurn.mockResolvedValue({
+        ...test.loaded,
+        checkoutRecoveryId: "recovery-1",
+        conversationType: "RECOVERY",
+        to: "33612345678",
+        customerPhone: "33612345678",
+        languageMessage: "Je voudrais votre aide",
+      });
+      test.runAgent.mockResolvedValue({
+        replyText: "reply",
+        detectedLanguageTag,
+        detectedLanguageConfidence,
+      });
+
+      await test.processor.process({
+        conversationId: "conversation-1",
+        observedVersion: 3,
+      });
+
+      expect(test.conversation.applyDetectedLanguage).toHaveBeenCalledOnce();
+      expect(test.aiWrapper.renderConversationResponse).toHaveBeenCalledOnce();
+      const [request] =
+        test.aiWrapper.renderConversationResponse.mock.calls[0]!;
+      if (fallback) {
+        expect(request.recoveryLanguageFallbackRecipient).toBe("33612345678");
+      } else {
+        expect(request).not.toHaveProperty("recoveryLanguageFallbackRecipient");
+      }
+      expect(request.responseBody).toBe("reply");
+    },
+  );
+
   it("sends exactly one fully composed AI reply, retaining original response and message identity", async () => {
     const test = harness();
     test.aiWrapper.renderConversationResponse.mockResolvedValue(

@@ -17,6 +17,8 @@ import type {
   ConversationTurnState,
 } from "./conversation.service.js";
 import { DelayedError } from "bullmq";
+import { conversationLanguageService } from "./conversation-language.service.js";
+import { supportedOutreachLocale } from "./recovery-template-integration/customer-outreach-locale.js";
 import type { AiTurnOwnershipService } from "./recovery-conversation/ai-turn-ownership.service.js";
 import {
   composeAiOutbound,
@@ -1092,6 +1094,21 @@ export class ConversationTurnProcessor<TContext, TResult> {
         return;
       }
 
+      const recoveryLanguageFallbackRecipient =
+        !isFallback &&
+        loaded.checkoutRecoveryId &&
+        !supportedOutreachLocale(
+          conversationLanguageService.evaluateDetectedLanguage({
+            currentLanguageTag: null,
+            currentLanguageSource: null,
+            message: loaded.languageMessage,
+            detectedLanguageTag: agentResult.detectedLanguageTag,
+            detectedLanguageConfidence: agentResult.detectedLanguageConfidence,
+          }).languageTag,
+        )
+          ? loaded.to
+          : undefined;
+
       // Compose exactly once for this reserved outbound message. The original
       // model result is unchanged, and only the composed customer-visible text
       // enters the existing durable preparation / whole-message moderation /
@@ -1100,6 +1117,9 @@ export class ConversationTurnProcessor<TContext, TResult> {
         conversationId,
         messageId: reserved.messageId,
         generatedResponse: agentResult.replyText,
+        ...(recoveryLanguageFallbackRecipient
+          ? { recoveryLanguageFallbackRecipient }
+          : {}),
         mediaDeadlineAt: Math.min(
           now.getTime() + PROCESSING_LEASE_MS,
           agentResult.commercePresentation?.deadlineAt ?? Infinity,
