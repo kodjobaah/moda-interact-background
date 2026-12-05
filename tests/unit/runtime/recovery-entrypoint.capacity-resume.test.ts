@@ -18,6 +18,7 @@ describe("recovery entrypoint capacity-resume wiring", () => {
     expect(source).toContain(
       "recoveryCapacityResumeService.repair(runtimeConfig)",
     );
+    expect(source).toContain("followUpJobRepair.runPage({");
     expect(source).not.toContain("setInterval");
     expect(source).not.toContain(
       "void recoveryCapacityResumeService.repair();",

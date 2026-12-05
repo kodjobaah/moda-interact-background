@@ -11,6 +11,7 @@ import { backgroundRuntimeConfigService } from "../runtime/background-runtime-co
 import { backgroundRuntimeLeaseService } from "../runtime/background-runtime-lease.js";
 import { startDynamicLeasedScheduler } from "../runtime/dynamic-leased-scheduler.js";
 import { startQueueConcurrencyController } from "../runtime/queue-concurrency-controller.js";
+import { initialOutreachDiagnostic } from "../services/recovery-delivery-retry/error-diagnostic.js";
 import { TerminalInitialFundingCleanup } from "../services/recovery-billing/terminal-initial-funding.js";
 import { ScheduledFollowUpRetryReconciliationService } from "../services/recovery-delivery-retry/follow-up-reconciliation.js";
 import { retryWorkerEnabled } from "../services/recovery-delivery-retry/sweep.js";
@@ -92,6 +93,9 @@ void startReadyWorkerProcess({
         undefined,
         wooDispatchLogger,
       );
+    const { ScheduledFollowUpJobRepair } =
+      await import("../services/checkout-recovery/scheduled-follow-up-job-repair.js");
+    const followUpJobRepair = new ScheduledFollowUpJobRepair();
     let followUpFundingCursor: string | undefined;
     const stopRepairScheduler = await startDynamicLeasedScheduler({
       config: backgroundRuntimeConfigService,
@@ -102,6 +106,20 @@ void startReadyWorkerProcess({
       getIntervalMs: (runtimeConfig) =>
         runtimeConfig.recoveryRepairIntervalSeconds * 1000,
       run: async (runtimeConfig) => {
+        // Same leased repair cycle, no additional scheduler or queue. A failed
+        // discovery pass must not prevent the existing funding cleanup.
+        try {
+          const result = await followUpJobRepair.runPage({
+            limit: Math.min(runtimeConfig.recoveryRepairShopBatchSize, 100),
+            checkoutRecoveryLifetimeDays:
+              runtimeConfig.checkoutRecoveryLifetimeDays,
+          });
+          wooDispatchLogger.info("recovery.follow_up.job_repair_page", result);
+        } catch (error) {
+          wooDispatchLogger.error("recovery.follow_up.job_repair_page_failed", {
+            sourceError: initialOutreachDiagnostic(error),
+          });
+        }
         await recoveryCapacityResumeService.repair(runtimeConfig);
         await terminalFundingCleanup.runPage();
         // Disabling retry execution must not disable settlement or unused

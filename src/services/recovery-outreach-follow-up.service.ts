@@ -30,6 +30,43 @@ export const recoveryOutreachFollowUpService = {
     });
     return jobId;
   },
+  /** Only called after durable pre-message eligibility discovery. Retain live
+   * jobs, never re-open a completed job or change its persisted payload. */
+  async repairScheduled(
+    input: RecoveryOutreachFollowUpJob,
+    dueAt: Date,
+  ): Promise<"scheduled" | "retried" | "retained"> {
+    const jobId = createRecoveryOutreachFollowUpJobId(input, dueAt);
+    const previous = await getQueue().getJob(jobId);
+    if (!previous) {
+      await this.schedule(input, dueAt);
+      return "scheduled";
+    }
+    if (
+      previous.name !== RECOVERY_OUTREACH_FOLLOW_UP_JOB ||
+      previous.data.checkoutRecoveryId !== input.checkoutRecoveryId ||
+      previous.data.sequence !== input.sequence
+    )
+      throw new Error("Scheduled follow-up job identity mismatch");
+    if ((await previous.getState()) !== "failed") return "retained";
+    try {
+      await previous.retry("failed", {
+        resetAttemptsMade: true,
+        resetAttemptsStarted: true,
+      });
+      return "retried";
+    } catch (error) {
+      // Another scheduler or operator may already have redriven this job.
+      let stateAfterRetry: string;
+      try {
+        stateAfterRetry = await previous.getState();
+      } catch {
+        throw error;
+      }
+      if (stateAfterRetry !== "failed") return "retained";
+      throw error;
+    }
+  },
   async close(): Promise<void> {
     await queue?.close();
     queue = null;
