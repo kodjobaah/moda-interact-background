@@ -1,8 +1,9 @@
 import { INITIAL_OUTREACH_HOST_INVARIANTS } from "./initial-outreach-offer.instructions.js";
-import {
-  evaluateInitialOutreach,
-  type InitialOutreachEvaluationInput,
+import type {
+  InitialOutreachEvaluationInput,
+  InitialOutreachPorts,
 } from "@modainteract/moda-interact-shared/commerce/outreach";
+import { evaluateWithNeutralFallback } from "./initial-outreach-neutral-evaluation.js";
 import type { CommerceModelInvoker } from "@modainteract/moda-interact-shared/commerce/runner";
 import type {
   InitialOutreachAgentContext,
@@ -131,7 +132,7 @@ export function createInitialOutreachOfferGraph(
           outputTokens: limits?.outputTokens ?? 512,
         },
       } as InitialOutreachEvaluationInput;
-      const evaluation = await evaluateInitialOutreach(raw, {
+      const ports: InitialOutreachPorts = {
         signal: deps.signal,
         now: deps.now ?? (() => new Date()),
         callTool: async (call) => {
@@ -156,7 +157,11 @@ export function createInitialOutreachOfferGraph(
           });
           verbose(
             "tool.request",
-            { toolName: call.name, callNumber: mcpCalls, modelStep: modelSteps },
+            {
+              toolName: call.name,
+              callNumber: mcpCalls,
+              modelStep: modelSteps,
+            },
             call.arguments,
           );
           const result = await deps.selector.call(
@@ -166,7 +171,11 @@ export function createInitialOutreachOfferGraph(
           );
           verbose(
             "tool.response",
-            { toolName: call.name, callNumber: mcpCalls, modelStep: modelSteps },
+            {
+              toolName: call.name,
+              callNumber: mcpCalls,
+              modelStep: modelSteps,
+            },
             result,
           );
           if (result.status === "ERROR")
@@ -212,20 +221,46 @@ export function createInitialOutreachOfferGraph(
         log: (event, sourceError?: unknown) => {
           deps.onDiagnostic?.(event, sourceError);
         },
-      });
+      };
+      const { evaluation, explicitlyNonRetryable } =
+        await evaluateWithNeutralFallback(
+          raw,
+          ports,
+          limits?.maxProductDetailReads ?? MAX_PRODUCT_DETAIL_READS,
+        );
       let finalDecision: InitialOutreachAgentResult;
       if (evaluation.kind === "refused") {
-        const code = (
-          ["DENIED", "CANCELLED", "DEADLINE", "BUDGET_EXHAUSTED"] as string[]
-        ).includes(evaluation.reasonCode)
-          ? (evaluation.reasonCode as
-              "DENIED" | "CANCELLED" | "DEADLINE" | "BUDGET_EXHAUSTED")
-          : "INVALID_RESULT";
+        const code =
+          evaluation.reasonCode === "PROVIDER_UNAVAILABLE"
+            ? "UNAVAILABLE"
+            : (
+                  [
+                    "DENIED",
+                    "CANCELLED",
+                    "DEADLINE",
+                    "BUDGET_EXHAUSTED",
+                  ] as string[]
+                ).includes(evaluation.reasonCode)
+              ? (evaluation.reasonCode as
+                  "DENIED" | "CANCELLED" | "DEADLINE" | "BUDGET_EXHAUSTED")
+              : "INVALID_RESULT";
         finalDecision = {
           kind: "FAILURE",
           code,
-          reasonCode: `OUTREACH_EVALUATION_${evaluation.reasonCode}`,
-          retryable: false,
+          reasonCode: `OUTREACH_EVALUATION_${evaluation.reasonCode}${
+            evaluation.reasonCode === "PROVIDER_UNAVAILABLE" &&
+            explicitlyNonRetryable
+              ? "_NON_RETRYABLE"
+              : ""
+          }`,
+          retryable:
+            !explicitlyNonRetryable &&
+            [
+              "PROVIDER_UNAVAILABLE",
+              "DEADLINE",
+              "BUDGET_EXHAUSTED",
+              "CURRENT_FACTS_CHANGED",
+            ].includes(evaluation.reasonCode),
         };
       } else if (evaluation.offerDecision.kind === "NO_VERIFIED_OFFER") {
         finalDecision = {

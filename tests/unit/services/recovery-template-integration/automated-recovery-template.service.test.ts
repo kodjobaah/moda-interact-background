@@ -1426,6 +1426,38 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     );
   });
 
+  it("uses the approved no-offer TEXT fallback for a verified neutral evaluation", async () => {
+    const f = fixture();
+    f.context.mode = "AI_BEST_APPLICABLE";
+    f.initialOffers.resolve.mockResolvedValueOnce({
+      context: f.context,
+      currentContext: f.context,
+      signal: new AbortController().signal,
+      result: {
+        kind: "NO_VERIFIED_OFFER",
+        reason: "OPTIONAL_ENRICHMENT_FALLBACK",
+        discoveryIncomplete: false,
+      },
+    } as never);
+    const selected = await f.service.prepare({
+      shopId: "shop-1",
+      recoveryId: "recovery-1",
+      stage: "INITIAL",
+      policy: { ...policy, recoveryOfferMode: "AI_BEST_APPLICABLE" } as never,
+      conversationLanguageTag: null,
+    });
+    expect(selected.kind).toBe("prepared");
+    expect(f.initialFallback.prepare).toHaveBeenCalledOnce();
+    expect(f.initialFallback.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outreachEvaluation: expect.objectContaining({
+          kind: "ready",
+          offerDecision: expect.objectContaining({ kind: "NO_VERIFIED_OFFER" }),
+        }),
+      }),
+    );
+  });
+
   it.each([
     [
       {

@@ -5,6 +5,7 @@ import {
   type CommerceModelInvoker,
   type ModelRequest,
 } from "@modainteract/moda-interact-shared/commerce/runner";
+import { OPTIONAL_ENRICHMENT_FALLBACK } from "../../../src/agents/initial-outreach-neutral-evaluation.js";
 import { createInitialOutreachOfferGraph } from "../../../src/agents/initial-outreach-offer.graph.js";
 import { InitialOutreachAgentContextSchema } from "../../../src/agents/initial-outreach-offer.types.js";
 import type { OutreachMcpToolDescriptor } from "../../../src/services/recovery-offers/recovery-outreach-mcp-selector.service.js";
@@ -192,6 +193,10 @@ function fixture(
     offerOverride?: Record<string, unknown>;
     evaluatedAt?: Date;
     invokeError?: Error;
+    toolError?: { name: string; error: Error };
+    maxMcpCalls?: number;
+    platform?: "SHOPIFY" | "WOOCOMMERCE";
+    incompleteDiscountOptions?: boolean;
     availableTools?: OutreachMcpToolDescriptor[];
     genericData?: Record<string, unknown>;
     behaviourPrompt?: string;
@@ -202,6 +207,13 @@ function fixture(
     ) => void;
   } = {},
 ) {
+  const trustedContext = context();
+  if (options.platform === "WOOCOMMERCE") {
+    trustedContext.platform = "WOOCOMMERCE";
+    trustedContext.basket.items[0]!.productId = "1";
+    trustedContext.basket.items[0]!.variantId = "2";
+    trustedContext.priceReconciliation = null;
+  }
   const selector = {
     connect: vi.fn(async () => undefined),
     tools: vi.fn(async () => options.availableTools ?? tools),
@@ -209,12 +221,13 @@ function fixture(
       behaviourPrompt: options.behaviourPrompt ?? "Trusted profile behavior.",
     })),
     call: vi.fn(async (name: string) => {
+      if (options.toolError?.name === name) throw options.toolError.error;
       if (name === "commerce_get_discount_options")
         return success({
           mode: "AI_BEST_APPLICABLE",
           offers: [{ ...offer, ...options.offerOverride }],
           cursor: null,
-          truncated: false,
+          truncated: options.incompleteDiscountOptions ?? false,
         });
       if (name === "commerce_get_discount_details")
         return success({
@@ -243,8 +256,8 @@ function fixture(
         return success({
           product: {
             ...alternativeProduct,
-            productId: "gid://shopify/Product/1",
-            variantId: "gid://shopify/ProductVariant/2",
+            productId: trustedContext.basket.items[0]!.productId,
+            variantId: trustedContext.basket.items[0]!.variantId,
             unitPrice: "12.00",
             currency: "GBP",
           },
@@ -269,7 +282,10 @@ function fixture(
     },
   };
   const graph = createInitialOutreachOfferGraph({
-    context: context(),
+    context: trustedContext,
+    ...(options.maxMcpCalls !== undefined
+      ? { maxMcpCalls: options.maxMcpCalls }
+      : {}),
     selector: selector as never,
     modelInvoker,
     ...(options.onVerbose ? { onVerbose: options.onVerbose } : {}),
@@ -334,17 +350,160 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
     }).graph.invoke();
     expect(observed).toEqual(baseline);
   });
-  it("retains a typed model failure as a fail-closed evaluation refusal", async () => {
-    const failure = new CommerceModelInvocationFailure({
-      stage: "model.invoke",
-      reasonCode: "MODEL_INVOCATION_FAILED",
+  it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
+    "uses verified neutral product evidence after typed model failure on %s",
+    async (platform) => {
+      const failure = new CommerceModelInvocationFailure({
+        stage: "model.invoke",
+        reasonCode: "MODEL_INVOCATION_FAILED",
+      });
+      const { graph, selector, requests } = fixture([], {
+        invokeError: failure,
+        platform,
+      });
+      const { finalDecision } = await graph.invoke();
+      expect(finalDecision).toMatchObject({
+        kind: "NO_VERIFIED_OFFER",
+        reason: OPTIONAL_ENRICHMENT_FALLBACK,
+        discoveryIncomplete: false,
+        evaluation: {
+          kind: "ready",
+          offerDecision: { kind: "NO_VERIFIED_OFFER" },
+          lines: [
+            {
+              productId:
+                platform === "SHOPIFY" ? "gid://shopify/Product/1" : "1",
+            },
+          ],
+        },
+      });
+      expect(requests).toHaveLength(1);
+      expect(selector.call.mock.calls.map(([name]) => name)).toEqual([
+        "commerce_get_product",
+        "commerce_get_product",
+        "commerce_get_product",
+      ]);
+    },
+  );
+
+  it("degrades a temporary discount read failure without inventing an offer", async () => {
+    const { graph, selector } = fixture(
+      [
+        {
+          name: "commerce_get_discount_options",
+          arguments: { limit: 10, cursor: null },
+        },
+      ],
+      {
+        toolError: {
+          name: "commerce_get_discount_options",
+          error: Object.assign(new Error("discount endpoint unavailable"), {
+            code: "UNAVAILABLE",
+          }),
+        },
+      },
+    );
+    expect((await graph.invoke()).finalDecision).toMatchObject({
+      kind: "NO_VERIFIED_OFFER",
+      reason: OPTIONAL_ENRICHMENT_FALLBACK,
+      evaluation: { kind: "ready" },
     });
-    const { graph } = fixture([], { invokeError: failure });
+    expect(selector.call.mock.calls.map(([name]) => name)).toEqual([
+      "commerce_get_product",
+      "commerce_get_discount_options",
+      "commerce_get_product",
+      "commerce_get_product",
+    ]);
+  });
+
+  it("uses already revalidated products when a neutral choice follows incomplete discount discovery", async () => {
+    const { graph, selector } = fixture(
+      [
+        {
+          name: "commerce_get_discount_options",
+          arguments: { limit: 10, cursor: null },
+        },
+        {
+          name: "submitInitialOutreachOffer",
+          arguments: { kind: "NO_VERIFIED_OFFER" },
+        },
+      ],
+      { incompleteDiscountOptions: true },
+    );
+    expect((await graph.invoke()).finalDecision).toMatchObject({
+      kind: "NO_VERIFIED_OFFER",
+      reason: OPTIONAL_ENRICHMENT_FALLBACK,
+      evaluation: { kind: "ready" },
+    });
+    expect(selector.call.mock.calls.map(([name]) => name)).toEqual([
+      "commerce_get_product",
+      "commerce_get_discount_options",
+      "commerce_get_product",
+    ]);
+  });
+
+  it("preserves an explicitly non-retryable discount failure", async () => {
+    const { graph, selector } = fixture(
+      [
+        {
+          name: "commerce_get_discount_options",
+          arguments: { limit: 10, cursor: null },
+        },
+      ],
+      {
+        toolError: {
+          name: "commerce_get_discount_options",
+          error: Object.assign(new Error("discount read not retryable"), {
+            code: "UNAVAILABLE",
+            retryable: false,
+          }),
+        },
+      },
+    );
     expect((await graph.invoke()).finalDecision).toMatchObject({
       kind: "FAILURE",
+      reasonCode: "OUTREACH_EVALUATION_PROVIDER_UNAVAILABLE_NON_RETRYABLE",
       retryable: false,
     });
+    expect(selector.call).toHaveBeenCalledTimes(2);
   });
+
+  it("does not restart evaluation when the original shared call budget cannot cover both product reads", async () => {
+    const { graph, selector } = fixture([], {
+      invokeError: new CommerceModelInvocationFailure({
+        stage: "model.invoke",
+        reasonCode: "MODEL_INVOCATION_FAILED",
+      }),
+      maxMcpCalls: 3,
+    });
+    expect((await graph.invoke()).finalDecision).toMatchObject({
+      kind: "FAILURE",
+      code: "UNAVAILABLE",
+      reasonCode: "OUTREACH_EVALUATION_PROVIDER_UNAVAILABLE",
+      retryable: true,
+    });
+    expect(selector.call).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["UNAVAILABLE", "DENIED"])(
+    "does not create neutral evidence when exact product access returns %s",
+    async (code) => {
+      const { graph, selector, requests } = fixture([], {
+        toolError: {
+          name: "commerce_get_product",
+          error: Object.assign(new Error("product read failed"), { code }),
+        },
+      });
+      const result = (await graph.invoke()).finalDecision;
+      expect(result).toMatchObject({
+        kind: "FAILURE",
+        retryable: code === "UNAVAILABLE",
+      });
+      expect(result).not.toHaveProperty("evaluation");
+      expect(selector.call).toHaveBeenCalledTimes(1);
+      expect(requests).toHaveLength(0);
+    },
+  );
   it("performs exact product/options/details and final revalidation before an identifier-only checkout choice", async () => {
     const { graph, selector, requests } = fixture([
       {

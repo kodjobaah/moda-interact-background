@@ -66,14 +66,13 @@ async function fixture(consentAllowed = true) {
     },
   ];
 
-  const feature = await db.feature.upsert({
+  const feature = await db.feature.findUniqueOrThrow({
     where: { key: "checkout_recovery" },
-    create: {
-      key: "checkout_recovery",
-      displayName: "Checkout recovery",
-      activationMode: "ALWAYS_ENABLED",
-    },
-    update: {},
+  });
+  expect(feature).toMatchObject({
+    active: true,
+    activationMode: "MERCHANT_OPT_IN",
+    systemRequired: false,
   });
   const plan = await db.billingPlan.create({
     data: {
@@ -104,6 +103,10 @@ async function fixture(consentAllowed = true) {
   });
   await db.billingPlanFeature.create({
     data: { planId: plan.id, featureId: feature.id },
+  });
+  // Plan eligibility alone is not merchant permission to run recovery.
+  await db.shopFeaturePreference.create({
+    data: { shopId, featureId: feature.id, enabled: true },
   });
   await db.subscription.create({
     data: {

@@ -1,3 +1,4 @@
+import { OPTIONAL_ENRICHMENT_FALLBACK } from "../../agents/initial-outreach-neutral-evaluation.js";
 import { merchantFollowUpOfferService } from "../recovery-offers/merchant-follow-up-offer.service.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
@@ -725,7 +726,10 @@ export class AutomatedRecoveryTemplateService {
           return unavailable("INITIAL_OFFER_POLICY_CHANGED");
         }
         if (result.kind === "NO_VERIFIED_OFFER") {
-          if (result.discoveryIncomplete)
+          if (
+            result.discoveryIncomplete ||
+            result.reason === OPTIONAL_ENRICHMENT_FALLBACK
+          )
             return await prepareFallback(noOfferTrigger(result.reason));
           offerPresentation = "NO_OFFER";
           recoveryPromise = { kind: "NO_OFFER" };
