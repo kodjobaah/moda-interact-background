@@ -68,7 +68,7 @@ export type AutomatedTemplateInput = Readonly<{
   recoveryId: string;
   stage: "INITIAL" | "FOLLOW_UP";
   policy: RecoveryPolicySnapshot;
-  /** Sequence 1 uses shop default. Sequence 2 uses the conversation language. */
+  /** Established conversation language for an explicit merchant template. */
   conversationLanguageTag: string | null;
   customerFirstName?: string | null;
   outreachAttemptId?: string;
@@ -575,6 +575,7 @@ export class AutomatedRecoveryTemplateService {
       }
       let prior: PreviouslyPromisedOffer | undefined;
       let priorOfferSet: unknown;
+      let priorRecipient: string | undefined;
       if (input.stage === "FOLLOW_UP") {
         const selection = selectEffectiveOutreachAttempt({
           recoveryId: recovery.id,
@@ -592,6 +593,7 @@ export class AutomatedRecoveryTemplateService {
         if (selection.kind !== "selected")
           return unavailable("INITIAL_PROMISE_UNAVAILABLE");
         const initial = selection.current;
+        priorRecipient = initial.recipient;
         // Preserve existing SENT compatibility for the original path. A retry
         // must have positive delivery evidence before its promise is reused.
         if (
@@ -949,6 +951,10 @@ export class AutomatedRecoveryTemplateService {
               variantId: productImageIdentity.variantId,
             }
           : null;
+      const recipient =
+        recovery.outreachAttempts.find(
+          (attempt) => attempt.id === mediaAttemptId,
+        )?.recipient ?? priorRecipient;
       const prep: RecoveryTemplatePreparationInput = {
         ...(outreachEvaluation ? { outreachEvaluation } : {}),
         shopId: input.shopId,
@@ -968,11 +974,10 @@ export class AutomatedRecoveryTemplateService {
           : {}),
         offerPresentation,
         promotionTarget,
-        conversationLanguageTag:
-          input.stage === "INITIAL"
-            ? customerOutreachLocale(recovery.conversation)
-            : (input.conversationLanguageTag ??
-              customerOutreachLocale(recovery.conversation)),
+        conversationLanguageTag: input.requestedTemplate
+          ? input.conversationLanguageTag
+          : customerOutreachLocale(recovery.conversation, recipient),
+        proactiveLanguageFallback: !input.requestedTemplate,
         merchantLanguageTag: recovery.shop.defaultLanguageTag,
         customerFirstName:
           input.customerFirstName ?? recovery.customer?.firstName ?? null,

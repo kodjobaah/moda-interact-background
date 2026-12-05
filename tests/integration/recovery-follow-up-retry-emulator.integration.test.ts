@@ -151,6 +151,7 @@ suite("Scheduled follow-up retry through the local WhatsApp emulator", () => {
         Awaited<ReturnType<typeof startArch040BackgroundMocks>> | undefined;
       try {
         const site = `https://${f.shopId}.example.test`;
+        const checkoutItemTitle = "Example product";
         const woo = f.provider === "WOOCOMMERCE";
         await f.db.shop.update({
           where: { id: f.shopId },
@@ -241,13 +242,17 @@ suite("Scheduled follow-up retry through the local WhatsApp emulator", () => {
         }
         await f.db.checkoutRecovery.update({
           where: { id: f.recoveryId },
-          data: { customerId: customer.id, checkoutUrl: `${site}/checkout` },
+          data: {
+            customerId: customer.id,
+            checkoutUrl: `${site}/checkout`,
+            lineItems: [{ title: checkoutItemTitle, quantity: 1 }],
+          },
         });
         const identity = await seedApprovedInitialWooTemplateRegistration(
           f.db,
           f.shopId,
           site,
-          false,
+          true,
           WOO_TEST_SENDER_WABA,
           "FOLLOW_UP",
         );
@@ -337,14 +342,17 @@ suite("Scheduled follow-up retry through the local WhatsApp emulator", () => {
           outcome: "prepared",
           canonicalLanguageTag: "en-GB",
           selectionSource: "exact",
-          initialCheckoutItemsBodyPosition: null,
+          initialCheckoutItemsBodyPosition: 2,
           template: {
             name: identity.providerTemplateName,
             language: { code: identity.providerLanguageCode },
             components: [
               {
                 type: "body",
-                parameters: [{ type: "text", text: "Example Shop" }],
+                parameters: [
+                  { type: "text", text: "Example Shop" },
+                  { type: "text", text: `1 × ${checkoutItemTitle}` },
+                ],
               },
               {
                 type: "button",

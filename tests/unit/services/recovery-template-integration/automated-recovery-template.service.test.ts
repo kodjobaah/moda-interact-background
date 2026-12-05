@@ -503,6 +503,28 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     );
   });
 
+  it("uses the claimed initial attempt's French number ahead of the English merchant", async () => {
+    const f = fixture({
+      ...recovered,
+      outreachAttempts: [{ ...initialAttempt, recipient: "33612345678" }],
+    });
+    await f.service.prepare({
+      shopId: "shop-1",
+      recoveryId: "recovery-1",
+      stage: "INITIAL",
+      policy: policy as never,
+      conversationLanguageTag: null,
+      outreachAttemptId: initialAttempt.id,
+    });
+    expect(f.preparer.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationLanguageTag: "fr",
+        merchantLanguageTag: "en-GB",
+        proactiveLanguageFallback: true,
+      }),
+    );
+  });
+
   it("uses the shop default on sequence one and passes immutable prepared body through unchanged", async () => {
     const f = fixture();
     const result = await f.service.prepare({
@@ -1034,8 +1056,12 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     expect(crossShop.preparer.prepare).not.toHaveBeenCalled();
   });
 
-  it("uses conversation language and a persisted sent promise on sequence two", async () => {
-    const f = fixture({ ...recovered, status: "MESSAGE_SENT" });
+  it("uses the initial recipient and persisted sent promise for a no-response follow-up", async () => {
+    const f = fixture({
+      ...recovered,
+      status: "MESSAGE_SENT",
+      outreachAttempts: [{ ...initialAttempt, recipient: "4915123456789" }],
+    });
     f.preparer.prepare.mockResolvedValueOnce({
       ...basePrepared,
       purpose: "FOLLOW_UP_NO_OFFER",
@@ -1057,7 +1083,7 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     expect(f.preparer.prepare).toHaveBeenCalledWith(
       expect.objectContaining({
         stage: "FOLLOW_UP",
-        conversationLanguageTag: "fr-CA",
+        conversationLanguageTag: "de",
       }),
     );
   });

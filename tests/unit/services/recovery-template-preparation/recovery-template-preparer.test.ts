@@ -233,7 +233,8 @@ function setup(
       id: shopId,
       status: "ACTIVE",
       ...(options.domain ? { domain: options.domain } : {}),
-      defaultLanguageTag: options.defaultLanguage ?? "en",
+      defaultLanguageTag:
+        options.defaultLanguage === undefined ? "en" : options.defaultLanguage,
     },
     variants: rows,
   }));
@@ -618,6 +619,45 @@ describe("ARCH-047 BACKGROUND-001: reusable, read-only recovery template prepara
       canonicalLanguageTag: "fr",
       selectionSource: "base",
     });
+  });
+
+  it.each(["zu-ZA", "invalid_@@", null])(
+    "uses approved English for proactive outreach when merchant language is %s",
+    async (merchantLanguageTag) => {
+      const approvedEnglish = fixture({ language: "en", languageCode: "en" });
+      const { service } = setup([approvedEnglish], {
+        defaultLanguage: merchantLanguageTag,
+      });
+      expect(
+        await service.prepare(
+          input({
+            conversationLanguageTag: null,
+            merchantLanguageTag,
+            proactiveLanguageFallback: true,
+          }),
+        ),
+      ).toMatchObject({
+        outcome: "prepared",
+        canonicalLanguageTag: "en",
+        selectionSource: "platform-fallback",
+      });
+    },
+  );
+
+  it("does not select English when the supported merchant language has no approved variant", async () => {
+    const { service } = setup(
+      [fixture({ language: "en", languageCode: "en" })],
+      { defaultLanguage: "fr" },
+    );
+    await unavailable(
+      service,
+      "NO_APPROVED_ASSIGNMENT",
+      input({
+        conversationLanguageTag: null,
+        merchantLanguageTag: "fr",
+        proactiveLanguageFallback: true,
+      }),
+    );
   });
 
   it("uses merchant default, then only explicit platform fallback", async () => {

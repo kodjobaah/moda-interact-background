@@ -16,6 +16,8 @@ import {
   type StructuredLogger,
 } from "@modainteract/moda-interact-shared/logging";
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
+import { resolveModaConfigurationLocale } from "@modainteract/moda-interact-shared/internationalization";
+import { supportedOutreachLocale } from "../recovery-template-integration/customer-outreach-locale.js";
 import { whatsAppService } from "../whatsapp.service.js";
 import {
   BindingUnavailable,
@@ -159,8 +161,17 @@ export class RecoveryTemplatePreparer {
         return unavailable("SHOP_UNAVAILABLE");
 
       const shopDomain = catalogue.shop.domain;
+      const proactive =
+        input.proactiveLanguageFallback === true &&
+        input.selection?.kind !== "EXACT";
+      const merchantLocale = proactive
+        ? supportedOutreachLocale(catalogue.shop.defaultLanguageTag)
+        : catalogue.shop.defaultLanguageTag;
+      const fallbackLocale = proactive
+        ? resolveModaConfigurationLocale(merchantLocale)
+        : (input.platformFallbackLanguageTag ?? null);
       const selectionInput = {
-        shop: catalogue.shop,
+        shop: { ...catalogue.shop, defaultLanguageTag: merchantLocale },
         shopId: input.shopId,
         senderWabaId: configuredSender,
         purpose,
@@ -173,9 +184,12 @@ export class RecoveryTemplatePreparer {
           ? { promotionTarget: input.promotionTarget }
           : {}),
         conversationLanguageTag: input.conversationLanguageTag,
-        merchantLanguageTag: input.merchantLanguageTag,
-        platformFallbackEnabled: input.platformFallbackEnabled ?? false,
-        platformFallbackLanguageTag: input.platformFallbackLanguageTag ?? null,
+        merchantLanguageTag: proactive
+          ? supportedOutreachLocale(input.merchantLanguageTag)
+          : input.merchantLanguageTag,
+        platformFallbackEnabled:
+          proactive || (input.platformFallbackEnabled ?? false),
+        platformFallbackLanguageTag: fallbackLocale,
         logger: this.logger,
       } as const;
       const select = (headerFormat: "TEXT" | "IMAGE") =>
@@ -236,7 +250,8 @@ export class RecoveryTemplatePreparer {
       } else if (
         automatic &&
         selected.outcome === "selected" &&
-        selected.value.selectionSource === "merchant-fallback" &&
+        (selected.value.selectionSource === "merchant-fallback" ||
+          selected.value.selectionSource === "platform-fallback") &&
         input.conversationLanguageTag
       ) {
         const text = select("TEXT");

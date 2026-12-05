@@ -91,6 +91,7 @@ export type RecoveryTemplatePreparationInput = Readonly<{
   promotionTarget?: RecoveryPromotionTarget;
   conversationLanguageTag: string | null;
   merchantLanguageTag: string | null;
+  proactiveLanguageFallback?: boolean;
   platformFallbackEnabled?: boolean;
   platformFallbackLanguageTag?: string | null;
   customerFirstName?: string | null;

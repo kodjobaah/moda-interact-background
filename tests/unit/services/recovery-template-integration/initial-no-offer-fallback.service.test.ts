@@ -87,6 +87,7 @@ function fixture(log = { warn: vi.fn(), error: vi.fn() }) {
     checkoutRecoveryId: "recovery-1",
     sequence: 1,
     trigger: "INITIAL",
+    recipient: "32470123456",
     status: "PENDING",
     sentAt: null,
     outboundMessageId: null,
@@ -261,6 +262,26 @@ describe("InitialNoOfferFallbackService", () => {
       reason: "CHECKOUT_ITEMS_UNAVAILABLE",
     });
     expect(f.preparer.prepare).not.toHaveBeenCalled();
+  });
+
+  it("keeps an ambiguous Belgian number on the English merchant fallback", async () => {
+    const f = fixture();
+    f.recovery.conversation.languageTag = "en-GB";
+    f.recovery.conversation.languageSource = "MERCHANT_DEFAULT";
+    const result = await f.service.prepare({
+      shopId: "shop-1",
+      recoveryId: "recovery-1",
+      outreachAttemptId: "attempt-1",
+      trigger: "MERCHANT_MODE_NONE",
+    });
+    expect(result.kind).toBe("PREPARED");
+    expect(f.preparer.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationLanguageTag: null,
+        merchantLanguageTag: "en-GB",
+        proactiveLanguageFallback: true,
+      }),
+    );
   });
 
   it.each([
