@@ -83,6 +83,26 @@ const POLL_MS = 3_000;
 const MAX_PER_POLL = 25;
 const MAX_IN_FLIGHT = 4;
 
+// These refusals can clear while the original command is still eligible.
+// Keep permanent authority, content and template-identity denials terminal.
+const retryableHumanRefusals = new Set([
+  "subscription_frozen",
+  "sync_error",
+  "definition_unavailable",
+  "locale_unavailable",
+  "prepared_missing",
+  "sender_assignment_unavailable",
+  "durable_eligibility_unavailable",
+  "recipient_suppressed",
+  "stored_consent_unavailable",
+  "stored_consent_revision_changed",
+  "template_provider_status_unresolved",
+  "template_provider_status_stale",
+  "brand_media_unavailable",
+  "brand_media_stale",
+  "moderation_content_stale",
+]);
+
 export type HumanDispatcherDependencies = {
   database: RecoveryDatabase;
   multipart?: Pick<RecoveryMultipartDeliveryEngine, "continue"> &
@@ -391,12 +411,16 @@ export class HumanCommandDispatcherService {
       "recovery",
     );
     if (!eligibility.allowed) {
-      await this.rejectTerminal(commandId, leaseToken, eligibility.reason);
+      await this.handlePreDispatchRefusal(
+        commandId,
+        leaseToken,
+        eligibility.reason,
+      );
       return;
     }
 
     // R0: freeze full customer-visible HUMAN_TEXT under the current SQL lease.
-    // Retry and reclaim reuse the same bytes; do not re-render or fall back to raw.
+    // Retry and reclaim use the same approved customer-visible bytes.
     let frozenBody: string | undefined;
     let multipartPrepared = false;
     let commonPreparation:
@@ -413,7 +437,11 @@ export class HumanCommandDispatcherService {
           commandId,
           reasonCode: frozen.reason,
         });
-        await this.rejectTerminal(commandId, leaseToken, frozen.reason);
+        await this.handlePreDispatchRefusal(
+          commandId,
+          leaseToken,
+          frozen.reason,
+        );
         return;
       }
       multipartPrepared =
@@ -579,10 +607,10 @@ export class HumanCommandDispatcherService {
       | undefined;
     if (command.kind === "RECOVERY_FOLLOW_UP_TEMPLATE") {
       if (!this.deps.storedConsent || !this.deps.followUpTemplates) {
-        await this.rejectTerminal(
+        await this.defer(
           commandId,
           leaseToken,
-          "follow_up_unavailable",
+          "follow_up_configuration_unavailable",
         );
         return;
       }
@@ -592,7 +620,11 @@ export class HumanCommandDispatcherService {
         recipient: command.recipientSnapshot,
       });
       if (permission.kind !== "allowed") {
-        await this.rejectTerminal(commandId, leaseToken, permission.reason);
+        await this.handlePreDispatchRefusal(
+          commandId,
+          leaseToken,
+          permission.reason,
+        );
         return;
       }
       const selected = await this.deps.followUpTemplates.resolve(
@@ -679,16 +711,28 @@ export class HumanCommandDispatcherService {
       await this.defer(commandId, leaseToken, "moderation_content_stale");
       return;
     }
-    if (
-      followUpOfferToken &&
-      (!this.deps.followUpOfferAdmission ||
+    if (followUpOfferToken) {
+      if (!this.deps.followUpOfferAdmission) {
+        await this.defer(
+          commandId,
+          leaseToken,
+          "follow_up_configuration_unavailable",
+        );
+        return;
+      }
+      if (
         !(await this.deps.followUpOfferAdmission.validateAdmission(
           followUpOfferToken,
           AbortSignal.timeout(30_000),
-        )))
-    ) {
-      await this.rejectTerminal(commandId, leaseToken, "follow_up_unavailable");
-      return;
+        ))
+      ) {
+        await this.rejectTerminal(
+          commandId,
+          leaseToken,
+          "follow_up_unavailable",
+        );
+        return;
+      }
     }
     // Final provider admission commits before Meta request. No HTTP call or
     // Redis admission is made inside its transaction.
@@ -696,18 +740,14 @@ export class HumanCommandDispatcherService {
       frozenPlan?.kind === "BRAND_IMAGE" &&
       !this.deps.provider.sendWhatsAppImage
     ) {
-      await this.rejectTerminal(
-        commandId,
-        leaseToken,
-        "brand_media_unavailable",
-      );
+      await this.defer(commandId, leaseToken, "brand_media_unavailable");
       return;
     }
     if (
       frozenPlan &&
       !(await (this.deps.mediaCurrent ?? frozenBrandPlanCurrent)(frozenPlan))
     ) {
-      await this.rejectTerminal(commandId, leaseToken, "brand_media_stale");
+      await this.defer(commandId, leaseToken, "brand_media_stale");
       return;
     }
     const permit = await this.deps.fence.admitFinalSend({
@@ -733,10 +773,9 @@ export class HumanCommandDispatcherService {
       ...(proactive ? { proactive } : {}),
     });
     if (permit.kind !== "admitted") {
-      // BG007 first durably cancels the command, then releases its provisional
-      // source and conditionally resets sequence 2. Releasing before cancellation
-      // could race a second dispatcher at the final provider boundary.
-      await this.rejectTerminal(commandId, leaseToken, permit.reason);
+      // A deferral keeps the original command and any follow-up funding.
+      // Terminal refusals still cancel before releasing follow-up funding.
+      await this.handlePreDispatchRefusal(commandId, leaseToken, permit.reason);
       return;
     }
     // The text sent after this irrevocable permit MUST be the content returned
@@ -995,6 +1034,17 @@ export class HumanCommandDispatcherService {
     return attemptId && command.recoveryOutreachAttemptId === attemptId
       ? attemptId
       : null;
+  }
+
+  private handlePreDispatchRefusal(
+    commandId: string,
+    token: string,
+    reason: string,
+  ) {
+    const code = safeCode(reason);
+    return retryableHumanRefusals.has(code.replaceAll("-", "_"))
+      ? this.defer(commandId, token, code)
+      : this.rejectTerminal(commandId, token, code);
   }
 
   private defer(commandId: string, token: string, reason: string) {

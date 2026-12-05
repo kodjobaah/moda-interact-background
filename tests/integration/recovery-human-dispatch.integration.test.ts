@@ -11,6 +11,75 @@ const suite =
     : describe.skip;
 
 suite("ARCH-040 HUMAN dispatcher: admission, concurrency and delivery", () => {
+  it("reclaims the same prepared merchant reply after a temporary final admission refusal", async () => {
+    const f = await humanDispatchFixture("sender-assignment-recovery", {
+      recipient: "447400123456",
+      pooledSender: true,
+    });
+    const dispatcher = f.dispatcher();
+    try {
+      const id = await f.addCommand({ textBody: "Original merchant reply" });
+      const [first] = await f.commands.claimDueHumanCommands({
+        limit: 1,
+        now: new Date(),
+      });
+      f.durableEligibility.mockResolvedValueOnce(
+        "sender-assignment-unavailable" as never,
+      );
+      await dispatcher.processClaim(id, first!.leaseToken);
+      const readCommand = () =>
+        f.db.merchantConversationSendCommand.findUniqueOrThrow({
+          where: { id },
+        });
+      const deferred = await readCommand();
+      expect(deferred).toMatchObject({
+        state: "FAILED",
+        failureCode: "sender-assignment-unavailable",
+        providerDispatchKey: null,
+        outboundMessageId: null,
+        preparedTextBody: expect.stringContaining("Original merchant reply"),
+      });
+      expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
+      const due = deferred.nextAttemptAt!;
+      expect(
+        await f.commands.claimDueHumanCommands({
+          limit: 1,
+          now: new Date(due.getTime() - 1),
+        }),
+      ).toEqual([]);
+
+      const [retry] = await f.commands.claimDueHumanCommands({
+        limit: 1,
+        now: due,
+      });
+      expect(retry?.id).toBe(id);
+      expect(retry?.leaseToken).not.toBe(first?.leaseToken);
+      await dispatcher.processClaim(id, retry!.leaseToken);
+      const sent = await readCommand();
+      expect(sent).toMatchObject({
+        state: "SENT",
+        dispatchAttemptCount: 2,
+        preparedTextBody: deferred.preparedTextBody,
+        preparedAt: deferred.preparedAt,
+        preparedWrapperEvidence: deferred.preparedWrapperEvidence,
+      });
+      expect(f.provider.sendWhatsAppText).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: deferred.preparedTextBody }),
+      );
+      expect(
+        await f.commands.claimDueHumanCommands({ limit: 1, now: due }),
+      ).toEqual([]);
+      expect(
+        await f.db.conversationMessage.count({
+          where: { conversationId: f.conversationId, senderType: "HUMAN" },
+        }),
+      ).toBe(1);
+    } finally {
+      await dispatcher.close();
+      await f.close();
+    }
+  }, 60_000);
+
   it("missing sender config defers before permit and records a safe operational incident", async () => {
     const f = await humanDispatchFixture("sender-preflight-incident", {
       recipient: "447400123456",

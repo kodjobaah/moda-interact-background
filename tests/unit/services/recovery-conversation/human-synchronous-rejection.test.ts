@@ -43,7 +43,10 @@ function fixture(kind: "HUMAN_TEXT" | "RECOVERY_FOLLOW_UP_TEMPLATE") {
     recordProviderUnknown: vi.fn(),
   };
   const billing = {
-    admitAndRevalidate: vi.fn(async () => ({ kind: "admitted", admission })),
+    admitAndRevalidate: vi.fn(async (_input: unknown) => ({
+      kind: "admitted",
+      admission,
+    })),
     onDefinitiveProviderFailure: vi.fn(async () => {
       events.push("credit-released");
     }),
@@ -69,6 +72,7 @@ function fixture(kind: "HUMAN_TEXT" | "RECOVERY_FOLLOW_UP_TEMPLATE") {
     evaluator: { evaluateHumanCommand: vi.fn(async () => ({ kind: "ready" })) },
     commands: {
       loadClaimedCommand: vi.fn(async () => ({ kind: "claimed", command })),
+      deferCommand: vi.fn(async () => true),
     },
     execution: { evaluate: vi.fn(async () => ({ allowed: true })) },
     moderation: {
@@ -258,8 +262,6 @@ describe("ARCH-045 merchant recovery Marketing admission", () => {
 
   it.each([
     "TEMPLATE_REGISTRATION_UNAVAILABLE",
-    "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
-    "TEMPLATE_PROVIDER_STATUS_STALE",
     "local-no-contact",
     "customer-window-open",
     "terminal-recovery",
@@ -286,6 +288,68 @@ describe("ARCH-045 merchant recovery Marketing admission", () => {
       await x.dispatcher.close();
     },
   );
+
+  it.each([
+    "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+    "TEMPLATE_PROVIDER_STATUS_STALE",
+  ])(
+    "holds the same funded follow-up on a temporary final-permit refusal: %s",
+    async (reason) => {
+      const x = fixture("RECOVERY_FOLLOW_UP_TEMPLATE");
+      vi.mocked(x.deps.fence.admitFinalSend).mockResolvedValueOnce({
+        kind: "suppressed",
+        reason,
+      });
+      try {
+        await x.dispatcher.processClaim("cmd-1", "lease-1");
+        expect(x.deps.commands.deferCommand).toHaveBeenCalledWith(
+          "cmd-1",
+          "lease-1",
+          reason.toLowerCase(),
+          new Date("2026-10-22T15:00:30.000Z"),
+        );
+        expect(
+          x.deps.followUpCancellations.cancelClaimed,
+        ).not.toHaveBeenCalled();
+        expect(x.billing.releaseBeforePermit).not.toHaveBeenCalled();
+        expect(x.provider.sendWhatsAppTemplate).not.toHaveBeenCalled();
+
+        await x.dispatcher.processClaim("cmd-1", "lease-2");
+        expect(x.billing.admitAndRevalidate.mock.calls).toEqual([
+          [expect.objectContaining({ sequenceTwoAttemptId: "attempt-1" })],
+          [expect.objectContaining({ sequenceTwoAttemptId: "attempt-1" })],
+        ]);
+        expect(x.provider.sendWhatsAppTemplate).toHaveBeenCalledOnce();
+      } finally {
+        await x.dispatcher.close();
+      }
+    },
+  );
+
+  it("defers frozen brand media before obtaining a permit when it is stale", async () => {
+    const x = fixture("HUMAN_TEXT");
+    vi.mocked(x.deps.preparation.freeze).mockResolvedValueOnce({
+      kind: "frozen",
+      body: "Hello",
+      evidence: { mediaPreparation: { plan: { kind: "BRAND_IMAGE" } } },
+    } as never);
+    x.deps.provider.sendWhatsAppImage = vi.fn();
+    x.deps.mediaCurrent = vi.fn(async () => false);
+    try {
+      await x.dispatcher.processClaim("cmd-1", "lease-1");
+      expect(x.deps.commands.deferCommand).toHaveBeenCalledWith(
+        "cmd-1",
+        "lease-1",
+        "brand_media_stale",
+        expect.any(Date),
+      );
+      expect(x.deps.fence.admitFinalSend).not.toHaveBeenCalled();
+      expect(x.provider.sendWhatsAppText).not.toHaveBeenCalled();
+      expect(x.provider.sendWhatsAppImage).not.toHaveBeenCalled();
+    } finally {
+      await x.dispatcher.close();
+    }
+  });
 
   it("forwards the prepared header, body, image and CTA without merchant parameter injection", async () => {
     const x = fixture("RECOVERY_FOLLOW_UP_TEMPLATE");
