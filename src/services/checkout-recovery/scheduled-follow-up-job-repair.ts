@@ -1,3 +1,4 @@
+import { isPreparedScheduledFollowUpRepairable } from "../recovery-allowance/prepared-scheduled-follow-up.js";
 import type { PrismaClient } from "@prisma/client";
 import {
   createLogger,
@@ -20,17 +21,23 @@ type Candidate = {
   recipient: string;
   followUpDueAt: Date;
   lastExternalActivityAt: Date;
+  conversationId: string;
+  controlRevision: number;
+  preparedAttemptId: string | null;
 };
-type RepairDatabase = Pick<PrismaClient, "$queryRaw" | "$queryRawUnsafe">;
+type RepairDatabase = Pick<
+  PrismaClient,
+  "$queryRaw" | "$queryRawUnsafe" | "$transaction"
+>;
 const logger = createLogger({
   serviceName: "moda-recovery-worker",
   environment: resolveDeploymentEnvironmentName(),
 });
 
 /** Redis repair is only a wake-up, never a provider permit. Restrict discovery
- * to the original initial/sequence-two chain without historical follow-up
- * message or usage evidence. Prepared messages and retry chains have separate
- * owners. All mutable eligibility is checked again by the existing worker. */
+ * to the original initial/sequence-two chain. Prepared candidates require
+ * the exact read-only pre-permit proof before a queue repair. Retry chains
+ * retain their separate owners. The worker repeats all mutable eligibility. */
 export class ScheduledFollowUpJobRepair {
   private afterId: string | null = null;
 
@@ -54,6 +61,7 @@ export class ScheduledFollowUpJobRepair {
     > = recoveryRecipientSuppressionAdmissionService,
     private readonly log: Pick<StructuredLogger, "error"> = logger,
     private readonly recipientWindow = readRecipientRetryWindow,
+    private readonly preparedProof = isPreparedScheduledFollowUpRepairable,
   ) {}
 
   async runPage(input: {
@@ -74,13 +82,16 @@ export class ScheduledFollowUpJobRepair {
 
     const candidates = await this.db.$queryRaw<Candidate[]>`
       SELECT initial.id, recovery.id AS "recoveryId", recovery."shopId",
-        initial.recipient, initial."followUpDueAt", recovery."lastExternalActivityAt"
+        initial.recipient, initial."followUpDueAt", recovery."lastExternalActivityAt",
+        conversation.id AS "conversationId", conversation."controlRevision",
+        CASE WHEN followup_usage.id IS NOT NULL THEN followup.id ELSE NULL END AS "preparedAttemptId"
       FROM commerce."RecoveryOutreachAttempt" initial
       JOIN commerce."CheckoutRecovery" recovery ON recovery.id=initial."checkoutRecoveryId"
       JOIN commerce."Shop" shop ON shop.id=recovery."shopId"
       JOIN whatsapp."Conversation" conversation ON conversation."checkoutRecoveryId"=recovery.id
       JOIN whatsapp."ConversationMessage" message ON message.id=initial."outboundMessageId"
       LEFT JOIN commerce."RecoveryOutreachAttempt" followup ON followup."checkoutRecoveryId"=recovery.id AND followup.sequence=2
+      LEFT JOIN billing."UsageEvent" followup_usage ON followup_usage."idempotencyKey"='recovery-outreach:'||followup.id
       WHERE (${this.afterId}::text IS NULL OR initial.id > ${this.afterId})
         AND initial.sequence=1 AND initial.trigger='INITIAL'
         AND initial.status IN ('WAITING_FOR_RESPONSE','NO_RESPONSE')
@@ -112,8 +123,6 @@ export class ScheduledFollowUpJobRepair {
           AND followup."outboundMessageId" IS NULL AND followup."sentAt" IS NULL
           AND followup."customerRespondedAt" IS NULL AND followup."closedAt" IS NULL
           AND followup."failureCode" IS NULL AND followup."followUpDueAt" IS NULL
-          AND NOT EXISTS (SELECT 1 FROM billing."UsageEvent" usage
-            WHERE usage."idempotencyKey"='recovery-outreach:'||followup.id)
           AND NOT EXISTS (SELECT 1 FROM commerce."RecoveryOutreachRetryIntent" intent
             WHERE intent."failedAttemptId"=followup.id)
           AND NOT EXISTS (SELECT 1 FROM whatsapp."MerchantConversationSendCommand" command
@@ -123,10 +132,24 @@ export class ScheduledFollowUpJobRepair {
           WHERE block."conversationId"=conversation.id AND block."fundingKind"='FOLLOW_UP'
             AND (block.state<>'PENDING' OR block."repairDeadlineAt" IS NULL
               OR block."repairDeadlineAt"<=${now} OR block."repairLeaseUntil">${now}))
-        AND NOT EXISTS (SELECT 1 FROM whatsapp."ConversationMessage" outbound
-          JOIN billing."ConversationAllowanceBlock" block ON block.id=outbound."allowanceBlockId"
-          WHERE outbound."conversationId"=conversation.id AND outbound.direction='OUTBOUND'
-            AND block."fundingKind"='FOLLOW_UP')
+        AND (
+          (followup_usage.id IS NULL AND NOT EXISTS (SELECT 1 FROM whatsapp."ConversationMessage" outbound
+            JOIN billing."ConversationAllowanceBlock" block ON block.id=outbound."allowanceBlockId"
+            WHERE outbound."conversationId"=conversation.id AND outbound.direction='OUTBOUND'
+              AND block."fundingKind"='FOLLOW_UP'))
+          OR (initial.status='NO_RESPONSE' AND followup."initiatedBy"='AUTOMATION'
+            AND followup_usage."shopId"=recovery."shopId"
+            AND followup_usage.metric='OUTBOUND_AUTOMATED_MESSAGE'
+            AND followup_usage."sourceType"='OUTBOUND_AUTOMATED_MESSAGE'
+            AND EXISTS (SELECT 1 FROM whatsapp."ConversationMessage" prepared
+              JOIN billing."ConversationAllowanceBlock" block ON block.id=prepared."allowanceBlockId"
+              WHERE prepared.id=followup_usage."sourceId" AND prepared."conversationId"=conversation.id
+                AND prepared.direction='OUTBOUND' AND prepared."senderType"='AUTOMATION'
+                AND prepared.status='PENDING' AND prepared."providerDispatchKey" IS NULL
+                AND prepared."providerDispatchAdmittedAt" IS NULL AND prepared."providerMessageId" IS NULL
+                AND block."conversationId"=conversation.id AND block."fundingKind"='FOLLOW_UP'
+                AND block.state='PENDING' AND block."creditReservationId" IS NOT NULL))
+        )
       ORDER BY initial.id ASC LIMIT ${input.limit}
     `;
     const counts = {
@@ -173,6 +196,24 @@ export class ScheduledFollowUpJobRepair {
               now,
             })
           ).kind !== "ready"
+        ) {
+          counts.skipped++;
+          continue;
+        }
+        if (
+          candidate.preparedAttemptId &&
+          !(await this.preparedProof(
+            {
+              shopId: candidate.shopId,
+              recoveryId: candidate.recoveryId,
+              conversationId: candidate.conversationId,
+              attemptId: candidate.preparedAttemptId,
+              recipient: candidate.recipient,
+              expectedControlRevision: candidate.controlRevision,
+            },
+            this.db,
+            now,
+          ))
         ) {
           counts.skipped++;
           continue;

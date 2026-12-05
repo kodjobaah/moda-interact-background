@@ -1,3 +1,5 @@
+import { inspectPreparedScheduledFollowUp } from "./recovery-allowance/prepared-scheduled-follow-up.js";
+import { suppressed } from "./outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
 import type { RecoveryShopHeaderReceipt } from "./conversation-wrappers/recovery-shop-header.js";
 import type { CommerceConversationProductContext } from "@modainteract/moda-interact-shared/commerce";
 import { Prisma } from "@prisma/client";
@@ -66,7 +68,7 @@ export class OutboundWhatsAppAdmissionService {
   private readonly delivery: OutboundMessageDeliveryService;
 
   constructor(
-    database: AdmissionDatabase = prisma,
+    private readonly database: AdmissionDatabase = prisma,
     createPolicyResolver: PolicyResolverFactory = (client) =>
       new EffectiveBillingPolicyResolver(client),
     provider = whatsAppService,
@@ -175,6 +177,52 @@ export class OutboundWhatsAppAdmissionService {
         ...input.template,
         initialOutreach: input,
         recoveryCreditSourceKey: input.recoveryCreditSourceKey,
+      },
+    );
+  }
+
+  /** The processor supplies a locked pre-permit inspection. The recovery
+   * fence repeats that proof after preparation, under the owner locks. */
+  async resumeScheduledFollowUpTemplate(input: {
+    shopId: string;
+    conversationId: string;
+    recoveryId: string;
+    attemptId: string;
+    messageId: string;
+    sourceKey: string;
+    template: SendTemplateInput & { expectedControlRevision: number };
+  }): Promise<OutboundAdmissionResult> {
+    const evidence = await inspectPreparedScheduledFollowUp(
+      {
+        shopId: input.shopId,
+        conversationId: input.conversationId,
+        recoveryId: input.recoveryId,
+        attemptId: input.attemptId,
+        recipient: input.template.to,
+        expectedControlRevision: input.template.expectedControlRevision,
+        messageId: input.messageId,
+        sourceKey: input.sourceKey,
+      },
+      this.database,
+    );
+    if (evidence.kind !== "ready")
+      return suppressed("conversation-invalid", evidence.reason, "preparation");
+    return this.delivery.sendPreparedTemplate(
+      {
+        kind: "admitted",
+        shopId: input.shopId,
+        conversationId: input.conversationId,
+        messageId: evidence.messageId,
+        terminal: false,
+        executionScope: "recovery",
+      },
+      {
+        ...input.template,
+        scheduledFollowUp: {
+          attemptId: input.attemptId,
+          recoveryId: input.recoveryId,
+          sourceKey: input.sourceKey,
+        },
       },
     );
   }

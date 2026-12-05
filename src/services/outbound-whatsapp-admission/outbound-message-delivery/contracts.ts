@@ -46,6 +46,12 @@ export type PreparedTemplateInput = Omit<SendTemplateInput, "to"> & {
   to: string;
   expectedControlRevision?: number;
   initialOutreach?: InitialOutreachAdmissionScope;
+  /** Original scheduled sequence-two prepared message only. */
+  scheduledFollowUp?: {
+    attemptId: string;
+    recoveryId: string;
+    sourceKey: string;
+  };
   recoveryCreditSourceKey?: string;
 };
 
@@ -104,6 +110,7 @@ export type FenceProviderInput = {
   brandMediaPolicy?: import("../../conversation-brand-media.js").BrandMediaPolicyRef;
   deliveryPlan?: ConversationMediaDeliveryPlan;
   presentationReceipt?: ConversationDeliveryReceipt;
+  scheduledFollowUp?: PreparedTemplateInput["scheduledFollowUp"];
   initialOutreach?: NonNullable<DispatchInput["initialOutreach"]> & {
     recoveryId: string;
   };

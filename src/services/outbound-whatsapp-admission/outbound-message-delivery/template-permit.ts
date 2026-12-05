@@ -102,6 +102,9 @@ export async function admitTemplateDispatch(
           }
         : {}),
       ...(recoveryShopHeader ? { recoveryShopHeader } : {}),
+      ...(input.scheduledFollowUp
+        ? { scheduledFollowUp: input.scheduledFollowUp }
+        : {}),
       ...(input.initialOutreach
         ? {
             initialOutreach: {

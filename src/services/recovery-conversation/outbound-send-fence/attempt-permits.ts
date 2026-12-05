@@ -1,3 +1,4 @@
+import { readPreparedScheduledFollowUp } from "../../recovery-allowance/prepared-scheduled-follow-up.js";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { WhatsAppSenderIdentity } from "../../../integration/whatsapp/types.js";
@@ -205,4 +206,49 @@ export async function checkFollowUpRetry(
       reason: "moderation_content_stale",
     } as const;
   return gate;
+}
+
+/** The original prepared opener uses its own exact claim proof, not the
+ * physical follow-up retry permit or the sequence-one funding exception. */
+export async function checkPreparedScheduledFollowUpPermit(
+  tx: SqlTransaction,
+  input: DispatchInput,
+  context: RecoveryContext,
+  clock: FenceClock,
+) {
+  const scope = input.scheduledFollowUp!;
+  const proof = await readPreparedScheduledFollowUp(
+    tx as Prisma.TransactionClient,
+    context,
+    {
+      shopId: input.shopId,
+      recoveryId: input.recoveryId,
+      conversationId: input.conversationId,
+      attemptId: scope.attemptId,
+      recipient: input.recipient,
+      expectedControlRevision: input.expectedControlRevision,
+      messageId: input.messageId!,
+      expectedContent: input.expectedContent!,
+      sourceKey: scope.sourceKey,
+    },
+    clock(),
+  );
+  if (proof.kind === "held")
+    return { kind: "suppressed", reason: proof.reason } as const;
+  const assessment = await first<{ id: string }>(
+    tx,
+    `
+    SELECT id FROM whatsapp."ConversationModerationAssessment"
+    WHERE "conversationMessageId"=$1 AND "conversationId"=$2 AND "shopId"=$3
+      AND subject='AUTOMATION_MESSAGE' AND "inputKind"='TEXT' AND decision='ALLOW'
+      AND "contentSha256"=$4 AND "policyVersion"=$5 LIMIT 1`,
+    input.messageId,
+    context.id,
+    context.shopId,
+    createHash("sha256").update(input.expectedContent!, "utf8").digest("hex"),
+    moderationConfig().policyVersion,
+  );
+  return assessment
+    ? ({ kind: "ready" } as const)
+    : ({ kind: "suppressed", reason: "moderation_content_stale" } as const);
 }

@@ -1,3 +1,4 @@
+import { resumePreparedScheduledFollowUp } from "./prepared-follow-up-continuity.js";
 import { AllowanceHeld } from "../recovery-allowance/storage.js";
 import { scheduledFollowUpDeferral } from "../../domain/recovery-outreach-follow-up.js";
 import { effectiveInitialForFollowUp } from "../recovery-delivery-retry/effective-initial.js";
@@ -254,8 +255,8 @@ export class RecoveryOutreachFollowUpProcessorService {
           attempt.status !== "PENDING"
         )
           return { kind: "suppressed", reason: "already-claimed" } as const;
-        // A previous execution may have reached message reservation before
-        // stopping. Do not reopen any follow-up with historical send evidence.
+        // Existing usage is never new funding. Only a proven original pending
+        // opener can re-enter preparation; provider-admitted history stays held.
         if (
           initial.status === "NO_RESPONSE" &&
           (await this.hasExistingFollowUpEvidence(
@@ -263,7 +264,21 @@ export class RecoveryOutreachFollowUpProcessorService {
             attempt.id,
           ))
         ) {
-          return { kind: "suppressed", reason: "already-claimed" } as const;
+          return resumePreparedScheduledFollowUp({
+            scope: {
+              shopId: recovery.shopId,
+              recoveryId,
+              conversationId: recovery.conversation.id,
+              attemptId: attempt.id,
+              recipient,
+              expectedControlRevision: owner.revision,
+            },
+            recovery,
+            attempt,
+            policy: currentPolicy,
+            conversationLanguageTag: recovery.conversation.languageTag ?? null,
+            finalization: this.finalizationService,
+          });
         }
         // Media preparation must bind the actual claimed attempt before
         // admitting new credit.

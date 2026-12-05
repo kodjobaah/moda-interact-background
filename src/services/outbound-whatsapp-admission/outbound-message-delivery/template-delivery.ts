@@ -1,3 +1,4 @@
+import { isPreparedFollowUpDeferral } from "../../../domain/recovery-outreach-follow-up.js";
 import { isInitialRetryId } from "../../../domain/recovery-outreach-identity.js";
 import { isOriginalInitialModerationDeferral } from "../../../domain/initial-preparation-deferral.js";
 import type { RecoveryLayoutReceipt } from "../../recovery-multipart/common-layout.js";
@@ -51,8 +52,14 @@ function describeTemplateDispatch(
     shopId: admission.shopId,
     conversationId: admission.conversationId,
     messageId: admission.messageId,
-    recoveryId: wooScope?.recoveryId ?? input.initialOutreach?.recoveryId,
-    attemptId: wooScope?.attemptId ?? input.initialOutreach?.outreachAttemptId,
+    recoveryId:
+      wooScope?.recoveryId ??
+      input.initialOutreach?.recoveryId ??
+      input.scheduledFollowUp?.recoveryId,
+    attemptId:
+      wooScope?.attemptId ??
+      input.initialOutreach?.outreachAttemptId ??
+      input.scheduledFollowUp?.attemptId,
   };
   const retry =
     identity.attemptId && isInitialRetryId(identity.attemptId)
@@ -105,6 +112,19 @@ export async function sendPreparedTemplateInternal(
     return suppressed(
       "conversation-invalid",
       "INITIAL_ADMISSION_SCOPE_INVALID",
+      "preparation",
+    );
+  if (
+    input.scheduledFollowUp &&
+    (initial ||
+      admission.terminal ||
+      admission.executionScope !== "recovery" ||
+      !input.templateRegistration?.purpose.startsWith("FOLLOW_UP_") ||
+      input.expectedControlRevision === undefined)
+  )
+    return suppressed(
+      "conversation-invalid",
+      "SCHEDULED_FOLLOW_UP_SCOPE_INVALID",
       "preparation",
     );
   if (await hasCompletedPreparation(ctx, admission.messageId))
@@ -271,7 +291,8 @@ export async function sendPreparedTemplateInternal(
       // Known local validation failures are refusals, not retryable provider
       // faults. Unexpected exceptions are always logged and propagated so
       // the worker can retry rather than acknowledging a false refusal.
-      if (!initial) await ctx.failPrepared(admission.messageId);
+      if (!initial && !input.scheduledFollowUp)
+        await ctx.failPrepared(admission.messageId);
       const invalidTemplateInput =
         error instanceof Error &&
         [
@@ -315,7 +336,7 @@ export async function sendPreparedTemplateInternal(
   } catch (error) {
     // Woo has not requested the SQL permit. A failed moderation dependency
     // cannot hold a completed provider admission or count as a refusal.
-    if (initial) {
+    if (initial || input.scheduledFollowUp) {
       if (error instanceof OutboundPreparationRetryError) {
         deliveryLogger.warn("outbound.template.moderation.retry", {
           ...identity,
@@ -345,6 +366,13 @@ export async function sendPreparedTemplateInternal(
   }
   if (moderationRefusal) {
     const outcome = moderationRefusal.deliveryOutcome;
+    if (
+      input.scheduledFollowUp &&
+      outcome?.stage === "moderation" &&
+      outcome.providerDispatchState === "NOT_DISPATCHED" &&
+      isPreparedFollowUpDeferral(outcome.reasonCode)
+    )
+      return moderationRefusal;
     if (
       initial &&
       outcome?.stage === "moderation" &&

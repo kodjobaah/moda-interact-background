@@ -48,6 +48,26 @@ export function checkInputScope(input: DispatchInput): SuppressedPermit | null {
   )
     return { kind: "suppressed", reason: "invalid-initial-scope" };
   if (
+    input.scheduledFollowUp &&
+    (input.initialOutreach ||
+      input.followUpRetry ||
+      input.senderType !== "AUTOMATION" ||
+      input.deliveryKind !== "TEMPLATE" ||
+      !input.proactive?.templateRegistration?.purpose.startsWith(
+        "FOLLOW_UP_",
+      ) ||
+      !input.expectedContent ||
+      !input.scheduledFollowUp.attemptId ||
+      !input.scheduledFollowUp.sourceKey ||
+      input.recoveryId !== input.scheduledFollowUp.recoveryId ||
+      input.multipartPartId ||
+      input.deliveryPlan ||
+      input.commandId ||
+      input.leaseToken ||
+      input.productContextUpdate)
+  )
+    return { kind: "suppressed", reason: "invalid-scheduled-follow-up-scope" };
+  if (
     input.followUpRetry &&
     (input.initialOutreach ||
       input.senderType !== "AUTOMATION" ||
@@ -209,10 +229,12 @@ export async function checkMarketingTemplate(
                     recipient: input.recipient,
                     actor: input.senderType,
                     ...((input.initialOutreach?.outreachAttemptId ??
+                    input.scheduledFollowUp?.attemptId ??
                     command?.recoveryOutreachAttemptId)
                       ? {
                           attemptId: (input.initialOutreach
                             ?.outreachAttemptId ??
+                            input.scheduledFollowUp?.attemptId ??
                             command?.recoveryOutreachAttemptId)!,
                         }
                       : {}),

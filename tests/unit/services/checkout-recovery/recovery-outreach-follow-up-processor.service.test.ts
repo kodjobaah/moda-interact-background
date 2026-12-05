@@ -14,9 +14,12 @@ const mocks = vi.hoisted(() => ({
   outbound: {
     getProviderAccountId: vi.fn(),
     sendTemplate: vi.fn(),
+    resumeScheduledFollowUpTemplate: vi.fn(),
     findExistingAdmission: vi.fn(),
   },
   automated: { prepare: vi.fn() },
+  preparedInspection: vi.fn(),
+  preparedFundingRecovery: vi.fn(),
   eligibility: { evaluate: vi.fn() },
   attempt: {
     markNoResponseIfWaiting: vi.fn(),
@@ -49,6 +52,18 @@ vi.mock(
   "../../../../src/services/outbound-whatsapp-admission.service.js",
   () => ({
     outboundWhatsAppAdmissionService: mocks.outbound,
+  }),
+);
+vi.mock(
+  "../../../../src/services/recovery-allowance/prepared-scheduled-follow-up.js",
+  () => ({
+    inspectPreparedScheduledFollowUp: mocks.preparedInspection,
+  }),
+);
+vi.mock(
+  "../../../../src/services/recovery-allowance/prepared-scheduled-follow-up-funding.js",
+  () => ({
+    recoverPreparedScheduledFollowUpFunding: mocks.preparedFundingRecovery,
   }),
 );
 vi.mock(
@@ -231,6 +246,18 @@ beforeEach(() => {
   });
   mocks.outbound.getProviderAccountId.mockReturnValue("provider-1");
   mocks.outbound.sendTemplate.mockResolvedValue({ kind: "admitted" });
+  mocks.outbound.resumeScheduledFollowUpTemplate.mockResolvedValue({
+    kind: "admitted",
+    messageId: confirmedMessage.id,
+  });
+  mocks.preparedFundingRecovery.mockReset().mockResolvedValue({
+    kind: "held",
+    reason: "scheduled-follow-up-evidence-unavailable",
+  });
+  mocks.preparedInspection.mockReset().mockResolvedValue({
+    kind: "held",
+    reason: "scheduled-follow-up-evidence-unavailable",
+  });
   mocks.outbound.findExistingAdmission.mockResolvedValue(confirmedMessage);
   mocks.automated.prepare.mockResolvedValue({
     kind: "prepared",
@@ -802,6 +829,146 @@ describe("RecoveryOutreachFollowUpProcessorService", () => {
       expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
     },
   );
+
+  function prepareReplay() {
+    setRecovery({
+      ...recovery,
+      outreachAttempts: [
+        { ...recovery.outreachAttempts[0], status: "NO_RESPONSE" },
+      ],
+    });
+    mocks.prisma.usageEvent.findUnique.mockResolvedValueOnce({ id: "usage-2" });
+    mocks.preparedInspection.mockResolvedValue({
+      kind: "ready",
+      messageId: confirmedMessage.id,
+      blockId: "allowance-2",
+      admission,
+    });
+  }
+
+  it("resumes an exact prepared original without a new message, allowance or reservation", async () => {
+    prepareReplay();
+    const { processor, billing, allowance } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toEqual({
+      kind: "sent",
+      attemptId: attempt.id,
+    });
+    expect(mocks.outbound.resumeScheduledFollowUpTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attemptId: attempt.id,
+        messageId: confirmedMessage.id,
+        sourceKey: admission.sourceKey,
+      }),
+    );
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(allowance.beginFollowUp).not.toHaveBeenCalled();
+    expect(mocks.outbound.sendTemplate).not.toHaveBeenCalled();
+    expect(billing.commitSuccessfulInitiation).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers the existing prepared funding without fresh allowance admission", async () => {
+    prepareReplay();
+    mocks.preparedInspection.mockResolvedValueOnce({
+      kind: "held",
+      reason: "scheduled-follow-up-funding-lineage",
+    });
+    mocks.preparedFundingRecovery.mockResolvedValueOnce({
+      kind: "ready",
+      messageId: confirmedMessage.id,
+      blockId: "allowance-2",
+      admission,
+    });
+    const { processor, billing, allowance } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toMatchObject({
+      kind: "sent",
+    });
+    expect(mocks.preparedFundingRecovery).toHaveBeenCalledOnce();
+    expect(mocks.outbound.resumeScheduledFollowUpTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: confirmedMessage.id,
+        sourceKey: admission.sourceKey,
+      }),
+    );
+    expect(allowance.beginFollowUp).not.toHaveBeenCalled();
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(billing.commitSuccessfulInitiation).toHaveBeenCalledOnce();
+  });
+
+  it("defers a prepared funding denial without discarding the claim or message", async () => {
+    prepareReplay();
+    mocks.preparedInspection.mockResolvedValueOnce({
+      kind: "held",
+      reason: "scheduled-follow-up-funding-unavailable",
+    });
+    mocks.preparedFundingRecovery.mockResolvedValueOnce({
+      kind: "funding-deferred",
+      reason: "capacity-exhausted",
+    });
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).resolves.toMatchObject({
+      kind: "follow-up-deferred",
+      stage: "funding",
+      reason: "capacity-exhausted",
+    });
+    expect(
+      mocks.outbound.resumeScheduledFollowUpTemplate,
+    ).not.toHaveBeenCalled();
+    expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+    expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "only defers a stale moderation refusal with renewed non-dispatch proof (%s)",
+    async (stillReady) => {
+      prepareReplay();
+      mocks.outbound.resumeScheduledFollowUpTemplate.mockResolvedValueOnce({
+        kind: "suppressed",
+        reason: "conversation-invalid",
+        deliveryOutcome: {
+          stage: "moderation",
+          reasonCode: "MODERATION_ALLOWANCE_STALE",
+          providerDispatchState: "NOT_DISPATCHED",
+        },
+      });
+      if (!stillReady)
+        mocks.preparedInspection
+          .mockResolvedValueOnce({
+            kind: "ready",
+            messageId: confirmedMessage.id,
+            blockId: "allowance-2",
+            admission,
+          })
+          .mockResolvedValueOnce({
+            kind: "held",
+            reason: "scheduled-follow-up-message-not-pre-permit",
+          });
+      const { processor, billing } = createProcessor();
+      await expect(processor.process(recovery.id)).resolves.toMatchObject(
+        stillReady
+          ? {
+              kind: "follow-up-deferred",
+              stage: "prepared",
+              reason: "MODERATION_ALLOWANCE_STALE",
+            }
+          : { kind: "suppressed", reason: "conversation-invalid" },
+      );
+      expect(mocks.preparedInspection).toHaveBeenCalledTimes(2);
+      expect(billing.admit).not.toHaveBeenCalled();
+      expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+      expect(billing.commitSuccessfulInitiation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not retry or release a prepared message with an unknown provider outcome", async () => {
+    prepareReplay();
+    const error = new Error("provider timeout");
+    mocks.outbound.resumeScheduledFollowUpTemplate.mockRejectedValueOnce(error);
+    const { processor, billing } = createProcessor();
+    await expect(processor.process(recovery.id)).rejects.toBe(error);
+    expect(billing.handleProviderFailure).not.toHaveBeenCalled();
+    expect(billing.releaseBeforeProvider).not.toHaveBeenCalled();
+    expect(mocks.claim.releaseScheduledClaim).not.toHaveBeenCalled();
+  });
 
   it("holds a NO_RESPONSE replay if the original usage identity already exists", async () => {
     setRecovery({

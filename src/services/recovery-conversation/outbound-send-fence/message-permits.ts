@@ -176,11 +176,22 @@ export async function admitPreparedMessage(
           AND "senderType"=$5::"whatsapp"."MessageSenderType"
           AND "providerDispatchKey" IS NULL AND "status"='PENDING'
           ${
-            initial || followUpPermit
+            initial || followUpPermit || input.scheduledFollowUp
               ? `AND "content"=$6 AND "providerDispatchAdmittedAt" IS NULL
             AND "providerDispatchControlRevision" IS NULL AND "providerMessageId" IS NULL
             AND "sentAt" IS NULL AND "deliveredAt" IS NULL AND "readAt" IS NULL AND "failedAt" IS NULL`
               : `AND ($6::text IS NULL OR "content"=$6)`
+          }
+          ${
+            input.scheduledFollowUp
+              ? `AND "providerFailureCode" IS NULL AND "dispatchProviderAccountId" IS NULL AND "dispatchProviderPhoneNumberId" IS NULL
+            AND EXISTS (SELECT 1 FROM billing."ConversationAllowanceBlock" b
+              JOIN billing."UsageReservation" r ON r.id=b."creditReservationId" AND r."shopId"=b."shopId"
+              WHERE b.id="ConversationMessage"."allowanceBlockId" AND b."conversationId"=$4 AND b.state='PENDING'
+                AND b."fundingKind"='FOLLOW_UP' AND b."repairDeadlineAt">statement_timestamp() AND b."repairAt" IS NOT NULL
+                AND b."repairLeaseToken" IS NULL AND b."repairLeaseUntil" IS NULL
+                AND r.status='RESERVED' AND (r."expiresAt" IS NULL OR r."expiresAt">statement_timestamp()))`
+              : ""
           }
           ${
             followUpPermit

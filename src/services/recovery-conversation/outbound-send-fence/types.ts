@@ -64,6 +64,12 @@ export type DispatchInput = {
     recoveryCreditSourceKey: string;
     expectedContent: string;
   };
+  /** Existing original scheduled sequence-two opener, never a physical retry. */
+  scheduledFollowUp?: {
+    attemptId: string;
+    recoveryId: string;
+    sourceKey: string;
+  };
   initialOutreach?: {
     outreachAttemptId: string;
     idempotencyKey: string;

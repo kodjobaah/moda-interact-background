@@ -14,9 +14,9 @@ export function createRecoveryOutreachFollowUpJobId(
   return dueAt ? `${baseId}--${dueAt.getTime()}` : baseId;
 }
 
-/** Only pre-funding preparation failures and definitive capacity denials are
- * eligible here. Never use this scheduling hint for a provider retry, an
- * unknown dispatch outcome, or a reservation already in flight. */
+/** Preparation and capacity denials are scheduling hints, not dispatch
+ * authority. The prepared stage additionally requires exact persisted proof.
+ * Never use these hints for provider retries or unknown provider outcomes. */
 const FOLLOW_UP_PREPARATION_DEFERRALS = new Set<string>([
   "NO_APPROVED_ASSIGNMENT",
   "LEGACY_ASSIGNMENT",
@@ -50,9 +50,29 @@ const FOLLOW_UP_FUNDING_DEFERRALS = new Set<string>([
   "feature-unavailable",
 ]);
 
+// Only an exact persisted original follow-up opener may use this allowlist.
+// A refusal is not evidence of non-dispatch; the owner must inspect the message again.
+const PREPARED_FOLLOW_UP_DEFERRALS = new Set<string>([
+  "TEMPLATE_REGISTRATION_UNAVAILABLE",
+  "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",
+  "TEMPLATE_PROVIDER_STATUS_STALE",
+  "sender-assignment-unavailable",
+  "recipient-suppressed",
+  "recipient-retry-busy",
+  "recipient-retry-cooldown",
+  "recipient-retry-evidence-unavailable",
+  "MODERATION_RETRY",
+  "MODERATION_ALLOWANCE_STALE",
+  "moderation_content_stale",
+]);
+
+export function isPreparedFollowUpDeferral(reason: string): boolean {
+  return PREPARED_FOLLOW_UP_DEFERRALS.has(reason);
+}
+
 export type FollowUpDeferral = {
   kind: "follow-up-deferred";
-  stage: "preparation" | "capacity" | "funding";
+  stage: "preparation" | "capacity" | "funding" | "prepared";
   reason: string;
   dueAtMs: number;
 };
@@ -67,7 +87,9 @@ export function scheduledFollowUpDeferral(
       ? FOLLOW_UP_PREPARATION_DEFERRALS
       : stage === "funding"
         ? FOLLOW_UP_FUNDING_DEFERRALS
-        : FOLLOW_UP_CAPACITY_DEFERRALS;
+        : stage === "prepared"
+          ? PREPARED_FOLLOW_UP_DEFERRALS
+          : FOLLOW_UP_CAPACITY_DEFERRALS;
   if (!allowed.has(reason)) return null;
   if (!Number.isFinite(nowMs)) throw new RangeError("Invalid follow-up clock");
   // Exceeds the existing two-minute follow-up funding work lease.

@@ -1,3 +1,4 @@
+import { isPreparedFollowUpDeferral } from "../../../domain/recovery-outreach-follow-up.js";
 import type {
   OutboundSendFenceService,
   RecoveryMarketingPermit,
@@ -60,6 +61,15 @@ export async function fenceProviderSend(
     return suppressed(
       "conversation-invalid",
       "INITIAL_RECOVERY_OWNERSHIP_MISMATCH",
+      "final_permit",
+    );
+  if (
+    input.scheduledFollowUp &&
+    ownership?.recoveryId !== input.scheduledFollowUp.recoveryId
+  )
+    return suppressed(
+      "conversation-invalid",
+      "SCHEDULED_FOLLOW_UP_SCOPE_INVALID",
       "final_permit",
     );
   if (!ownership) {
@@ -228,6 +238,9 @@ export async function fenceProviderSend(
             expectedContent: input.expectedContent,
           }
         : {}),
+      ...(input.scheduledFollowUp
+        ? { scheduledFollowUp: input.scheduledFollowUp }
+        : {}),
       ...(input.initialOutreach
         ? { initialOutreach: input.initialOutreach }
         : {}),
@@ -262,6 +275,12 @@ export async function fenceProviderSend(
       reasonCode: permit.reason,
     });
   }
+  if (
+    input.scheduledFollowUp &&
+    (isPreparedFollowUpDeferral(permit.reason) ||
+      permit.reason.startsWith("scheduled-follow-up-"))
+  )
+    return suppressed("conversation-invalid", permit.reason, "final_permit");
   return resolveFinalPermitRefusal(
     ctx,
     input.messageId,

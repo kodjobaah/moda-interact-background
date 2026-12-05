@@ -16,7 +16,8 @@ import type {
   SuppressedPermit,
 } from "./types.js";
 
-/** The existing final recipient gate. Coverage and funding deferral semantics are unchanged. */
+/** Reuse the final recipient gate for original prepared follow-ups without
+ * applying the distinct physical-retry funding release policy to them. */
 export async function checkRecipientMarketingPermit(
   tx: SqlTransaction,
   input: DispatchInput,
@@ -28,6 +29,25 @@ export async function checkRecipientMarketingPermit(
 ): Promise<SuppressedPermit | null> {
   const initial = input.initialOutreach;
   const followUpRetry = input.followUpRetry;
+  if (input.scheduledFollowUp) {
+    const window = await lockRecipientRetryWindow(tx, {
+      intentId: null,
+      recipient: input.recipient,
+      now: readClock(),
+    });
+    if (window.kind === "held") {
+      logger.debug("recovery.follow_up.prepared_recipient_permit_held", {
+        recoveryId: input.recoveryId,
+        outreachAttemptId: input.scheduledFollowUp.attemptId,
+        outboundMessageId: messageId,
+        reason: window.reason,
+        notBeforeAt: window.notBeforeAt,
+      });
+      // Preserve this opener's existing funding. The owner will re-inspect the
+      // original pending message; no physical-retry release policy applies.
+      return { kind: "suppressed", reason: window.reason };
+    }
+  }
   if (initial || followUpRetry) {
     const attemptId =
       followUpRetry?.outreachAttemptId ?? initial!.outreachAttemptId;

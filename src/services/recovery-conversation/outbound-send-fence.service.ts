@@ -29,6 +29,7 @@ import {
 import {
   checkInitialAttempt,
   checkFollowUpRetry,
+  checkPreparedScheduledFollowUpPermit,
 } from "./outbound-send-fence/attempt-permits.js";
 import { checkAllowanceFunding } from "./outbound-send-fence/funding.js";
 import {
@@ -173,6 +174,15 @@ export class OutboundSendFenceService {
             followUpPermit = gate;
             retrySender = gate.sender;
           }
+          if (input.scheduledFollowUp) {
+            const gate = await checkPreparedScheduledFollowUpPermit(
+              tx,
+              input,
+              context,
+              readClock,
+            );
+            if (gate.kind === "suppressed") return gate;
+          }
           const sender = await checkDispatchSender(tx, {
             snapshot: senderSnapshot,
             conversationId: context.id,
@@ -286,6 +296,13 @@ export class OutboundSendFenceService {
       // The transaction has rolled back both permit and context before suppression.
       if (error instanceof ProductContextAdmissionError)
         return { kind: "suppressed", reason: "product-context-conflict" };
+      if (input.scheduledFollowUp)
+        logger.error("recovery.follow_up.prepared_sql_permit_failed", {
+          recoveryId: input.recoveryId,
+          attemptId: input.scheduledFollowUp.attemptId,
+          messageId: input.messageId,
+          sourceError: initialOutreachDiagnostic(error),
+        });
       if (input.followUpRetry)
         logger.error("recovery.delivery_retry.follow_up_sql_permit_failed", {
           shopId: input.shopId,

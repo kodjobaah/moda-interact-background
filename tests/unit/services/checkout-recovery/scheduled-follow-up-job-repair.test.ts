@@ -17,6 +17,10 @@ vi.mock(
   "../../../../src/services/checkout-recovery/recovery-recipient-suppression-admission.service.js",
   () => ({ recoveryRecipientSuppressionAdmissionService: {} }),
 );
+vi.mock(
+  "../../../../src/services/recovery-allowance/prepared-scheduled-follow-up.js",
+  () => ({ isPreparedScheduledFollowUpRepairable: vi.fn() }),
+);
 import { ScheduledFollowUpJobRepair } from "../../../../src/services/checkout-recovery/scheduled-follow-up-job-repair.js";
 
 const now = new Date("2026-12-05T01:00:00Z");
@@ -42,6 +46,7 @@ function harness() {
   };
   const log = { error: vi.fn() };
   const recipientWindow = vi.fn().mockResolvedValue({ kind: "ready" });
+  const preparedProof = vi.fn().mockResolvedValue(true);
   const service = new ScheduledFollowUpJobRepair(
     db as never,
     queue,
@@ -50,6 +55,7 @@ function harness() {
     suppression,
     log,
     recipientWindow,
+    preparedProof,
   );
   return {
     db,
@@ -59,6 +65,7 @@ function harness() {
     suppression,
     log,
     recipientWindow,
+    preparedProof,
     service,
   };
 }
@@ -76,6 +83,7 @@ describe("Durable scheduled follow-up discovery", () => {
       { checkoutRecoveryId: candidate.recoveryId, sequence: 2 },
       candidate.followUpDueAt,
     );
+    expect(h.preparedProof).not.toHaveBeenCalled();
     const sql = h.db.$queryRaw.mock.calls[0]![0].join(" ");
     for (const condition of [
       "'WAITING_FOR_RESPONSE','NO_RESPONSE'",
@@ -88,6 +96,40 @@ describe("Durable scheduled follow-up discovery", () => {
     ])
       expect(sql).toContain(condition);
   });
+
+  it.each([true, false])(
+    "requires exact prepared evidence before repairing a job (%s)",
+    async (proven) => {
+      const h = harness();
+      h.db.$queryRaw.mockResolvedValue([
+        {
+          ...candidate,
+          preparedAttemptId: "attempt-2",
+          conversationId: "conversation-1",
+          controlRevision: 3,
+        },
+      ]);
+      h.preparedProof.mockResolvedValue(proven);
+      expect(await h.service.runPage(input)).toMatchObject({
+        scanned: 1,
+        scheduled: proven ? 1 : 0,
+        skipped: proven ? 0 : 1,
+      });
+      expect(h.preparedProof).toHaveBeenCalledWith(
+        {
+          shopId: candidate.shopId,
+          recoveryId: candidate.recoveryId,
+          recipient: candidate.recipient,
+          conversationId: "conversation-1",
+          attemptId: "attempt-2",
+          expectedControlRevision: 3,
+        },
+        h.db,
+        now,
+      );
+      expect(h.queue.repairScheduled).toHaveBeenCalledTimes(proven ? 1 : 0);
+    },
+  );
 
   it.each([
     "expiry",

@@ -30,7 +30,7 @@ export const recoveryOutreachFollowUpService = {
     });
     return jobId;
   },
-  /** Only called after durable pre-message eligibility discovery. Retain live
+  /** Only called after durable follow-up eligibility discovery. Retain live
    * jobs, never re-open a completed job or change its persisted payload. */
   async repairScheduled(
     input: RecoveryOutreachFollowUpJob,
