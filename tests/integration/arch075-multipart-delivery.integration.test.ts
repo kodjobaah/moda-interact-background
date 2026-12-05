@@ -18,6 +18,7 @@ import {
   type FrozenMultipart,
 } from "../../src/services/recovery-multipart/frozen.js";
 import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
+import type { StoredRecoveryConsentReader } from "../../src/services/recovery-conversation/recovery-stored-consent.service.js";
 import { recoveryRuntimeEligibility } from "../../src/services/recovery-conversation/recovery-runtime-eligibility.service.js";
 import { OutboundAdmissionReservationService } from "../../src/services/outbound-whatsapp-admission/outbound-admission-reservation.service.js";
 import {
@@ -475,7 +476,7 @@ async function fixture(
     };
     const schedule = vi.fn(async () => {});
     const consent = {
-      preflight: vi.fn(async () => ({
+      preflight: vi.fn<StoredRecoveryConsentReader["preflight"]>(async () => ({
         kind: "allowed" as const,
         snapshot: {
           customerPhoneId: phone.id,
@@ -541,6 +542,7 @@ async function fixture(
       source,
       provider,
       schedule,
+      consent,
       list,
       root,
       status,
@@ -974,11 +976,12 @@ suite("ARCH075 real PostgreSQL ordered delivery engine", () => {
       await f.close();
     }
   }, 120000);
-  it("policy row replacement after accepted logo refuses unsent tail without rewriting accepted prefix", async () => {
+  it("continues a delivered logo prefix after media policy replacement", async () => {
     const f = await fixture("policy-recreated", "AGENT", true, true);
     try {
-      await f.engine.continue(f.source.messageId);
+      expect(await f.engine.continue(f.source.messageId)).toBe("acknowledged");
       await f.status(0);
+      const deliveredLogo = (await f.list())[0]!;
       await f.db.platformConfiguration.delete({
         where: { id: f.source.policyRef!.id },
       });
@@ -994,16 +997,36 @@ suite("ARCH075 real PostgreSQL ordered delivery engine", () => {
         },
       });
       try {
-        expect(await f.engine.continue(f.source.messageId)).toBe("cancelled");
-        expect(f.provider.sendWhatsAppImage).toHaveBeenCalledTimes(1);
-        expect((await f.list()).map((p) => p.state)).toEqual([
-          "DELIVERED",
-          "CANCELLED",
-          "CANCELLED",
-        ]);
+        expect(await f.engine.continue(f.source.messageId)).toBe(
+          "acknowledged",
+        );
+        expect(f.provider.sendWhatsAppImage).toHaveBeenCalledTimes(2);
+        await f.status(1);
+        expect(await f.engine.continue(f.source.messageId)).toBe(
+          "acknowledged",
+        );
+        await f.engine.continue(f.source.messageId);
+        expect(f.provider.sendWhatsAppImage).toHaveBeenCalledTimes(2);
+        expect(f.provider.sendWhatsAppText).toHaveBeenCalledExactlyOnceWith({
+          to: f.source.recipient,
+          text: f.source.plan.parts[2]!.plan.body,
+          expectedSender: f.source.sender,
+        });
+        expect((await f.list())[0]).toMatchObject({
+          state: "DELIVERED",
+          payloadDigest: deliveredLogo.payloadDigest,
+          providerDispatchKey: deliveredLogo.providerDispatchKey,
+          providerDispatchAdmittedAt: deliveredLogo.providerDispatchAdmittedAt,
+          providerMessageId: deliveredLogo.providerMessageId,
+          deliveredAt: deliveredLogo.deliveredAt,
+        });
+        expect((await f.root()).status).toBe("SENT");
         expect(
           await f.db.usageEvent.count({
-            where: { sourceId: f.source.messageId },
+            where: {
+              sourceId: f.source.messageId,
+              metric: "OUTBOUND_AUTOMATED_MESSAGE",
+            },
           }),
         ).toBe(1);
       } finally {
@@ -1011,6 +1034,60 @@ suite("ARCH075 real PostgreSQL ordered delivery engine", () => {
           where: { id: replacement.id },
         });
       }
+    } finally {
+      await f.close();
+    }
+  }, 120000);
+
+  it("holds the answer when consent cannot be refreshed, then sends it once", async () => {
+    const f = await fixture("consent-temporarily-unavailable");
+    try {
+      expect(await f.engine.continue(f.source.messageId)).toBe("acknowledged");
+      await f.status(0);
+      f.consent.preflight.mockResolvedValueOnce({
+        kind: "denied",
+        reason: "stored-consent-unavailable",
+      });
+      expect(await f.engine.continue(f.source.messageId)).toBe("waiting");
+      expect((await f.list()).map((part) => part.state)).toEqual([
+        "DELIVERED",
+        "PREPARED",
+      ]);
+      expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
+      f.schedule.mockClear();
+      await f.engine.repair();
+      expect(f.schedule).toHaveBeenCalledWith(f.source.messageId);
+      expect(await f.engine.continue(f.source.messageId)).toBe("acknowledged");
+      await f.engine.continue(f.source.messageId);
+      expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(2);
+      expect((await f.root()).status).toBe("SENT");
+    } finally {
+      await f.close();
+    }
+  }, 120000);
+
+  it("leaves a stale unsent logo unadmitted and cancels at the frozen deadline", async () => {
+    const f = await fixture("stale-unsent-logo", "AGENT", false, true);
+    try {
+      await f.db.platformConfiguration.delete({
+        where: { id: f.source.policyRef!.id },
+      });
+      expect(await f.engine.continue(f.source.messageId)).toBe("waiting");
+      expect((await f.list()).map((part) => part.state)).toEqual([
+        "PREPARED",
+        "PREPARED",
+      ]);
+      expect((await f.root()).providerDispatchKey).toBeNull();
+      f.advance(
+        Date.parse(f.source.deadlineAt) - Date.parse(f.source.frozenAt) + 1,
+      );
+      expect(await f.engine.continue(f.source.messageId)).toBe("cancelled");
+      expect((await f.list()).map((part) => part.state)).toEqual([
+        "CANCELLED",
+        "CANCELLED",
+      ]);
+      expect(f.provider.sendWhatsAppImage).not.toHaveBeenCalled();
+      expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
     } finally {
       await f.close();
     }

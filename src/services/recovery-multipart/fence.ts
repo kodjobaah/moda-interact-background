@@ -224,25 +224,26 @@ export async function admitMultipartPart(
   if (!assessment)
     return { kind: "suppressed", reason: "moderation_content_stale" };
   const plan = source.plan.parts[index]!.plan;
-  for (const component of source.plan.parts)
-    if (
-      !(component.plan.kind === "COMPOSITE_IMAGE"
-        ? source.recoveryShopHeader.schemaVersion === 2 &&
-          (await currentCompositeMatches(
-            tx,
-            source.compositeReceipt,
-            source.recoveryShopHeader,
-            source.policyRef,
-            source.receipt.firstPair,
-          ))
-        : await currentBrandPlanMatches(
-            tx,
-            component.plan,
-            context.shopId,
-            source.policyRef ?? undefined,
-          ))
-    )
-      return { kind: "suppressed", reason: "brand-media-stale" };
+  // The stored manifest still authenticates every component. Only the
+  // component about to cross the provider boundary needs live media evidence.
+  if (
+    !(plan.kind === "COMPOSITE_IMAGE"
+      ? source.recoveryShopHeader.schemaVersion === 2 &&
+        (await currentCompositeMatches(
+          tx,
+          source.compositeReceipt,
+          source.recoveryShopHeader,
+          source.policyRef,
+          source.receipt.firstPair,
+        ))
+      : await currentBrandPlanMatches(
+          tx,
+          plan,
+          context.shopId,
+          source.policyRef ?? undefined,
+        ))
+  )
+    return { kind: "suppressed", reason: "brand-media-stale" };
   const rootKey =
     source.actor === "HUMAN"
       ? `arch040-human-${sha256(source.command!.id)}`

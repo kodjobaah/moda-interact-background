@@ -43,6 +43,17 @@ const logger = createLogger({
   serviceName: "moda-messaging-worker",
   environment: resolveDeploymentEnvironmentName(),
 });
+// The existing repair scan revisits these pre-permit refusals until the
+// frozen deadline. Authority changes and provider outcomes are terminal here.
+const retryableMultipartPermitReasons = new Set([
+  "brand-media-stale",
+  "durable-eligibility-unavailable",
+  "recipient-suppressed",
+  "sender-assignment-unavailable",
+  "stored-consent-unavailable",
+  "subscription-frozen",
+  "sync-error",
+]);
 type Part = {
   id: string;
   messageId: string;
@@ -267,6 +278,7 @@ export class RecoveryMultipartDeliveryEngine {
       purpose: "multipart-reply",
     });
     if (consent.kind !== "allowed") {
+      if (consent.reason === "stored-consent-unavailable") return "waiting";
       await this.cancelTail(source, "multipart_consent_refused");
       return "cancelled";
     }
@@ -305,9 +317,9 @@ export class RecoveryMultipartDeliveryEngine {
         permit.reason === "moderation_content_stale" &&
         (await this.moderationMayProgress(source))
       ) {
-        // A restart can leave an immutable AGENT group before whole-message
-        // moderation. Use its exact root body; the next permit still requires ALLOW.
-        if (source.actor === "AGENT" && part.ordinal === 0) {
+        // A restart or policy change can leave a prepared part without a
+        // current ALLOW. Assess the immutable root body before retrying.
+        if (source.actor === "AGENT") {
           const decision = await this.moderation.assessText({
             subject: { kind: "AGENT_MESSAGE", messageId },
             shopId: source.receipt.shopId,
@@ -341,6 +353,7 @@ export class RecoveryMultipartDeliveryEngine {
         ordinal: part.ordinal,
         reason: permit.reason,
       });
+      if (retryableMultipartPermitReasons.has(permit.reason)) return "waiting";
       await this.cancelTail(source, "multipart_authority_refused");
       return "cancelled";
     }
