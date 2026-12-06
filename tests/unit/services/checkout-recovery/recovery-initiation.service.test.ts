@@ -53,6 +53,8 @@ const mocks = vi.hoisted(() => ({
     getOrCreate: vi.fn(),
     markStatus: vi.fn(),
     markInitialFailureIfOpen: vi.fn(),
+    recheckDisabledInitialRecovery: vi.fn().mockResolvedValue(null),
+    recordInitialPreparationDenial: vi.fn().mockResolvedValue({ count: 0 }),
     markWaitingAfterConfirmedSend: vi.fn(),
   },
   initialOutreachFinalizer: { finalizeConfirmedInitial: vi.fn() },

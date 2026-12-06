@@ -814,6 +814,30 @@ export class RecoveryInitiationService {
       outreachAttemptId: attempt.id,
       customerFirstName: event.customer.firstName,
     });
+    if (
+      selected.kind === "unavailable" &&
+      selected.reason === "OUTREACH_EVALUATION_DENIED"
+    ) {
+      const recheck =
+        await recoveryOutreachAttemptService.recheckDisabledInitialRecovery({
+          shopId: recovery.shopId,
+          recoveryId: recovery.id,
+          outreachAttemptId: attempt.id,
+        });
+      if (recheck === "discarded") return recovery;
+      if (recheck) throw recheck;
+    }
+    if (
+      selected.kind === "prepared" ||
+      selected.reason === "OUTREACH_EVALUATION_DENIED"
+    ) {
+      await recoveryOutreachAttemptService.recordInitialPreparationDenial({
+        shopId: recovery.shopId,
+        recoveryId: recovery.id,
+        outreachAttemptId: attempt.id,
+        denied: selected.kind !== "prepared",
+      });
+    }
     if (selected.kind !== "prepared") {
       if (isRecoverableInitialPreparation(selected.reason)) {
         throw await configuredInitialPreparationDeferral(selected.reason);

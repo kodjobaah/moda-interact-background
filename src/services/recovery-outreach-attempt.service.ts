@@ -4,6 +4,12 @@ import {
   RecoveryOutreachTrigger,
 } from "@prisma/client";
 import prisma from "../lib/db.js";
+import {
+  CHECKOUT_RECOVERY_DISABLED,
+  CHECKOUT_RECOVERY_RECHECK_EXHAUSTED,
+  InitialPreparationDeferred,
+} from "../domain/initial-preparation-deferral.js";
+import { readDeliveryContinuityPolicy } from "./platform-configuration/consumers.js";
 import type { RecoveryPolicySnapshot } from "./recovery-policy.service.js";
 import {
   originalOutreachTrigger,
@@ -142,6 +148,210 @@ export class RecoveryOutreachAttemptService {
         status: RecoveryOutreachStatus.FAILED,
         failureCode: input.reason,
       },
+    });
+  }
+
+  /** Preserve the preparation outcome without changing eligibility for a later checkout event. */
+  async recordInitialPreparationDenial(input: {
+    shopId: string;
+    recoveryId: string;
+    outreachAttemptId: string;
+    denied: boolean;
+  }) {
+    const code = "OUTREACH_EVALUATION_DENIED";
+    return this.requireAttemptModel().updateMany({
+      where: {
+        id: input.outreachAttemptId,
+        checkoutRecoveryId: input.recoveryId,
+        checkoutRecovery: { shopId: input.shopId },
+        sequence: 1,
+        trigger: RecoveryOutreachTrigger.INITIAL,
+        status: {
+          in: [
+            RecoveryOutreachStatus.PENDING,
+            RecoveryOutreachStatus.CAPACITY_BLOCKED,
+          ],
+        },
+        outboundMessageId: null,
+        sentAt: null,
+        closedAt: null,
+        failureCode: input.denied
+          ? null
+          : { in: [code, CHECKOUT_RECOVERY_DISABLED] },
+      },
+      data: { failureCode: input.denied ? code : null },
+    });
+  }
+
+  /** Spend the preparation allowance only when the merchant opt-in is
+   * confirmed off. A denial for any other reason keeps its existing handling. */
+  async recheckDisabledInitialRecovery(input: {
+    shopId: string;
+    recoveryId: string;
+    outreachAttemptId: string;
+  }): Promise<InitialPreparationDeferred | "discarded" | null> {
+    const { initialPreparationRetryDelayMs: delay } =
+      await readDeliveryContinuityPolicy();
+    return this.database.$transaction(async (tx) => {
+      // Preference saves take the shop lock. Serialize the final check and
+      // cancellation with those saves and with concurrent recovery writers.
+      const shop = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM commerce."Shop"
+        WHERE id = ${input.shopId} AND status = 'ACTIVE'
+        FOR UPDATE`;
+      if (!shop.length) return null;
+      const recovery = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM commerce."CheckoutRecovery"
+        WHERE id = ${input.recoveryId} AND "shopId" = ${input.shopId}
+          AND status = 'DETECTED' AND "messageSentAt" IS NULL
+          AND "completedAt" IS NULL AND "expiredAt" IS NULL
+        FOR UPDATE`;
+      if (!recovery.length) return null;
+      const subscription = await tx.subscription.findUnique({
+        where: { shopId: input.shopId },
+        select: {
+          status: true,
+          plan: {
+            select: {
+              active: true,
+              features: {
+                where: { feature: { key: "checkout_recovery" } },
+                select: {
+                  featureId: true,
+                  enabled: true,
+                  feature: {
+                    select: {
+                      active: true,
+                      activationMode: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      const mapping = subscription?.plan?.features[0];
+      if (
+        !subscription ||
+        !["ACTIVE", "TRIALING"].includes(subscription.status) ||
+        !subscription.plan?.active ||
+        subscription.plan.features.length !== 1 ||
+        !mapping?.enabled ||
+        !mapping.feature.active ||
+        mapping.feature.activationMode !== "MERCHANT_OPT_IN"
+      )
+        return null;
+      const preference = await tx.shopFeaturePreference.findUnique({
+        where: {
+          shopId_featureId: {
+            shopId: input.shopId,
+            featureId: mapping.featureId,
+          },
+        },
+        select: { enabled: true },
+      });
+      if (preference?.enabled) return null;
+      const scope = {
+        id: input.outreachAttemptId,
+        checkoutRecoveryId: input.recoveryId,
+        sequence: 1,
+        trigger: RecoveryOutreachTrigger.INITIAL,
+        status: RecoveryOutreachStatus.PENDING,
+        outboundMessageId: null,
+        sentAt: null,
+        closedAt: null,
+        OR: [
+          { failureCode: null },
+          {
+            failureCode: {
+              in: ["OUTREACH_EVALUATION_DENIED", CHECKOUT_RECOVERY_DISABLED],
+            },
+          },
+        ],
+      };
+      const marked = await tx.recoveryOutreachAttempt.updateMany({
+        where: scope,
+        data: { failureCode: CHECKOUT_RECOVERY_DISABLED },
+      });
+      if (!marked.count) return null;
+      const history = {
+        checkoutRecoveryId: input.recoveryId,
+        source: "initial-preparation",
+      };
+      const deferredHistory = {
+        ...history,
+        reason: CHECKOUT_RECOVERY_DISABLED,
+      };
+      const now = new Date();
+      const last = await tx.checkoutRecoveryStatusHistory.findFirst({
+        where: deferredHistory,
+        orderBy: { occurredAt: "desc" },
+        select: { metadata: true },
+      });
+      const previousDue =
+        last?.metadata &&
+        typeof last.metadata === "object" &&
+        "dueAtMs" in last.metadata &&
+        typeof last.metadata.dueAtMs === "number"
+          ? last.metadata.dueAtMs
+          : null;
+      if (previousDue && previousDue > now.getTime()) {
+        return new InitialPreparationDeferred(
+          CHECKOUT_RECOVERY_DISABLED,
+          previousDue - now.getTime(),
+          now,
+        );
+      }
+      const config = await tx.backgroundRuntimeConfig.findUniqueOrThrow({
+        where: { id: "default" },
+        select: { recoveryDeliveryMaxRetries: true },
+      });
+      const priorDeferrals = await tx.checkoutRecoveryStatusHistory.count({
+        where: deferredHistory,
+      });
+      if (priorDeferrals >= config.recoveryDeliveryMaxRetries) {
+        await tx.recoveryOutreachAttempt.updateMany({
+          where: scope,
+          data: {
+            status: "CANCELLED",
+            failureCode: CHECKOUT_RECOVERY_RECHECK_EXHAUSTED,
+            closedAt: now,
+          },
+        });
+        await tx.checkoutRecovery.update({
+          where: { id: input.recoveryId },
+          data: {
+            status: "CANCELLED",
+            expiredAt: now,
+            admissionBlockedAt: null,
+            admissionBlockReason: null,
+          },
+        });
+        await tx.checkoutRecoveryStatusHistory.create({
+          data: {
+            ...history,
+            fromStatus: "DETECTED",
+            toStatus: "CANCELLED",
+            reason: CHECKOUT_RECOVERY_RECHECK_EXHAUSTED,
+          },
+        });
+        return "discarded";
+      }
+      const deferred = new InitialPreparationDeferred(
+        CHECKOUT_RECOVERY_DISABLED,
+        delay,
+        now,
+      );
+      await tx.checkoutRecoveryStatusHistory.create({
+        data: {
+          ...deferredHistory,
+          fromStatus: "DETECTED",
+          toStatus: "DETECTED",
+          metadata: { dueAtMs: deferred.dueAtMs },
+        },
+      });
+      return deferred;
     });
   }
 

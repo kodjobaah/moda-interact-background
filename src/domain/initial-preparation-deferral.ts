@@ -1,3 +1,7 @@
+export const CHECKOUT_RECOVERY_DISABLED = "CHECKOUT_RECOVERY_DISABLED";
+export const CHECKOUT_RECOVERY_RECHECK_EXHAUSTED =
+  "CHECKOUT_RECOVERY_RECHECK_EXHAUSTED";
+
 /** An expected pre-provider scheduling outcome, not a provider retry.
  * Only known recoverable preparation failures are eligible. Identity,
  * consent, checkout expiry and provider-outcome conflicts are not included.
@@ -76,6 +80,7 @@ export function isOriginalInitialPreparationOutcome(
 
 const RECOVERABLE_PREPARATION_REASONS = new Set<string>([
   ...INITIAL_TEMPLATE_PERMIT_DEFERRALS,
+  CHECKOUT_RECOVERY_DISABLED,
   INITIAL_MODERATION_DEFERRAL,
   "OFFER_SOURCE_CHANGED_BEFORE_PERMIT",
   "INITIAL_EVALUATION_MISSING",

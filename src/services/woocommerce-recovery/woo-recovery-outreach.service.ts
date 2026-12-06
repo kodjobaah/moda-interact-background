@@ -161,7 +161,7 @@ export interface WooOutreachDependencies {
       policy?: RecoveryPolicySnapshot,
     ): Promise<
       | { kind: "selected"; template: WooMarketingTemplate }
-      | { kind: "unavailable"; reason: string }
+      | { kind: "unavailable"; reason: string; dueAtMs?: number }
     >;
     validateAdmission(
       token: CurrentOutreachOfferAdmissionToken,
@@ -680,7 +680,11 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             selected.kind === "unavailable" &&
             isRecoverableInitialPreparation(selected.reason)
           ) {
-            return this.deferPreparation(state, selected.reason);
+            return this.deferPreparation(
+              state,
+              selected.reason,
+              selected.dueAtMs,
+            );
           }
           if (
             selected.kind !== "selected" ||
@@ -1214,13 +1218,15 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
   private async deferPreparation(
     state: RunState,
     reason: string,
+    dueAtMs?: number,
   ): Promise<WooOutreachDispatchOutcome> {
-    const deferred = await configuredInitialPreparationDeferral(reason);
+    const nextDueAtMs =
+      dueAtMs ?? (await configuredInitialPreparationDeferral(reason)).dueAtMs;
     this.logOutcome(state, "preparation-deferred", reason);
     return {
       kind: "preparation-deferred",
       reason,
-      dueAtMs: deferred.dueAtMs,
+      dueAtMs: nextDueAtMs,
     };
   }
 

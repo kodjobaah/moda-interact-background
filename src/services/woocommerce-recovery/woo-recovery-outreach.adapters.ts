@@ -138,6 +138,43 @@ export function createWooRecoveryOutreachService(input: {
           policy: policy ?? (await recoveryPolicyService.resolve(shopId)),
           conversationLanguageTag: conversation?.languageTag ?? null,
         });
+        if (
+          selected.kind === "unavailable" &&
+          selected.reason === "OUTREACH_EVALUATION_DENIED"
+        ) {
+          const recheck =
+            await recoveryOutreachAttemptService.recheckDisabledInitialRecovery(
+              {
+                shopId,
+                recoveryId,
+                outreachAttemptId: attemptId,
+              },
+            );
+          if (recheck === "discarded") {
+            return {
+              kind: "unavailable" as const,
+              reason: "CHECKOUT_RECOVERY_RECHECK_EXHAUSTED",
+            };
+          }
+          if (recheck) {
+            return {
+              kind: "unavailable" as const,
+              reason: recheck.reason,
+              dueAtMs: recheck.dueAtMs,
+            };
+          }
+        }
+        if (
+          selected.kind === "prepared" ||
+          selected.reason === "OUTREACH_EVALUATION_DENIED"
+        ) {
+          await recoveryOutreachAttemptService.recordInitialPreparationDenial({
+            shopId,
+            recoveryId,
+            outreachAttemptId: attemptId,
+            denied: selected.kind !== "prepared",
+          });
+        }
         if (selected.kind !== "prepared") {
           return { kind: "unavailable" as const, reason: selected.reason };
         }
