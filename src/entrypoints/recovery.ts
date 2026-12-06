@@ -20,6 +20,10 @@ import { ScheduledFollowUpRetryReconciliationService } from "../services/recover
 import { retryWorkerEnabled } from "../services/recovery-delivery-retry/sweep.js";
 import { checkoutRecoveryExpiryService } from "../services/checkout-recovery-expiry.service.js";
 import {
+  ShopifyWebhookReplay,
+  shopifyWebhookReplayQueues,
+} from "../events/shopify-webhook-replay.js";
+import {
   WooCouponDispatcherService,
   WOO_COUPON_SYNC_QUEUE_NAME,
 } from "../services/woo-coupon-dispatcher.service.js";
@@ -99,6 +103,13 @@ void startReadyWorkerProcess({
     const { ScheduledFollowUpJobRepair } =
       await import("../services/checkout-recovery/scheduled-follow-up-job-repair.js");
     const followUpJobRepair = new ScheduledFollowUpJobRepair();
+    const shopifyReplayQueues = shopifyWebhookReplayQueues.map(
+      (name) => new Queue<unknown>(name, { connection: connectionRedis }),
+    );
+    const shopifyWebhookReplay = new ShopifyWebhookReplay(
+      shopifyReplayQueues,
+      wooDispatchLogger,
+    );
     let followUpFundingCursor: string | undefined;
     const stopRepairScheduler = await startDynamicLeasedScheduler({
       config: backgroundRuntimeConfigService,
@@ -109,6 +120,9 @@ void startReadyWorkerProcess({
       getIntervalMs: (runtimeConfig) =>
         runtimeConfig.recoveryRepairIntervalSeconds * 1000,
       run: async (runtimeConfig) => {
+        await shopifyWebhookReplay.runPage(
+          runtimeConfig.recoveryRepairShopBatchSize,
+        );
         // Same leased repair cycle, no additional scheduler or queue. A failed
         // discovery pass must not prevent the existing funding cleanup.
         try {
@@ -241,6 +255,7 @@ void startReadyWorkerProcess({
           );
           const queueResults = await Promise.allSettled([
             wooCouponSyncQueue.close(),
+            ...shopifyReplayQueues.map((queue) => queue.close()),
           ]);
           const connectionResults = await Promise.allSettled(
             closeWorkerResources.map((close) => close()),

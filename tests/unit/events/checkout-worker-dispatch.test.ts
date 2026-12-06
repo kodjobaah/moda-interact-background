@@ -1,3 +1,6 @@
+import type { Queue } from "bullmq";
+import { createShopifyWebhookJobId } from "@modainteract/moda-interact-shared/shopify/node";
+import { ShopifyWebhookReplay } from "../../../src/events/shopify-webhook-replay.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SHOPIFY_WEBHOOK_QUEUE_CONTRACTS } from "@modainteract/moda-interact-shared/shopify";
 import {
@@ -132,5 +135,58 @@ describe("checkout-events queue routing", () => {
     ).rejects.toThrow("Unknown checkout-events queue job name");
     expect(consentSync).not.toHaveBeenCalled();
     expect(checkoutCreated).not.toHaveBeenCalled();
+  });
+});
+
+describe("Shopify checkout webhook replay", () => {
+  it("rechecks persisted attempts and event identity before retrying the original job", async () => {
+    const { queueName, jobName } =
+      SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.CHECKOUT_EVENTS;
+    const { shopId } = checkout.tenant;
+    const id = `${shopId}--${createShopifyWebhookJobId(shopId, checkout.deliveryId)}`;
+    const original = {
+      id,
+      name: jobName,
+      data: checkout,
+      opts: { attempts: 3, removeOnFail: false },
+      attemptsMade: 3,
+      attemptsStarted: 3,
+    };
+    const retry = vi.fn(async () => undefined);
+    const getState = vi.fn(async () => "failed");
+    const getJob = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...original,
+        attemptsMade: 4,
+        attemptsStarted: 4,
+        getState,
+        retry,
+      })
+      .mockResolvedValueOnce({ ...original, getState, retry });
+    const getJobs = vi
+      .fn()
+      .mockResolvedValue([
+        { ...original, id: "wrong-shop--job" },
+        {
+          ...original,
+          name: SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.WHATSAPP_CONSENT_SYNC.jobName,
+        },
+        original,
+      ]);
+    const queue = { name: queueName, getJobs, getJob } as Pick<
+      Queue<unknown>,
+      "name" | "getJobs" | "getJob"
+    >;
+    const logger = { info: vi.fn(), error: vi.fn() };
+    const replay = new ShopifyWebhookReplay([queue], logger);
+
+    await replay.runPage(10);
+    expect(getJob).toHaveBeenCalledExactlyOnceWith(id);
+    expect(retry).not.toHaveBeenCalled();
+    await replay.runPage(10);
+    expect(getJob).toHaveBeenCalledTimes(2);
+    expect(retry).toHaveBeenCalledExactlyOnceWith("failed");
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });
