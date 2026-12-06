@@ -1,3 +1,15 @@
+import { createHash } from "node:crypto";
+import {
+  safeParseNormalizedWhatsAppStatus,
+  WHATSAPP_PROVIDER_STATUS_SCHEMA_VERSION,
+} from "@modainteract/moda-interact-shared/billing";
+import { safeParseNormalizedWhatsAppInboundMessage } from "@modainteract/moda-interact-shared/whatsapp";
+import {
+  META_TEMPLATE_STATUS_JOB,
+  META_TEMPLATE_STATUS_QUEUE,
+  MetaTemplateStatusObservationV2Schema,
+  formatMetaTemplateStatusJobId,
+} from "@modainteract/moda-interact-shared/whatsapp-template-events";
 import type { Job, Queue } from "bullmq";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
 import {
@@ -20,6 +32,8 @@ export const shopifyWebhookReplayQueues = [
   contracts.ORDER_EVENTS.queueName,
 ] as const;
 
+export const whatsappWebhookReplayQueue = META_TEMPLATE_STATUS_QUEUE;
+
 type ReplayQueue = Pick<Queue<unknown>, "name" | "getJobs" | "getJob">;
 
 type ReplayCandidate = Pick<
@@ -27,17 +41,70 @@ type ReplayCandidate = Pick<
   "id" | "name" | "data" | "opts" | "attemptsMade" | "attemptsStarted"
 >;
 
-function canReplay(job: ReplayCandidate, queueName: string): boolean {
+function isWhatsAppWebhook(
+  job: ReplayCandidate,
+  inboundMaxDelayedRetries: number,
+): boolean {
+  const hash = (input: string) =>
+    createHash("sha256").update(input).digest("hex");
+  switch (job.name) {
+    case "message-received": {
+      // Respect the existing platform retry budget. A delayed inbound attempt
+      // that already started is counted by the exhaustion checks above.
+      if (inboundMaxDelayedRetries < 1) return false;
+      const parsed = safeParseNormalizedWhatsAppInboundMessage(job.data);
+      return (
+        parsed.success && job.id === `wa-${hash(parsed.data.providerMessageId)}`
+      );
+    }
+    case "message-status": {
+      const parsed = safeParseNormalizedWhatsAppStatus(job.data);
+      if (!parsed.success) return false;
+      const event = parsed.data;
+      const identity = `${event.providerAccountId}:${event.providerPhoneNumberId}:${event.providerMessageId}:${event.status}`;
+      const code =
+        event.schemaVersion === WHATSAPP_PROVIDER_STATUS_SCHEMA_VERSION &&
+        event.status === "FAILED"
+          ? event.failure?.providerCode
+          : undefined;
+      return (
+        job.id ===
+        `ws-${hash(code ? `${identity}:failure:${code}` : identity).slice(0, 61)}`
+      );
+    }
+    case META_TEMPLATE_STATUS_JOB: {
+      const parsed = MetaTemplateStatusObservationV2Schema.safeParse(job.data);
+      return (
+        parsed.success &&
+        job.id ===
+          formatMetaTemplateStatusJobId(
+            parsed.data.eventIdentity.slice("meta-template-status:v2:".length),
+          )
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+function canReplay(
+  job: ReplayCandidate,
+  queueName: string,
+  inboundMaxDelayedRetries: number,
+): boolean {
   const attempts = job.opts.attempts;
   if (
     !attempts ||
     job.attemptsMade !== attempts ||
-    job.attemptsStarted !== attempts ||
-    job.opts.removeOnFail !== false
+    job.attemptsStarted !== attempts
   ) {
     return false;
   }
 
+  if (queueName === META_TEMPLATE_STATUS_QUEUE) {
+    return isWhatsAppWebhook(job, inboundMaxDelayedRetries);
+  }
+  if (job.opts.removeOnFail !== false) return false;
   const match = replayableEvents.find(
     ([contract]) =>
       contract.queueName === queueName && contract.jobName === job.name,
@@ -60,7 +127,7 @@ function canReplay(job: ReplayCandidate, queueName: string): boolean {
 }
 
 /** Called by the existing RECOVERY_CAPACITY_REPAIR lease owner. */
-export class ShopifyWebhookReplay {
+export class WebhookReplay {
   private readonly offsets = new Map<string, number>();
 
   constructor(
@@ -68,13 +135,20 @@ export class ShopifyWebhookReplay {
     private readonly logger: Pick<StructuredLogger, "info" | "error">,
   ) {}
 
-  async runPage(limit: number): Promise<void> {
+  async runPage(limit: number, inboundMaxDelayedRetries = 0): Promise<void> {
     await Promise.all(
       this.queues.map(async (queue) => {
+        const provider =
+          queue.name === META_TEMPLATE_STATUS_QUEUE ? "whatsapp" : "shopify";
         try {
-          await this.replayQueuePage(queue, limit);
+          await this.replayQueuePage(
+            queue,
+            limit,
+            inboundMaxDelayedRetries,
+            provider,
+          );
         } catch (error) {
-          this.logger.error("shopify.webhook_replay.page_failed", {
+          this.logger.error(`${provider}.webhook_replay.page_failed`, {
             queue: queue.name,
             error,
           });
@@ -86,6 +160,8 @@ export class ShopifyWebhookReplay {
   private async replayQueuePage(
     queue: ReplayQueue,
     limit: number,
+    inboundMaxDelayedRetries: number,
+    provider: "shopify" | "whatsapp",
   ): Promise<void> {
     const start = this.offsets.get(queue.name) ?? 0;
     const jobs = await queue.getJobs(
@@ -96,12 +172,16 @@ export class ShopifyWebhookReplay {
     );
     let requeued = 0;
     for (const candidate of jobs) {
-      if (!candidate?.id || !canReplay(candidate, queue.name)) continue;
+      if (
+        !candidate?.id ||
+        !canReplay(candidate, queue.name, inboundMaxDelayedRetries)
+      )
+        continue;
       try {
         const job = await queue.getJob(candidate.id);
         if (
           !job ||
-          !canReplay(job, queue.name) ||
+          !canReplay(job, queue.name, inboundMaxDelayedRetries) ||
           (await job.getState()) !== "failed"
         )
           continue;
@@ -110,13 +190,13 @@ export class ShopifyWebhookReplay {
         // for inspection because it has already passed the original budget.
         await job.retry("failed");
         requeued++;
-        this.logger.info("shopify.webhook_replay.requeued", {
+        this.logger.info(`${provider}.webhook_replay.requeued`, {
           queue: queue.name,
           jobId: job.id,
           jobName: job.name,
         });
       } catch (error) {
-        this.logger.error("shopify.webhook_replay.job_failed", {
+        this.logger.error(`${provider}.webhook_replay.job_failed`, {
           queue: queue.name,
           jobId: candidate.id,
           error,

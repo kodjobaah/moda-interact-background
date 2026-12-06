@@ -1,6 +1,6 @@
 import type { Queue } from "bullmq";
 import { createShopifyWebhookJobId } from "@modainteract/moda-interact-shared/shopify/node";
-import { ShopifyWebhookReplay } from "../../../src/events/shopify-webhook-replay.js";
+import { WebhookReplay } from "../../../src/events/webhook-replay.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SHOPIFY_WEBHOOK_QUEUE_CONTRACTS } from "@modainteract/moda-interact-shared/shopify";
 import {
@@ -164,22 +164,20 @@ describe("Shopify checkout webhook replay", () => {
         retry,
       })
       .mockResolvedValueOnce({ ...original, getState, retry });
-    const getJobs = vi
-      .fn()
-      .mockResolvedValue([
-        { ...original, id: "wrong-shop--job" },
-        {
-          ...original,
-          name: SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.WHATSAPP_CONSENT_SYNC.jobName,
-        },
-        original,
-      ]);
+    const getJobs = vi.fn().mockResolvedValue([
+      { ...original, id: "wrong-shop--job" },
+      {
+        ...original,
+        name: SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.WHATSAPP_CONSENT_SYNC.jobName,
+      },
+      original,
+    ]);
     const queue = { name: queueName, getJobs, getJob } as Pick<
       Queue<unknown>,
       "name" | "getJobs" | "getJob"
     >;
     const logger = { info: vi.fn(), error: vi.fn() };
-    const replay = new ShopifyWebhookReplay([queue], logger);
+    const replay = new WebhookReplay([queue], logger);
 
     await replay.runPage(10);
     expect(getJob).toHaveBeenCalledExactlyOnceWith(id);

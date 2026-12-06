@@ -7,7 +7,7 @@ import {
   createShopifyWebhookJobId,
 } from "@modainteract/moda-interact-shared/shopify/node";
 import { SHOPIFY_WEBHOOK_QUEUE_CONTRACTS } from "@modainteract/moda-interact-shared/shopify";
-import { ShopifyWebhookReplay } from "../../src/events/shopify-webhook-replay.js";
+import { WebhookReplay } from "../../src/events/webhook-replay.js";
 
 const redisUrl = process.env.TEST_REDIS_URL;
 const contracts = SHOPIFY_WEBHOOK_QUEUE_CONTRACTS;
@@ -50,7 +50,7 @@ async function withQueue(
   queueName: string,
   run: (
     queue: Queue<unknown>,
-    replay: ShopifyWebhookReplay,
+    replay: WebhookReplay,
     recoverWorker: () => void,
   ) => Promise<void>,
 ): Promise<void> {
@@ -74,7 +74,7 @@ async function withQueue(
   );
   const logger = { info: vi.fn(), error: vi.fn() };
   try {
-    await run(queue, new ShopifyWebhookReplay([queue], logger), () => {
+    await run(queue, new WebhookReplay([queue], logger), () => {
       healthy = true;
     });
     expect(logger.error).not.toHaveBeenCalled();

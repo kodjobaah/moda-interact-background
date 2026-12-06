@@ -20,9 +20,10 @@ import { ScheduledFollowUpRetryReconciliationService } from "../services/recover
 import { retryWorkerEnabled } from "../services/recovery-delivery-retry/sweep.js";
 import { checkoutRecoveryExpiryService } from "../services/checkout-recovery-expiry.service.js";
 import {
-  ShopifyWebhookReplay,
+  WebhookReplay,
   shopifyWebhookReplayQueues,
-} from "../events/shopify-webhook-replay.js";
+  whatsappWebhookReplayQueue,
+} from "../events/webhook-replay.js";
 import {
   WooCouponDispatcherService,
   WOO_COUPON_SYNC_QUEUE_NAME,
@@ -103,11 +104,12 @@ void startReadyWorkerProcess({
     const { ScheduledFollowUpJobRepair } =
       await import("../services/checkout-recovery/scheduled-follow-up-job-repair.js");
     const followUpJobRepair = new ScheduledFollowUpJobRepair();
-    const shopifyReplayQueues = shopifyWebhookReplayQueues.map(
-      (name) => new Queue<unknown>(name, { connection: connectionRedis }),
-    );
-    const shopifyWebhookReplay = new ShopifyWebhookReplay(
-      shopifyReplayQueues,
+    const webhookReplayQueues = [
+      ...shopifyWebhookReplayQueues,
+      whatsappWebhookReplayQueue,
+    ].map((name) => new Queue<unknown>(name, { connection: connectionRedis }));
+    const webhookReplay = new WebhookReplay(
+      webhookReplayQueues,
       wooDispatchLogger,
     );
     let followUpFundingCursor: string | undefined;
@@ -120,22 +122,36 @@ void startReadyWorkerProcess({
       getIntervalMs: (runtimeConfig) =>
         runtimeConfig.recoveryRepairIntervalSeconds * 1000,
       run: async (runtimeConfig) => {
-        await shopifyWebhookReplay.runPage(
-          runtimeConfig.recoveryRepairShopBatchSize,
-        );
         // Same leased repair cycle, no additional scheduler or queue. A failed
         // discovery pass must not prevent the existing funding cleanup.
+        const policy = await readDeliveryContinuityPolicy().catch((error) => {
+          wooDispatchLogger.error(
+            "recovery.delivery_continuity_policy.read_failed",
+            {
+              sourceError: initialOutreachDiagnostic(error),
+            },
+          );
+          return undefined;
+        });
+        await webhookReplay.runPage(
+          runtimeConfig.recoveryRepairShopBatchSize,
+          policy?.inboundReplyMaxDelayedRetries,
+        );
         try {
-          const policy = await readDeliveryContinuityPolicy();
-          const result = await followUpJobRepair.runPage({
-            limit: Math.min(
-              runtimeConfig.recoveryRepairShopBatchSize,
-              policy.scheduledFollowUpRepairBatchSize,
-            ),
-            checkoutRecoveryLifetimeDays:
-              runtimeConfig.checkoutRecoveryLifetimeDays,
-          });
-          wooDispatchLogger.info("recovery.follow_up.job_repair_page", result);
+          if (policy) {
+            const result = await followUpJobRepair.runPage({
+              limit: Math.min(
+                runtimeConfig.recoveryRepairShopBatchSize,
+                policy.scheduledFollowUpRepairBatchSize,
+              ),
+              checkoutRecoveryLifetimeDays:
+                runtimeConfig.checkoutRecoveryLifetimeDays,
+            });
+            wooDispatchLogger.info(
+              "recovery.follow_up.job_repair_page",
+              result,
+            );
+          }
         } catch (error) {
           wooDispatchLogger.error("recovery.follow_up.job_repair_page_failed", {
             sourceError: initialOutreachDiagnostic(error),
@@ -255,7 +271,7 @@ void startReadyWorkerProcess({
           );
           const queueResults = await Promise.allSettled([
             wooCouponSyncQueue.close(),
-            ...shopifyReplayQueues.map((queue) => queue.close()),
+            ...webhookReplayQueues.map((queue) => queue.close()),
           ]);
           const connectionResults = await Promise.allSettled(
             closeWorkerResources.map((close) => close()),
