@@ -973,12 +973,10 @@ async function validatePrePermit(
   }
   setStage("message_evidence");
   if (input.outboundMessageId === null)
-    await assertNoInitialMessageEvidence(
-      tx,
-      input,
-      attempt,
+    await assertNoInitialMessageEvidence(tx, input, attempt, {
       historicalMessageIds,
-    );
+      revalidatingPreparation: true,
+    });
   else {
     await tx.$queryRaw`SELECT "id" FROM "whatsapp"."ConversationMessage" WHERE "id"=${input.outboundMessageId} FOR UPDATE`;
     const message = await readInitialMessage(tx, input.outboundMessageId);

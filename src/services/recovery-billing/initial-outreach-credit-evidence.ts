@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { CHECKOUT_RECOVERY_DISABLED } from "../../domain/initial-preparation-deferral.js";
 import type {
   ExistingInitialOutreachCreditInput,
   InitialOutreachCreditIdentity,
@@ -232,13 +233,24 @@ export async function assertNoInitialMessageEvidence(
   tx: Transaction,
   input: ExistingInitialOutreachCreditInput,
   attempt: InitialAttemptEvidence,
-  historicalMessageIds: readonly string[] = [],
+  options: {
+    historicalMessageIds?: readonly string[];
+    revalidatingPreparation?: boolean;
+  } = {},
 ): Promise<void> {
+  const { historicalMessageIds = [], revalidatingPreparation } = options;
+  // The disabled-setting marker is written before funding and cleared after
+  // preparation succeeds. Only the pre-preparation read may tolerate it.
+  const deferredForSetting =
+    revalidatingPreparation &&
+    attempt.sequence === 1 &&
+    attempt.trigger === "INITIAL" &&
+    attempt.failureCode === CHECKOUT_RECOVERY_DISABLED;
   requireLineage(
     (attempt.status === "PENDING" || attempt.status === "CAPACITY_BLOCKED") &&
       attempt.outboundMessageId === null &&
       attempt.sentAt === null &&
-      attempt.failureCode === null,
+      (attempt.failureCode === null || deferredForSetting === true),
     "initial attempt has existing message or send evidence",
   );
   const [linkedMessage, canonicalUsage, linkedCommand] = await Promise.all([

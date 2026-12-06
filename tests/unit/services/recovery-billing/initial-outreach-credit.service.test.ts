@@ -422,6 +422,48 @@ describe("InitialOutreachCreditService", () => {
     ).rejects.toBe(original);
   });
 
+  it.each([
+    {
+      failureCode: "CHECKOUT_RECOVERY_DISABLED",
+      linked: null,
+      expected: "absent",
+    },
+    {
+      failureCode: "CHECKOUT_RECOVERY_DISABLED",
+      linked: "existing-message",
+      expected: "held",
+    },
+    {
+      failureCode: "CHECKOUT_RECOVERY_RECHECK_EXHAUSTED",
+      linked: null,
+      expected: "held",
+    },
+  ])(
+    "revalidates a preparation hold only when there is no send evidence ($failureCode, $linked)",
+    async ({ failureCode, linked, expected }) => {
+      const tx = transactionForAttempt({
+        recoveryOutreachAttempt: {
+          findUnique: async () => ({
+            ...attemptEvidence(),
+            failureCode,
+            outboundMessageId: linked,
+          }),
+        },
+        usageReservation: { findMany: async () => [] },
+      });
+      const service = new InitialOutreachCreditService(
+        databaseFor(tx) as never,
+        captureLogger([]),
+      );
+      await expect(
+        service.revalidateExistingInitialOutreach({
+          ...input,
+          outboundMessageId: null,
+        }),
+      ).resolves.toMatchObject({ kind: expected });
+    },
+  );
+
   it("rejects null-message absence when attempt evidence is already linked", async () => {
     const records: LogRecord[] = [];
     const attempt = {
