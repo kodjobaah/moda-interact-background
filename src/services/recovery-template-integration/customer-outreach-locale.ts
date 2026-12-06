@@ -84,3 +84,26 @@ export function supportedOutreachLocale(
     return null;
   }
 }
+
+/** Choose the language supplied to the agent before generating a recovery reply. */
+export function recoveryReplyFallbackLocale(
+  conversation: {
+    languageTag: string | null;
+    languageSource: LanguageSource | null;
+  },
+  recipient: string | null | undefined,
+  merchantLanguageTag: string | null | undefined,
+): string {
+  if (
+    conversation.languageSource === "DETECTED" ||
+    conversation.languageSource === null
+  ) {
+    const established = supportedOutreachLocale(conversation.languageTag);
+    if (established) return established;
+  }
+  return (
+    customerOutreachLocale(conversation, recipient) ??
+    supportedOutreachLocale(merchantLanguageTag ?? null) ??
+    "en"
+  );
+}

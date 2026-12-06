@@ -45,7 +45,10 @@ import { renderPreparedWrapper, MAX_WHATSAPP_TEXT_LENGTH } from "./render.js";
 import { chooseSlot, languageChoices, validDefinition } from "./selection.js";
 import { canonicalTag } from "./selection.js";
 import { resolveModaConfigurationLocale } from "@modainteract/moda-interact-shared/internationalization";
-import { customerOutreachLocale } from "../recovery-template-integration/customer-outreach-locale.js";
+import {
+  customerOutreachLocale,
+  supportedOutreachLocale,
+} from "../recovery-template-integration/customer-outreach-locale.js";
 
 const defaultLogger = createLogger({
   serviceName: "moda-messaging-worker",
@@ -269,7 +272,23 @@ export class ConversationWrapperService {
       if (!storedContext)
         return this.refuse("unavailable", "CONVERSATION_UNAVAILABLE", input);
       let context = storedContext;
-      if (input.source === "AI" && input.recoveryLanguageFallbackRecipient) {
+      const replyLanguageTag =
+        input.commercePresentation?.resolvedReplyLanguageTag;
+      if (input.source === "AI" && replyLanguageTag) {
+        if (
+          !supportedOutreachLocale(replyLanguageTag) ||
+          resolveModaConfigurationLocale(replyLanguageTag) !==
+            input.commercePresentation?.verified.locale
+        )
+          return this.refuse("rejected", "INVALID_LANGUAGE", input);
+        context = {
+          ...storedContext,
+          conversationLanguageTag: replyLanguageTag,
+        };
+      } else if (
+        input.source === "AI" &&
+        input.recoveryLanguageFallbackRecipient
+      ) {
         const merchantLocale = resolveModaConfigurationLocale(
           storedContext.merchantLanguageTag,
         );

@@ -242,6 +242,7 @@ export type AssignedVariantRow = Readonly<{
 
 export type ShopSelectionRow = Readonly<{
   domain?: string;
+  platform?: string;
   id: string;
   status: string;
   defaultLanguageTag: string | null;

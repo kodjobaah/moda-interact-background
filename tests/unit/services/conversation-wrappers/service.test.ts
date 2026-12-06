@@ -391,6 +391,37 @@ describe("ARCH-066 single Shared composition boundary", () => {
       await service.renderConversationResponse({ ...input, source: "HUMAN" }),
     ).toEqual({ kind: "unavailable", reason: "NOT_CONFIGURED" });
   });
+  it("uses the language resolved before generation even when the stored language is different", async () => {
+    const { service } = harness([slot("AI")], {
+      ...context,
+      conversationLanguageTag: "en",
+      merchantLanguageTag: "en",
+    });
+    const replyText = "Merci, je peux vous aider.";
+    const request = {
+      ...input,
+      responseBody: replyText,
+      commercePresentation: {
+        ...presentation(replyText),
+        resolvedReplyLanguageTag: "fr",
+      },
+    };
+    expect(await service.renderConversationResponse(request)).toMatchObject({
+      kind: "rendered",
+      languageTag: "fr",
+      body: expect.stringContaining(replyText),
+    });
+    expect(
+      await service.renderConversationResponse({
+        ...request,
+        commercePresentation: {
+          ...request.commercePresentation,
+          resolvedReplyLanguageTag: "de",
+        },
+      }),
+    ).toEqual({ kind: "rejected", reason: "INVALID_LANGUAGE" });
+  });
+
   it("wraps exactly once and replays saved composition without revision reads", async () => {
     const { service, read } = harness([slot("AI")]);
     const typed = { ...input, commercePresentation: presentation(response) };

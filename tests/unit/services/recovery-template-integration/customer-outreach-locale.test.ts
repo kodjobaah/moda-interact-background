@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { customerOutreachLocale } from "../../../../src/services/recovery-template-integration/customer-outreach-locale.js";
+import {
+  customerOutreachLocale,
+  recoveryReplyFallbackLocale,
+} from "../../../../src/services/recovery-template-integration/customer-outreach-locale.js";
 
 describe("proactive outreach language from shopper evidence and phone region", () => {
   it.each([
@@ -32,5 +35,37 @@ describe("proactive outreach language from shopper evidence and phone region", (
         "33612345678",
       ),
     ).toBe("fr");
+  });
+});
+
+describe("recovery reply language before generation", () => {
+  it("prefers the customer's established language to phone region and merchant locale", () => {
+    expect(
+      recoveryReplyFallbackLocale(
+        { languageTag: "es", languageSource: "DETECTED" },
+        "+33612345678",
+        "en",
+      ),
+    ).toBe("es");
+  });
+
+  it("uses phone evidence ahead of a stored merchant default", () => {
+    expect(
+      recoveryReplyFallbackLocale(
+        { languageTag: "en", languageSource: "MERCHANT_DEFAULT" },
+        "+33612345678",
+        "en",
+      ),
+    ).toBe("fr");
+  });
+
+  it("uses the merchant locale or English when the phone region is ambiguous", () => {
+    const stored = { languageTag: null, languageSource: null };
+    expect(recoveryReplyFallbackLocale(stored, "+32470123456", "de-DE")).toBe(
+      "de-DE",
+    );
+    expect(recoveryReplyFallbackLocale(stored, "+32470123456", null)).toBe(
+      "en",
+    );
   });
 });

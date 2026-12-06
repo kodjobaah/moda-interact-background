@@ -40,6 +40,8 @@ export type VerifiedWrapperContext = SharedVerifiedWrapperContext &
 export type CommercePresentationInput = Readonly<{
   envelope: CommerceFinalResponse;
   verified: CommerceVerifiedPresentation;
+  /** Background's language decision for the generated recovery reply. */
+  resolvedReplyLanguageTag?: string;
   verifiedProducts?: ConversationVerifiedProducts;
   deadlineAt?: number;
   signal?: AbortSignal;

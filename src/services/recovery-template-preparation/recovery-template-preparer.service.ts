@@ -175,7 +175,6 @@ export class RecoveryTemplatePreparer {
         shopId: input.shopId,
         senderWabaId: configuredSender,
         purpose,
-        variants: catalogue.variants,
         stage: input.stage,
         offer: input.offerPresentation,
         hasCustomerFirstName: Boolean(input.customerFirstName?.trim()),
@@ -192,19 +191,10 @@ export class RecoveryTemplatePreparer {
         platformFallbackLanguageTag: fallbackLocale,
         logger: this.logger,
       } as const;
-      const select = (headerFormat: "TEXT" | "IMAGE") =>
-        selectRecoveryAssignment({
-          ...selectionInput,
-          headerFormat,
-          checkoutProductHeaderAvailable:
-            input.stage === "INITIAL" && Boolean(input.productImage),
-          outreachCompositeHeaderAvailable: Boolean(input.productImage),
-        });
-      // An explicit merchant selection chooses a format, but does not bypass
-      // the shared tenant, language, greeting, approval or ambiguity checks.
       const requested =
         input.selection?.kind === "EXACT" ? input.selection : undefined;
       const automatic = input.selection === undefined;
+      let variants = catalogue.variants;
       let selectedFormat: "TEXT" | "IMAGE" =
         input.selection?.kind === "TEXT_ONLY" ? "TEXT" : "IMAGE";
       if (requested) {
@@ -238,7 +228,20 @@ export class RecoveryTemplatePreparer {
               : "LEGACY_ASSIGNMENT",
           );
         selectedFormat = format;
+        if (catalogue.shop.platform === "WOOCOMMERCE") {
+          // The merchant has resolved the tie by choosing a unique provider identity.
+          variants = matches;
+        }
       }
+      const select = (headerFormat: "TEXT" | "IMAGE") =>
+        selectRecoveryAssignment({
+          ...selectionInput,
+          variants,
+          headerFormat,
+          checkoutProductHeaderAvailable:
+            input.stage === "INITIAL" && Boolean(input.productImage),
+          outreachCompositeHeaderAvailable: Boolean(input.productImage),
+        });
       let selected = select(selectedFormat);
       let imageSelectionFailure: TemplateUnavailableReason | undefined;
       if (automatic && selected.outcome === "unavailable") {

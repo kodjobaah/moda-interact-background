@@ -29,8 +29,15 @@ import {
   shopVoiceInstruction,
 } from "./product-discovery-instructions.js";
 import { filterMerchantKnowledgeAvailability } from "./merchant-knowledge-availability.js";
-import { conversationLanguageService } from "../services/conversation-language.service.js";
+import {
+  conversationLanguageService,
+  DETECTION_CONFIDENCE_THRESHOLD,
+} from "../services/conversation-language.service.js";
 import { renderStoreReferral } from "./referral.js";
+import {
+  recoveryReplyFallbackLocale,
+  supportedOutreachLocale,
+} from "../services/recovery-template-integration/customer-outreach-locale.js";
 import {
   createLogger,
   type StructuredLogger,
@@ -276,6 +283,7 @@ async function execute(
               id: true,
               domain: true,
               platform: true,
+              defaultLanguageTag: true,
               brand: { select: { brandName: true } },
             },
           },
@@ -752,13 +760,21 @@ async function execute(
       return filterMerchantKnowledgeAvailability(prisma, turn.shopId, names);
     };
     await available();
+    const fallbackLanguageTag = recoveryReplyFallbackLocale(
+      current,
+      context.customer?.phone,
+      recovery.shop.defaultLanguageTag,
+    );
+    // The runner requires a provenance label for its prompt locale. A host
+    // fallback is advisory for this turn and is never stored as a detection.
     const language = {
-      tag: current.languageTag,
+      tag: fallbackLanguageTag,
       source:
-        current.languageSource === "CUSTOMER_EXPLICIT"
-          ? null
-          : (current.languageSource?.toLowerCase().replaceAll("_", "-") ??
-            null),
+        current.languageTag === fallbackLanguageTag &&
+        current.languageSource &&
+        current.languageSource !== "CUSTOMER_EXPLICIT"
+          ? current.languageSource.toLowerCase().replaceAll("_", "-")
+          : "platform-default",
     };
     const modelBridgeIdentifiers = {
       shopId: context.shopId,
@@ -811,6 +827,7 @@ async function execute(
       signal,
       hostInstructions: [
         ...RECOVERY_INSTRUCTIONS,
+        `Use ${fallbackLanguageTag} for this reply. If the latest customer message clearly establishes a language and detection confidence is above ${DETECTION_CONFIDENCE_THRESHOLD * 100}%, use that language and report the detection. Otherwise keep ${fallbackLanguageTag} and leave both detection fields null.`,
         ...finalizationInstructions,
         PRODUCT_DISCOVERY_INSTRUCTION,
         recommendationContext.platformText,
@@ -839,12 +856,7 @@ async function execute(
       },
       currentCustomerMessages,
       history: context.conversation.history ?? [],
-      // Legacy explicit-source rows remain readable, without imposing preference
-      // precedence on recovery. Supply their retained tag as context instead.
-      language:
-        current.languageSource === "CUSTOMER_EXPLICIT"
-          ? { tag: null, source: null }
-          : language,
+      language,
       budgets: {
         deadlineMs: budget.deadlineMs,
         outputTokens: budget.outputTokens,
@@ -1227,18 +1239,15 @@ async function execute(
       conversationLanguageService.evaluateDetectedLanguage({
         recoveryConversation: true,
         message: languageMessage,
-        currentLanguageTag: latest.languageTag,
-        currentLanguageSource: latest.languageSource
-          ? (latest.languageSource.toLowerCase().replaceAll("_", "-") as
-              | "customer-explicit"
-              | "detected"
-              | "shopify"
-              | "merchant-default"
-              | "platform-default")
-          : null,
+        currentLanguageTag: fallbackLanguageTag,
+        currentLanguageSource: "platform-default",
         detectedLanguageTag: envelope.detectedLanguageTag,
         detectedLanguageConfidence: envelope.detectedLanguageConfidence,
       });
+    const replyLanguageTag =
+      supportedOutreachLocale(languageEvaluation.languageTag) ??
+      fallbackLanguageTag;
+    const replyLocale = resolveModaConfigurationLocale(replyLanguageTag);
     const hasDetectionCandidate =
       envelope.detectedLanguageTag !== null ||
       envelope.detectedLanguageConfidence !== null;
@@ -1268,7 +1277,7 @@ async function execute(
       CommerceVerifiedPresentationSchema.parse({
         schemaVersion: 1,
         brandName: recovery.shop.brand?.brandName ?? null,
-        locale: resolveModaConfigurationLocale(languageEvaluation.languageTag),
+        locale: replyLocale,
         storeUrl: recommendationContext.storeUrl,
         disposition: "STANDARD",
         products: [],
@@ -1319,7 +1328,7 @@ async function execute(
         envelope,
         authorizedPairs,
         brandName: recovery.shop.brand?.brandName ?? null,
-        locale: resolveModaConfigurationLocale(languageEvaluation.languageTag),
+        locale: replyLocale,
         storeUrl: recommendationContext.storeUrl,
         assertCurrent: async () => {
           await assertCurrent();
@@ -2367,9 +2376,7 @@ async function execute(
           signal,
           assertCurrent,
         });
-        const locale = resolveModaConfigurationLocale(
-          languageEvaluation.languageTag,
-        );
+        const locale = replyLocale;
         const disposition = selection?.responseDisposition ?? "STANDARD";
         imageProducts.push(...retained.map((item) => item.product));
         presentedRecommendationPairs = retained.map(({ proposal }) => ({
@@ -2488,9 +2495,7 @@ async function execute(
             ...envelope,
             replyText: renderStoreReferral(
               recovery.shop.domain,
-              language,
-              context.conversation.messages,
-              envelope,
+              replyLanguageTag,
             ),
           }
         : envelope;
@@ -2503,6 +2508,7 @@ async function execute(
       commercePresentation: {
         envelope: deliveredEnvelope,
         verified: commerceVerifiedPresentation,
+        resolvedReplyLanguageTag: replyLanguageTag,
         productPairs: presentedRecommendationPairs,
         verifiedProducts: {
           shopId: turn.shopId,

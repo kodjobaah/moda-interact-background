@@ -26,6 +26,7 @@ export class PrismaRecoveryTemplateRepository implements RecoveryTemplateReposit
       select: {
         id: true,
         domain: true,
+        platform: true,
         status: true,
         defaultLanguageTag: true,
       },

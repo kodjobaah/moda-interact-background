@@ -3,6 +3,38 @@ import { hostFixture as f } from "../host.fixture.js";
 
 export function registerLanguageHostTests() {
   describe("Commerce host language signals and referrals", () => {
+    it("supplies the resolved fallback language before generating an uncertain reply", async () => {
+      f.state.languageTag = "en";
+      f.state.languageSource = "MERCHANT_DEFAULT";
+      f.state.checkoutRecovery.shop.defaultLanguageTag = "en";
+      const context = structuredClone(f.context);
+      context.customer = {
+        id: "customer-fixture",
+        firstName: null,
+        phone: "+33612345678",
+      };
+      context.conversation.messages = [{ role: "user", content: "👍" }];
+      let prompted = false;
+      const result = await f.run(async (request) => {
+        prompted ||= request.instructions.some(
+          (instruction) =>
+            instruction.includes("Use fr for this reply") &&
+            instruction.includes("above 80%"),
+        );
+        return f.final();
+      }, context);
+      expect(prompted).toBe(true);
+      expect(result).toMatchObject({
+        detectedLanguageTag: null,
+        detectedLanguageConfidence: null,
+        commercePresentation: {
+          resolvedReplyLanguageTag: "fr",
+          verified: { locale: "fr" },
+        },
+      });
+      expect(result.replyText).toContain("Veuillez contacter");
+    });
+
     it("A1 legacy preference does not block substantive recovery language detection", async () => {
       f.state.languageTag = "fr";
       f.state.languageSource = "CUSTOMER_EXPLICIT";

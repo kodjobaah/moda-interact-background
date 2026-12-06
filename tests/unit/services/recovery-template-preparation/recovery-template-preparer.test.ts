@@ -223,6 +223,7 @@ function setup(
     defaultLanguage?: string | null;
     categoryNames?: Record<string, string | null>;
     shopId?: string;
+    platform?: string;
     domain?: string;
     commonCurrent?: () => Promise<boolean>;
   } = {},
@@ -232,6 +233,7 @@ function setup(
     shop: {
       id: shopId,
       status: "ACTIVE",
+      ...(options.platform ? { platform: options.platform } : {}),
       ...(options.domain ? { domain: options.domain } : {}),
       defaultLanguageTag:
         options.defaultLanguage === undefined ? "en" : options.defaultLanguage,
@@ -2299,6 +2301,50 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
       setup([image, text, { ...text, shopId: "other-shop" }]).service,
       "IDENTITY_MISMATCH",
       exact(text),
+    );
+  });
+
+  it("prepares the exact WooCommerce merchant choice among distinct same-format assignments", async () => {
+    const first = formatFixture("FOLLOW_UP", "TEXT", {
+      name: "first_follow_up",
+    });
+    const second = formatFixture("FOLLOW_UP", "TEXT", {
+      name: "second_follow_up",
+    });
+    const request = input({
+      stage: "FOLLOW_UP",
+      selection: {
+        kind: "EXACT",
+        templateName: second.providerTemplateName,
+        languageCode: second.providerLanguageCode,
+      },
+    });
+    const woo = { platform: "WOOCOMMERCE" };
+    for (const rows of [
+      [first, second],
+      [second, first],
+    ]) {
+      const { service } = setup(rows, woo);
+      expect(await service.prepare(request)).toMatchObject({
+        outcome: "prepared",
+        providerTemplateName: second.providerTemplateName,
+        registrationId: second.metaRegistrationId,
+      });
+      await unavailable(
+        service,
+        "AMBIGUOUS_ASSIGNMENT",
+        input({ stage: "FOLLOW_UP" }),
+      );
+    }
+    await unavailable(
+      setup([first, second, { ...second, id: "duplicate" }], woo).service,
+      "AMBIGUOUS_ASSIGNMENT",
+      request,
+    );
+    await unavailable(
+      setup([second, { ...first, shopId: "another-shop" }], woo).service,
+      "IDENTITY_MISMATCH",
+      request,
     );
   });
 

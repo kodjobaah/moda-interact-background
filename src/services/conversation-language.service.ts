@@ -41,7 +41,7 @@ export type DetectedLanguageEvaluation = ConversationLanguageResolution & {
 };
 
 // Product rule: a detected language must be above 80% confidence.
-const DETECTION_CONFIDENCE_THRESHOLD = 0.8;
+export const DETECTION_CONFIDENCE_THRESHOLD = 0.8;
 
 function normalizeLanguageTag(value: string | null | undefined): string | null {
   if (!value?.trim()) {
