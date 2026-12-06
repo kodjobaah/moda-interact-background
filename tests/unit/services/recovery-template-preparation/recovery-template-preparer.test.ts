@@ -2391,6 +2391,9 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
       expect.objectContaining({
         imageVariantId: image.id,
         imageReason: "MEDIA_NOT_READY",
+        headerFailureStage: "HEADER_BINDING",
+        headerMediaRole: "LOGO",
+        productSourcePresent: false,
         textReason: "NO_APPROVED_ASSIGNMENT",
       }),
     );

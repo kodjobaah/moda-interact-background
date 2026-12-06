@@ -83,10 +83,8 @@ export class RecoveryTemplatePreparer {
     /** Test-injectable allowlist; production derives hosts from Admin publicMedia. */
     private readonly approvedMediaHosts?: MediaApprovedHosts,
     private readonly clock: () => Date = () => new Date(),
-    private readonly logger: Pick<
-      StructuredLogger,
-      "warn" | "error"
-    > = defaultLogger,
+    private readonly logger: Pick<StructuredLogger, "warn" | "error"> &
+      Partial<Pick<StructuredLogger, "info">> = defaultLogger,
     private readonly createProductImageResolver: () => Pick<
       RecoveryProductImageResolver,
       "prepareForBinding"
@@ -324,11 +322,15 @@ export class RecoveryTemplatePreparer {
       let commonLayout:
         import("./recovery-template-common.js").MetaCommonIdentity | undefined;
       let renderedText: string | undefined;
-      let headerAvailabilityFailure = false;
+      let headerFailureStage:
+        | "PRODUCT_SOURCE_MISSING"
+        | "COMPOSITE_PREPARATION"
+        | "HEADER_BINDING"
+        | undefined;
       const prepareSelected = async (
         readyProduct?: PreparedOutreachProductMedia,
       ) => {
-        headerAvailabilityFailure = false;
+        headerFailureStage = undefined;
         let variables = variablesFor(readyProduct);
         outreachComposite = undefined;
         const common = readMetaCommonReference(registration.locale.localeAst);
@@ -370,7 +372,9 @@ export class RecoveryTemplatePreparer {
               )) ?? undefined;
           }
           if (!outreachComposite || !readyProduct) {
-            headerAvailabilityFailure = true;
+            headerFailureStage = input.productImage
+              ? "COMPOSITE_PREPARATION"
+              : "PRODUCT_SOURCE_MISSING";
             throw new BindingUnavailable("MEDIA_NOT_READY");
           }
           variables = variablesFor(readyProduct, outreachComposite);
@@ -406,7 +410,7 @@ export class RecoveryTemplatePreparer {
             registration,
             variables,
             onImageHeaderUnavailable: () => {
-              headerAvailabilityFailure = true;
+              headerFailureStage = "HEADER_BINDING";
             },
           });
           await captureCommon(prepared.components);
@@ -499,9 +503,11 @@ export class RecoveryTemplatePreparer {
               httpsUrl: await variables.imageHeader(role),
             };
         } catch (error) {
-          headerAvailabilityFailure =
+          if (
             error instanceof BindingUnavailable &&
-            error.reason === "MEDIA_NOT_READY";
+            error.reason === "MEDIA_NOT_READY"
+          )
+            headerFailureStage = "HEADER_BINDING";
           throw error;
         }
         const projection = JSON.parse(JSON.stringify(selectedAssignment));
@@ -577,10 +583,27 @@ export class RecoveryTemplatePreparer {
           selectedFormat !== "IMAGE" ||
           !(error instanceof BindingUnavailable) ||
           error.reason !== "MEDIA_NOT_READY" ||
-          !headerAvailabilityFailure
+          !headerFailureStage
         )
           throw error;
-        const imageVariantId = selectedAssignment.variant.id;
+        const imageDiagnostic = {
+          recoveryId: input.productImage?.checkoutRecoveryId,
+          outreachAttemptId:
+            input.productImage?.outreachAttemptId ??
+            input.outreachEvaluation?.runId,
+          stage: input.stage,
+          imageVariantId: selectedAssignment.variant.id,
+          imageRegistrationId: registration.id,
+          imageReason: error.reason,
+          headerFailureStage,
+          headerMediaRole:
+            (
+              registration.parameterBindingsSnapshot as {
+                headerMediaRole?: string;
+              } | null
+            )?.headerMediaRole ?? null,
+          productSourcePresent: Boolean(input.productImage),
+        };
         const textFallback = select("TEXT");
         if (textFallback.outcome !== "selected") {
           this.logger.warn(
@@ -588,8 +611,7 @@ export class RecoveryTemplatePreparer {
             {
               shopId: input.shopId,
               purpose,
-              imageVariantId,
-              imageReason: error.reason,
+              ...imageDiagnostic,
               textReason: textFallback.reason,
             },
           );
@@ -612,8 +634,7 @@ export class RecoveryTemplatePreparer {
         this.logger.warn("recovery_template.prepare.text_fallback_selected", {
           shopId: input.shopId,
           purpose,
-          imageVariantId,
-          imageReason: error.reason,
+          ...imageDiagnostic,
           textVariantId: selectedAssignment.variant.id,
           languageTag: selectedAssignment.canonicalLanguageTag,
         });
@@ -628,6 +649,19 @@ export class RecoveryTemplatePreparer {
           imageReason: imageSelectionFailure,
           textVariantId: selectedAssignment.variant.id,
           languageTag: selectedAssignment.canonicalLanguageTag,
+        });
+      }
+      if (outreachComposite) {
+        const image = (outreachComposite as PreparedOutreachComposite).image;
+        this.logger.info?.("recovery_template.prepare.composite_header_ready", {
+          shopId: input.shopId,
+          recoveryId: image.provenance.checkoutRecoveryId,
+          outreachAttemptId: image.provenance.outreachAttemptId,
+          stage: input.stage,
+          registrationId: registration.id,
+          objectKey: image.objectKey,
+          contentSha256: image.contentSha256,
+          logoIncluded: image.provenance.logo !== null,
         });
       }
       return {
