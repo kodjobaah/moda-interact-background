@@ -29,6 +29,12 @@ const defaultLogger = createLogger({
 
 type FetchImplementation = typeof fetch;
 
+type TemplateResponseContext = {
+  templateName: string;
+  languageCode: string;
+  headerFormat: "IMAGE" | "TEXT" | "NONE";
+};
+
 export type WhatsAppServiceErrorCode =
   | "configuration-missing"
   | "sender-mismatch"
@@ -529,6 +535,11 @@ export class WhatsAppService {
         imageHeader?.link ?? "",
         ...urlButtons.map(({ text }) => text),
       ],
+      {
+        templateName,
+        languageCode,
+        headerFormat: imageHeader ? "IMAGE" : textHeader ? "TEXT" : "NONE",
+      },
     );
     if (!response.ok) {
       this.logProviderFailure("sendWhatsAppTemplate", response, body, [
@@ -561,6 +572,7 @@ export class WhatsAppService {
     operation: string,
     response: Response,
     privateValues: string[],
+    template?: TemplateResponseContext,
   ): Promise<unknown> {
     let text: string;
     try {
@@ -572,6 +584,7 @@ export class WhatsAppService {
         null,
         "UNREADABLE",
         privateValues,
+        template,
       );
       if (response.ok) throw error;
       return null;
@@ -586,13 +599,21 @@ export class WhatsAppService {
         text,
         "TEXT",
         privateValues,
+        template,
       );
       // A 2xx response with invalid JSON remains uncertain; do not make it a
       // definitive provider rejection that could trigger a duplicate send.
       if (response.ok) throw error;
       return text || null;
     }
-    this.logProviderResponse(operation, response, body, "JSON", privateValues);
+    this.logProviderResponse(
+      operation,
+      response,
+      body,
+      "JSON",
+      privateValues,
+      template,
+    );
     return body;
   }
 
@@ -602,6 +623,7 @@ export class WhatsAppService {
     body: unknown,
     responseFormat: "JSON" | "TEXT" | "UNREADABLE",
     privateValues: string[],
+    template?: TemplateResponseContext,
   ): void {
     try {
       // Shared owns generic bounds/redaction. Meta-specific filtering additionally
@@ -627,6 +649,14 @@ export class WhatsAppService {
       };
       const messageId = readProviderMessageId(safe.value);
       if (messageId) fields.providerMessageId = messageId;
+      if (template) {
+        const name = safeProviderIdentifier(template.templateName);
+        const language = safeProviderIdentifier(template.languageCode);
+        if (name && !privateValues.includes(name)) fields.templateName = name;
+        if (language && !privateValues.includes(language))
+          fields.templateLanguageCode = language;
+        fields.templateHeaderFormat = template.headerFormat;
+      }
       const requestId = safeProviderIdentifier(
         response.headers.get("x-fb-request-id") ??
           response.headers.get("x-fb-trace-id") ??

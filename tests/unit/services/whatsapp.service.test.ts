@@ -889,15 +889,22 @@ describe("WhatsAppService API base URL", () => {
         templateName: "recovery",
         languageCode: "en",
         bodyParameters: ["1"],
+        imageHeader: { link: "https://media.test/private-template-image" },
       }),
     ).resolves.toEqual({ providerMessageId: "wamid.A1B1C1==" });
     expect(logger.info).toHaveBeenCalledWith(
       "whatsapp.meta.send.response",
       expect.objectContaining({
         providerMessageId: body.messages[0]!.id,
+        templateName: "recovery",
+        templateLanguageCode: "en",
+        templateHeaderFormat: "IMAGE",
         providerRequestId: "request-1-original",
         responseBody: { ...body, quantity: "[REDACTED]" },
       }),
+    );
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
+      "private-template-image",
     );
   });
 
