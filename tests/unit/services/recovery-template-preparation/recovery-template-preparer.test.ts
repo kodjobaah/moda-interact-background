@@ -2348,6 +2348,44 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
     );
   });
 
+  it("tries phone TEXT before shopper IMAGE, then shopper before merchant", async () => {
+    const phone = formatFixture("FOLLOW_UP", "TEXT", {
+      language: "fr",
+      languageCode: "fr",
+    });
+    const shopper = formatFixture("FOLLOW_UP", "IMAGE", {
+      language: "de",
+      languageCode: "de",
+    });
+    const merchant = formatFixture("FOLLOW_UP", "TEXT", {
+      language: "en",
+      languageCode: "en",
+      name: "merchant_en",
+    });
+    const request = input({
+      stage: "FOLLOW_UP",
+      conversationLanguageTag: "fr",
+      shopperLanguageFallbackTag: "de-DE",
+      proactiveLanguageFallback: true,
+    });
+    // A shopper text variant can exercise template preparation without a logo dependency.
+    const shopperText = formatFixture("FOLLOW_UP", "TEXT", {
+      language: "de",
+      languageCode: "de",
+      name: "shopper_de",
+    });
+    for (const [rows, expected] of [
+      [[phone, shopper, merchant], "fr"],
+      [[shopperText, merchant], "de"],
+      [[merchant], "en"],
+    ] as const) {
+      expect(await setup([...rows]).service.prepare(request)).toMatchObject({
+        outcome: "prepared",
+        providerLanguageCode: expected,
+      });
+    }
+  });
+
   it("does not treat a missing mandatory BODY logo as optional header failure", async () => {
     const text = formatFixture("FOLLOW_UP", "TEXT");
     const image = formatFixture("FOLLOW_UP", "IMAGE", { brandBody: true });

@@ -49,6 +49,16 @@ describe("recovery reply language before generation", () => {
     ).toBe("es");
   });
 
+  it("uses the phone region before the recorded Shopify locale for the first reply", () => {
+    const stored = { languageTag: "en-US", languageSource: "SHOPIFY" } as const;
+    expect(recoveryReplyFallbackLocale(stored, "+33612345678", "de")).toBe(
+      "fr",
+    );
+    expect(recoveryReplyFallbackLocale(stored, "+32470123456", "de")).toBe(
+      "en-US",
+    );
+  });
+
   it("uses phone evidence ahead of a stored merchant default", () => {
     expect(
       recoveryReplyFallbackLocale(

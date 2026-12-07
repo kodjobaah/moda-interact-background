@@ -153,7 +153,7 @@ describe("ARCH-047 BG005 selection and facade", () => {
     },
   );
 
-  it("prefers stored Shopify shopper evidence over the phone-region fallback", async () => {
+  it("uses the phone region before Shopify and retains Shopify for an ambiguous region", async () => {
     const { service } = harness([slot("AI")], {
       ...context,
       conversationLanguageTag: "fr-BE",
@@ -166,6 +166,12 @@ describe("ARCH-047 BG005 selection and facade", () => {
       await service.renderConversationResponse({
         ...input,
         recoveryLanguageFallbackRecipient: "447400123491",
+      }),
+    ).toMatchObject({ kind: "rendered", languageTag: "en" });
+    expect(
+      await service.renderConversationResponse({
+        ...input,
+        recoveryLanguageFallbackRecipient: "32470123456",
       }),
     ).toMatchObject({ kind: "rendered", languageTag: "fr" });
   });

@@ -38,21 +38,30 @@ const NUMBERING_REGION_LANGUAGES: Partial<
   US: "en",
 };
 
+type ShopperLanguage = {
+  languageTag: string | null;
+  languageSource: LanguageSource | null;
+};
+
 export function customerOutreachLocale(
-  conversation:
-    | { languageTag: string | null; languageSource: LanguageSource | null }
-    | null
-    | undefined,
+  conversation: ShopperLanguage | null | undefined,
   recipient: string | null | undefined,
 ): string | null {
-  if (
-    conversation?.languageSource === "SHOPIFY" ||
-    conversation?.languageSource === "CUSTOMER_EXPLICIT"
-  ) {
-    const locale = supportedOutreachLocale(conversation.languageTag);
-    if (locale) return locale;
-  }
+  return phoneRegionLanguage(recipient) ?? storedShopperLanguage(conversation);
+}
 
+export function storedShopperLanguage(
+  conversation: ShopperLanguage | null | undefined,
+): string | null {
+  return conversation?.languageSource === "SHOPIFY" ||
+    conversation?.languageSource === "CUSTOMER_EXPLICIT"
+    ? supportedOutreachLocale(conversation.languageTag)
+    : null;
+}
+
+function phoneRegionLanguage(
+  recipient: string | null | undefined,
+): string | null {
   if (!recipient || !/^\+?[1-9][0-9]{1,14}$/.test(recipient)) return null;
   const e164 = recipient.startsWith("+") ? recipient : `+${recipient}`;
   const phone = parsePhoneNumberFromString(e164, { extract: false });
@@ -95,6 +104,7 @@ export function recoveryReplyFallbackLocale(
   merchantLanguageTag: string | null | undefined,
 ): string {
   if (
+    conversation.languageSource === "CUSTOMER_EXPLICIT" ||
     conversation.languageSource === "DETECTED" ||
     conversation.languageSource === null
   ) {

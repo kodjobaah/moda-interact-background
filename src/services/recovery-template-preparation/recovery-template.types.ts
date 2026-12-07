@@ -92,6 +92,7 @@ export type RecoveryTemplatePreparationInput = Readonly<{
   conversationLanguageTag: string | null;
   merchantLanguageTag: string | null;
   proactiveLanguageFallback?: boolean;
+  shopperLanguageFallbackTag?: string | null;
   platformFallbackEnabled?: boolean;
   platformFallbackLanguageTag?: string | null;
   customerFirstName?: string | null;

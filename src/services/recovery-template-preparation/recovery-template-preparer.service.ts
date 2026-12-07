@@ -39,6 +39,7 @@ import {
   purposeFor,
   recoveryAssignmentFormat,
   selectRecoveryAssignment,
+  type SelectedAssignment,
 } from "./recovery-template-selection.js";
 import type {
   BrandMediaResolver,
@@ -231,15 +232,68 @@ export class RecoveryTemplatePreparer {
           variants = matches;
         }
       }
-      const select = (headerFormat: "TEXT" | "IMAGE") =>
+      const selectWith = (
+        headerFormat: "TEXT" | "IMAGE",
+        languageSelection = selectionInput,
+      ) =>
         selectRecoveryAssignment({
-          ...selectionInput,
+          ...languageSelection,
           variants,
           headerFormat,
           checkoutProductHeaderAvailable:
             input.stage === "INITIAL" && Boolean(input.productImage),
           outreachCompositeHeaderAvailable: Boolean(input.productImage),
         });
+      const shopperFallback = proactive
+        ? supportedOutreachLocale(input.shopperLanguageFallbackTag ?? null)
+        : null;
+      const select = (format: "TEXT" | "IMAGE") => {
+        if (
+          !shopperFallback ||
+          shopperFallback === input.conversationLanguageTag
+        )
+          return selectWith(format);
+
+        // Keep the shared registration checks for each language. A missing
+        // assignment can advance to the next locale; a rejected slot cannot.
+        for (const locale of [input.conversationLanguageTag, shopperFallback]) {
+          if (!locale) continue;
+          const match = selectWith(format, {
+            ...selectionInput,
+            shop: { ...selectionInput.shop, defaultLanguageTag: null },
+            conversationLanguageTag: locale,
+            merchantLanguageTag: null,
+            platformFallbackEnabled: false,
+            platformFallbackLanguageTag: null,
+          });
+          if (
+            match.outcome === "selected" ||
+            match.reason !== "NO_APPROVED_ASSIGNMENT"
+          )
+            return match;
+        }
+        return selectWith(format, {
+          ...selectionInput,
+          conversationLanguageTag: null,
+        });
+      };
+      const languagePriority = (assignment: SelectedAssignment) => {
+        if (
+          assignment.selectionSource !== "exact" &&
+          assignment.selectionSource !== "base"
+        )
+          return 2;
+        if (!shopperFallback) return 0;
+        const preferred = supportedOutreachLocale(
+          input.conversationLanguageTag,
+        );
+        return preferred &&
+          (assignment.canonicalLanguageTag === preferred ||
+            assignment.canonicalLanguageTag ===
+              new Intl.Locale(preferred).language)
+          ? 0
+          : 1;
+      };
       let selected = select(selectedFormat);
       let imageSelectionFailure: TemplateUnavailableReason | undefined;
       if (automatic && selected.outcome === "unavailable") {
@@ -251,15 +305,13 @@ export class RecoveryTemplatePreparer {
       } else if (
         automatic &&
         selected.outcome === "selected" &&
-        (selected.value.selectionSource === "merchant-fallback" ||
-          selected.value.selectionSource === "platform-fallback") &&
-        input.conversationLanguageTag
+        input.conversationLanguageTag &&
+        languagePriority(selected.value) > 0
       ) {
         const text = select("TEXT");
         if (
           text.outcome === "selected" &&
-          (text.value.selectionSource === "exact" ||
-            text.value.selectionSource === "base")
+          languagePriority(text.value) < languagePriority(selected.value)
         ) {
           selected = text;
           selectedFormat = "TEXT";

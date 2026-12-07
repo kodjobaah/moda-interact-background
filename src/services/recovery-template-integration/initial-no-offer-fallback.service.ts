@@ -1,4 +1,7 @@
-import { customerOutreachLocale } from "./customer-outreach-locale.js";
+import {
+  customerOutreachLocale,
+  storedShopperLanguage,
+} from "./customer-outreach-locale.js";
 import {
   initialOutreachRecoveryStateAllowed,
   isInitialOutreachIdentity,
@@ -296,6 +299,9 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         conversationLanguageTag: customerOutreachLocale(
           recovery.conversation,
           attempt.recipient,
+        ),
+        shopperLanguageFallbackTag: storedShopperLanguage(
+          recovery.conversation,
         ),
         proactiveLanguageFallback: true,
         merchantLanguageTag: recovery.shop.defaultLanguageTag,

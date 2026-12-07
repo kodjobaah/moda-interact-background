@@ -503,9 +503,14 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     );
   });
 
-  it("uses the claimed initial attempt's French number ahead of the English merchant", async () => {
+  it("uses the claimed French recipient ahead of the saved Shopify locale", async () => {
     const f = fixture({
       ...recovered,
+      conversation: {
+        id: "conversation-1",
+        languageTag: "en-US",
+        languageSource: "SHOPIFY",
+      },
       outreachAttempts: [{ ...initialAttempt, recipient: "33612345678" }],
     });
     await f.service.prepare({
@@ -519,6 +524,7 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     expect(f.preparer.prepare).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationLanguageTag: "fr",
+        shopperLanguageFallbackTag: "en-US",
         merchantLanguageTag: "en-GB",
         proactiveLanguageFallback: true,
       }),

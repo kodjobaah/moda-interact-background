@@ -1,4 +1,7 @@
-import { customerOutreachLocale } from "./customer-outreach-locale.js";
+import {
+  customerOutreachLocale,
+  storedShopperLanguage,
+} from "./customer-outreach-locale.js";
 import { OPTIONAL_ENRICHMENT_FALLBACK } from "../../agents/initial-outreach-neutral-evaluation.js";
 import { merchantFollowUpOfferService } from "../recovery-offers/merchant-follow-up-offer.service.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
@@ -344,7 +347,8 @@ export class AutomatedRecoveryTemplateService {
     private readonly senderWaba: () => Promise<string> = () =>
       outboundWhatsAppAdmissionService.getProviderAccountId(),
     private readonly clock: () => Date = () => new Date(),
-    private readonly log: Pick<StructuredLogger, "warn" | "error"> = logger,
+    private readonly log: Pick<StructuredLogger, "warn" | "error"> &
+      Partial<Pick<StructuredLogger, "info">> = logger,
     lifetimeReader?: CheckoutRecoveryLifetimeReader,
     private readonly initialOffers: Pick<
       InitialOutreachOfferSelectionService,
@@ -955,6 +959,8 @@ export class AutomatedRecoveryTemplateService {
         recovery.outreachAttempts.find(
           (attempt) => attempt.id === mediaAttemptId,
         )?.recipient ?? priorRecipient;
+      const phoneRegionLanguageTag = customerOutreachLocale(null, recipient);
+      const shopperLanguageTag = storedShopperLanguage(recovery.conversation);
       const prep: RecoveryTemplatePreparationInput = {
         ...(outreachEvaluation ? { outreachEvaluation } : {}),
         shopId: input.shopId,
@@ -976,7 +982,13 @@ export class AutomatedRecoveryTemplateService {
         promotionTarget,
         conversationLanguageTag: input.requestedTemplate
           ? input.conversationLanguageTag
-          : customerOutreachLocale(recovery.conversation, recipient),
+          : (phoneRegionLanguageTag ?? shopperLanguageTag),
+        ...(!input.requestedTemplate &&
+        phoneRegionLanguageTag &&
+        shopperLanguageTag &&
+        phoneRegionLanguageTag !== shopperLanguageTag
+          ? { shopperLanguageFallbackTag: shopperLanguageTag }
+          : {}),
         proactiveLanguageFallback: !input.requestedTemplate,
         merchantLanguageTag: recovery.shop.defaultLanguageTag,
         customerFirstName:
@@ -997,6 +1009,22 @@ export class AutomatedRecoveryTemplateService {
         productImage,
       };
       const prepared = await this.preparer.prepare(prep);
+      if (!input.requestedTemplate && prepared.outcome === "prepared") {
+        this.log.info?.("recovery_template.integration.language_selected", {
+          shopId: input.shopId,
+          recoveryId: input.recoveryId,
+          outreachAttemptId: input.outreachAttemptId ?? null,
+          stage: input.stage,
+          recordedLanguageTag: recovery.conversation?.languageTag ?? null,
+          recordedLanguageSource: recovery.conversation?.languageSource ?? null,
+          phoneRegionLanguageTag,
+          preferredLanguageTag: prep.conversationLanguageTag ?? null,
+          shopperFallbackLanguageTag: prep.shopperLanguageFallbackTag ?? null,
+          merchantLanguageTag: prep.merchantLanguageTag ?? null,
+          selectionSource: prepared.selectionSource,
+          templateLanguageCode: prepared.providerLanguageCode,
+        });
+      }
       if (prepared.outcome !== "prepared") {
         if (
           input.stage === "INITIAL" &&
