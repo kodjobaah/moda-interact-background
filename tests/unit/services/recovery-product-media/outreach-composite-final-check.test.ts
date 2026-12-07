@@ -13,6 +13,7 @@ import type {
   FinalTemplateIdentity,
 } from "../../../../src/services/recovery-template-integration/final-template-registration.service.js";
 import { checkOutreachCompositeCurrent } from "../../../../src/services/recovery-product-media/outreach-composite-final-check.js";
+import { prepareAutomatedTemplateInput } from "../../../../src/services/conversation-moderation/automated-template-input.js";
 import { basketContainsOutreachProduct } from "../../../../src/services/recovery-product-media/outreach-composite-product.js";
 import { resolveDeploymentEnvironmentName } from "../../../../src/runtime/deployment-environment.js";
 import { templateProfile } from "../recovery-multipart/composite-profile.fixture.js";
@@ -201,6 +202,28 @@ function fixture(
 }
 
 describe("proactive composite final permit", () => {
+  it("preserves the verified image and template revision in the matching send receipt", () => {
+    const { template, context } = fixture("SHOPIFY", "INITIAL");
+    const image = template.outreachComposite!.image;
+    const { effectiveText, providerInput } = prepareAutomatedTemplateInput({
+      to: context.recipient,
+      templateName: template.providerTemplateName,
+      languageCode: template.providerLanguageCode,
+      templateRegistration: template,
+      imageHeader: { link: image.publicUrl },
+    });
+    expect(providerInput.imageHeader?.link).toBe(image.publicUrl);
+    expect(JSON.parse(effectiveText)).toMatchObject({
+      templateContentHash: template.submittedContentHash,
+      outreachCompositeIdentity: image.renderIdentitySha256,
+      outreachCompositeContent: image.contentSha256,
+      outreachCompositeMedia: {
+        origin: image.publicOrigin,
+        objectKey: image.objectKey,
+      },
+    });
+  });
+
   it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
     "accepts a product without a logo on %s at both proactive stages",
     async (platform) => {

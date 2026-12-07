@@ -122,13 +122,22 @@ export function prepareAutomatedTemplateInput(input: SendTemplateInput): {
     languageCode: providerInput.languageCode,
     bodyParameters,
     textHeader: header ?? null,
-    // Only a READY derivative from BG001 may reach this branch. Keep signed
-    // media URLs out of the moderation text and durable message body.
+    // Keep signed media URLs out of the receipt. Composite assets have a
+    // verified public origin and an immutable, tenant-bound storage key.
     imageHeader: input.imageHeader ? "READY_DERIVATIVE" : null,
+    ...(input.templateRegistration
+      ? {
+          templateContentHash: input.templateRegistration.submittedContentHash,
+        }
+      : {}),
     ...(media
       ? {
           outreachCompositeIdentity: media.renderIdentitySha256,
           outreachCompositeContent: media.contentSha256,
+          outreachCompositeMedia: {
+            origin: media.publicOrigin,
+            objectKey: media.objectKey,
+          },
         }
       : {}),
     ...(input.recoveryPromise
