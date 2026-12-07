@@ -108,18 +108,35 @@ export async function composeCommonReply(
     compositeDependencies?: CompositeDependencies;
   } = {},
 ): Promise<WrappedResult | null> {
+  const refuse = (stage: string, reason: string) => {
+    try {
+      deps.logger?.warn("conversation_wrapper.common_preparation_refused", {
+        conversationId: input.conversationId,
+        messageIdentity: input.messageIdentity,
+        source: input.source,
+        definitionId: selected.reference.definitionId,
+        localeId: selected.reference.localeId,
+        stage,
+        reason,
+      });
+    } catch {
+      // Diagnostics cannot change the preparation result.
+    }
+    return null;
+  };
   const website = context.recoveryShopHeader?.websiteUrl;
   const checkout = context.checkoutAvailable
     ? context.variables["checkout.url"]
     : undefined;
-  if (!website || !checkout) return null;
+  if (!website || !checkout)
+    return refuse("VARIABLES", "MISSING_COMMON_LAYOUT_VARIABLES");
   const variables = commonLayoutVariables(
     context.shopId,
     website,
     context.recoveryShopHeader?.name,
     checkout,
   );
-  if (!variables) return null;
+  if (!variables) return refuse("VARIABLES", "INVALID_COMMON_LAYOUT_VARIABLES");
   let middle = input.responseBody;
   let presentedPairs: { productId: string; variantId: string | null }[] = [];
   if (input.commercePresentation) {
@@ -142,7 +159,8 @@ export async function composeCommonReply(
         platformFallbackLanguageTag: null,
       },
     });
-    if (plain.kind === "refused") return null;
+    if (plain.kind === "refused")
+      return refuse("COMMERCE_RESPONSE", plain.reason);
     middle = plain.body;
     const facts =
       p.verified.disposition === "PRODUCT_DETAILS"
@@ -157,14 +175,22 @@ export async function composeCommonReply(
           : [...(p.productPairs ?? [])]
         : [];
   }
+  const renderDiagnostic: { refusal?: { stage: string; reason: string } } = {};
   let boundaries = renderCommonLayoutBoundaries(
     selected.reference,
     variables,
     middle,
     context.shopId,
     input.conversationId,
+    (stage, reason) => {
+      renderDiagnostic.refusal = { stage, reason };
+    },
   );
-  if (!boundaries) return null;
+  if (!boundaries)
+    return refuse(
+      renderDiagnostic.refusal?.stage ?? "WRAPPER_BOUNDARIES",
+      renderDiagnostic.refusal?.reason ?? "INVALID_COMMON_LAYOUT_BOUNDARIES",
+    );
   let mediaPresentation = input.commercePresentation;
   if (
     compositeReplyEnabled() &&
@@ -198,12 +224,14 @@ export async function composeCommonReply(
     boundaries,
   };
   const body = commonLayoutBody(commonLayout);
-  if (Array.from(body).length > 4096) return null;
+  if (Array.from(body).length > 4096)
+    return refuse("WRAPPER_BODY", "OUTPUT_TOO_LONG");
   let multipartPlan: RecoveryCompositeMultipartDeliveryPlanV2,
     brandMediaPolicy: BrandMediaPolicyRef | undefined,
     compositeReceipt: CompositeReceipt | undefined;
   if (compositeReplyEnabled()) {
-    if (!readTemplateCompositeProfile(commonLayout)) return null;
+    if (!readTemplateCompositeProfile(commonLayout))
+      return refuse("COMPOSITE_PROFILE", "MISSING_COMPOSITE_PROFILE");
     const prepared = await prepareCompositeReply(
       {
         common: commonLayout,

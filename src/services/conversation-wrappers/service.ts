@@ -322,7 +322,12 @@ export class ConversationWrapperService {
         slots.some((slot) => slot.audience === "SHARED") &&
         !common
       )
-        return this.refuse("rejected", "PREPARED_INVALID", input);
+        return this.refuse(
+          "rejected",
+          "PREPARED_INVALID",
+          input,
+          "COMMON_LAYOUT_SELECTION",
+        );
       if (common)
         return (
           (await composeCommonReply(input, context, common, {
@@ -795,12 +800,14 @@ export class ConversationWrapperService {
     kind: "unavailable" | "rejected",
     reason: WrapperRefusal,
     input: RenderConversationResponseInput,
+    stage?: string,
   ): WrapperRenderResult {
     this.logger.warn("conversation_wrapper.refused", {
       conversationId: input.conversationId,
       source: input.source,
       reason,
       kind,
+      ...(stage ? { stage } : {}),
     });
     return { kind, reason };
   }

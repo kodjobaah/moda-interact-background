@@ -349,6 +349,37 @@ describe("one saved common recovery source production composition", () => {
       }),
     ).toEqual({ kind: "rejected", reason: "PREPARED_INVALID" });
   });
+  it("records the specific wrapper-body refusal without logging the reply", async () => {
+    const f = harness();
+    const warn = vi.fn();
+    const service = new ConversationWrapperService({
+      repository: f.repository,
+      logger: { warn } as never,
+    });
+    const responseBody =
+      "Custom hello Saved Shop\nCustom site https://shop.example\n" +
+      `Exact answer\n\nCustom basket footer\n${checkout}`;
+    expect(
+      await service.renderConversationResponse({
+        conversationId: "conversation",
+        messageIdentity: "message",
+        source: "AI",
+        responseBody,
+      }),
+    ).toEqual({ kind: "rejected", reason: "PREPARED_INVALID" });
+    expect(warn).toHaveBeenCalledWith(
+      "conversation_wrapper.common_preparation_refused",
+      {
+        conversationId: "conversation",
+        messageIdentity: "message",
+        source: "AI",
+        definitionId: "definition",
+        localeId: "locale",
+        stage: "WRAPPER_BODY",
+        reason: "ALREADY_WRAPPED",
+      },
+    );
+  });
   it("freezes only exact full-body/current receipt and rejects tampered authored component", async () => {
     const f = harness();
     const r = await f.service.renderConversationResponse({

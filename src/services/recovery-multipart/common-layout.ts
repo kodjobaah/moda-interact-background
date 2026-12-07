@@ -73,6 +73,7 @@ export function renderCommonLayoutBoundaries(
   body: string,
   shopId: string,
   conversationId = "",
+  onRefusal?: (stage: string, reason: string) => void,
 ): CommonLayoutReceipt["boundaries"] | null {
   if (readRecoveryCommonReference(reference).kind !== "ok") return null;
   const context: VerifiedWrapperContext = {
@@ -98,7 +99,10 @@ export function renderCommonLayoutBoundaries(
     context,
     responseBody: marker,
   });
-  if (probe.kind !== "rendered") return null;
+  if (probe.kind !== "rendered") {
+    onRefusal?.("WRAPPER_PROBE", probe.reason);
+    return null;
+  }
   const at = probe.body.indexOf(marker);
   if (at < 0 || probe.body.lastIndexOf(marker) !== at) return null;
   const header = probe.body.slice(0, at),
@@ -108,9 +112,11 @@ export function renderCommonLayoutBoundaries(
     context,
     responseBody: body,
   });
-  return actual.kind === "rendered" && actual.body === header + body + footer
-    ? { header, body, footer }
-    : null;
+  if (actual.kind !== "rendered") {
+    onRefusal?.("WRAPPER_BODY", actual.reason);
+    return null;
+  }
+  return actual.body === header + body + footer ? { header, body, footer } : null;
 }
 export function readCommonLayoutReceipt(
   raw: unknown,

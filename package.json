@@ -6,6 +6,8 @@
   "scripts": {
     "lint": "eslint .",
     "test": "vitest run",
+    "simulate:recovery-conversation": "node scripts/simulate-recovery-conversation.mjs",
+    "simulate:recovery-suite": "node scripts/simulate-recovery-suite.mjs",
     "test:unit": "vitest run tests/unit",
     "test:shopify": "vitest run tests/integration/shopify.service.integration.test.ts",
     "test:arch046-woo-consent-reader:unit": "vitest run tests/unit/services/woocommerce-recovery-consent/reader.test.ts",
