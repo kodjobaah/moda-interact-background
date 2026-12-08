@@ -1,14 +1,18 @@
 # Recovery AI question pack
 
-Run each JSON file on a fresh, opted-in test recovery. Reuse the same question file on Shopify and WooCommerce to compare behaviour using equivalent products and merchant settings. The simulator expects one AI answer per question, in order. Each file has its own conversation context.
+The simulator expects one AI answer per question, in order. Reuse the same question file on Shopify and WooCommerce to compare behaviour using equivalent products and merchant settings.
 
-Run all seven question packs in order from an interactive terminal.
+Run the suite from an interactive terminal.
 
 ```bash
 npm run simulate:recovery-suite
+npm run simulate:recovery-suite -- --language en
+npm run simulate:recovery-suite -- --language fr
 ```
 
-Set `DATABASE_URL`, `WEBHOOK_URL`, and `META_APP_SECRET` first. Enter the English and French test numbers once, then enter a fresh recovery ID when prompted for each pack. Send a real WhatsApp reply from the test handset and wait for that turn to finish before entering the ID. The suite saves one transcript per pack in a new `recovery-suite-*` directory and stops if a pack fails. The additional checks below use their own fixtures.
+Set `DATABASE_URL`, `WEBHOOK_URL`, and `META_APP_SECRET` first. The default command prompts for both test numbers. Leave either number blank to skip its packs, or select `--language en` for the six packs that use the English handset or `--language fr` for the French-only pack. The English handset's language-and-context pack still tests switching between languages.
+
+Enter one opted-in test recovery ID per handset. If its WhatsApp reply window needs opening, reply once from the handset and wait for that turn to finish before entering the ID. The suite runs that handset's packs in order in the same conversation, so later answers can draw on earlier turns. It saves one transcript per pack in a new `recovery-suite-*` directory and stops if a pack fails. Use the standalone command below with a suitable checkout when a scenario needs its own fixture.
 
 Run a single pack with the original simulator.
 

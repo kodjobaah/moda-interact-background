@@ -416,6 +416,34 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
     ]);
   });
 
+  it("uses verified no-offer evidence when the model requests discount details with empty arguments", async () => {
+    const { graph, selector, requests } = fixture([
+      {
+        name: "commerce_get_discount_options",
+        arguments: { limit: 20, cursor: null },
+      },
+      { name: "commerce_get_discount_details", arguments: {} },
+    ]);
+
+    expect((await graph.invoke()).finalDecision).toMatchObject({
+      kind: "NO_VERIFIED_OFFER",
+      reason: OPTIONAL_ENRICHMENT_FALLBACK,
+      evaluation: {
+        kind: "ready",
+        offerDecision: { kind: "NO_VERIFIED_OFFER" },
+      },
+    });
+    expect(requests[1]?.instructions.join("\n")).toContain(
+      "copy the exact offerId field",
+    );
+    expect(selector.call.mock.calls.map(([name]) => name)).toEqual([
+      "commerce_get_product",
+      "commerce_get_discount_options",
+      "commerce_get_product",
+      "commerce_get_product",
+    ]);
+  });
+
   it("uses already revalidated products when a neutral choice follows incomplete discount discovery", async () => {
     const { graph, selector } = fixture(
       [

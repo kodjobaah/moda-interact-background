@@ -13,7 +13,10 @@ const englishPacks = [
   "language-and-context",
   "guardrails",
 ];
-const packs = [...englishPacks, "french-only"];
+const suites = [
+  { code: "en", label: "English", packs: englishPacks },
+  { code: "fr", label: "French", packs: ["french-only"] },
+];
 const simulator = fileURLToPath(
   new URL("./simulate-recovery-conversation.mjs", import.meta.url),
 );
@@ -51,14 +54,16 @@ async function main() {
   const { values } = parseArgs({
     options: {
       "timeout-seconds": { type: "string", default: "180" },
+      language: { type: "string", default: "all" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
-    console.log(`Usage: npm run simulate:recovery-suite -- [--timeout-seconds SECONDS]
+    console.log(`Usage: npm run simulate:recovery-suite -- [--language en|fr|all] [--timeout-seconds SECONDS]
 
-Runs all seven recovery conversation packs with a fresh test checkout per pack.
-Prompts for English and French test numbers and each checkout recovery ID.
+Runs six packs with an English test number, one with a French test number, or both.
+By default, both numbers are prompted for. Leave either blank to skip its packs.
+Enter one checkout recovery ID per test number. Its packs share that conversation.
 Set DATABASE_URL, WEBHOOK_URL and META_APP_SECRET before running.
 Transcripts are saved in a new recovery-suite-* directory.`);
     return;
@@ -66,6 +71,12 @@ Transcripts are saved in a new recovery-suite-* directory.`);
   const timeout = Number(values["timeout-seconds"]);
   if (!Number.isSafeInteger(timeout) || timeout < 1)
     throw new Error("--timeout-seconds must be a positive whole number.");
+  const language = values.language;
+  const selectedSuites = suites.filter(
+    (suite) => language === "all" || suite.code === language,
+  );
+  if (selectedSuites.length === 0)
+    throw new Error("--language must be en, fr, or all.");
   const missing = ["DATABASE_URL", "WEBHOOK_URL", "META_APP_SECRET"].filter(
     (key) => !process.env[key]?.trim(),
   );
@@ -83,24 +94,35 @@ Transcripts are saved in a new recovery-suite-* directory.`);
   terminal.once("close", () => controller.abort());
   const recoveryIds = new Set();
   try {
-    const english = (
-      await terminal.question("English test number (digits only): ", { signal })
-    ).trim();
-    const french = (
-      await terminal.question("French test number (digits only): ", { signal })
-    ).trim();
-    if (![english, french].every((phone) => /^\d{7,15}$/.test(phone)))
-      throw new Error("Enter test phone numbers in international digits only.");
+    const runs = [];
+    const canSkip = language === "all";
+    for (const suite of selectedSuites) {
+      const hint = canSkip ? "digits only, blank to skip" : "digits only";
+      let phone;
+      while (true) {
+        phone = (
+          await terminal.question(`${suite.label} test number (${hint}): `, {
+            signal,
+          })
+        ).trim();
+        if (/^\d{7,15}$/.test(phone) || (canSkip && !phone)) break;
+        console.error("Enter an international test number using 7–15 digits.");
+      }
+      if (phone) runs.push({ ...suite, phone });
+    }
+    if (runs.length === 0)
+      throw new Error("Enter at least one test number to run the suite.");
 
+    const packCount = runs.reduce((total, run) => total + run.packs.length, 0);
+    let completed = 0;
     const directory = await mkdtemp(resolve("recovery-suite-"));
     console.log(`Transcripts: ${directory}`);
-    for (const [index, pack] of packs.entries()) {
-      const phone = pack === "french-only" ? french : english;
+    for (const { label, packs, phone } of runs) {
       console.log(
-        `\n[${index + 1}/${packs.length}] ${pack} (handset ending ${phone.slice(-4)})`,
+        `\n${label} handset ending ${phone.slice(-4)} will use one recovery for ${packs.length} question pack(s).`,
       );
       console.log(
-        "Use a fresh opted-in checkout. Reply from the test handset to its original WhatsApp recovery message and let that turn finish.",
+        "Use an opted-in test checkout with an open WhatsApp reply window. If needed, reply once from the handset to its original recovery message and let that turn finish.",
       );
       let recoveryId;
       do {
@@ -112,9 +134,13 @@ Transcripts are saved in a new recovery-suite-* directory.`);
       } while (!recoveryId || recoveryIds.has(recoveryId));
       recoveryIds.add(recoveryId);
 
-      await runPack(pack, recoveryId, phone, directory, String(timeout), signal);
+      for (const pack of packs) {
+        console.log(`\n[${completed + 1}/${packCount}] ${pack}`);
+        await runPack(pack, recoveryId, phone, directory, String(timeout), signal);
+        completed += 1;
+      }
     }
-    console.log(`\nCompleted all ${packs.length} packs. Transcripts: ${directory}`);
+    console.log(`\nCompleted all ${completed} packs. Transcripts: ${directory}`);
   } finally {
     terminal.close();
   }

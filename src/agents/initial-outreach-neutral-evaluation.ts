@@ -25,7 +25,8 @@ function neutralDecision(
 
 /** Reuse Shared's exact-product evaluator without inventing price or product
  * evidence. Both passes share the original signal, deadline and read budgets.
- * Identity, denial, cancellation and invalid-result refusals never degrade. */
+ * Identity, denial and cancellation refusals never degrade. The only
+ * invalid-result exception is an empty model request for discount details. */
 export async function evaluateWithNeutralFallback(
   input: InitialOutreachEvaluationInput,
   ports: InitialOutreachPorts,
@@ -36,8 +37,23 @@ export async function evaluateWithNeutralFallback(
 }> {
   const deadlineAt = ports.now().getTime() + input.limits.deadlineMs;
   let explicitlyNonRetryable = false;
+  let emptyDiscountDetailsCall = false;
   const diagnosticPorts: InitialOutreachPorts = {
     ...ports,
+    modelInvoker: {
+      async invoke(request, signal) {
+        const step = await ports.modelInvoker.invoke(request, signal);
+        const call = Array.isArray(step.calls) ? step.calls[0] : undefined;
+        emptyDiscountDetailsCall =
+          step.calls?.length === 1 &&
+          call?.name === "commerce_get_discount_details" &&
+          call.arguments !== null &&
+          typeof call.arguments === "object" &&
+          !Array.isArray(call.arguments) &&
+          Object.keys(call.arguments).length === 0;
+        return step;
+      },
+    },
     log(event, sourceError) {
       if (
         event.reasonCode === "PROVIDER_UNAVAILABLE" &&
@@ -71,7 +87,10 @@ export async function evaluateWithNeutralFallback(
   if (
     explicitlyNonRetryable ||
     evaluated.stage !== "OFFER_SELECT" ||
-    !["PROVIDER_UNAVAILABLE", "BUDGET_EXHAUSTED"].includes(evaluated.reasonCode)
+    (!["PROVIDER_UNAVAILABLE", "BUDGET_EXHAUSTED"].includes(
+      evaluated.reasonCode,
+    ) &&
+      !(evaluated.reasonCode === "INVALID_RESULT" && emptyDiscountDetailsCall))
   )
     return result(evaluated);
 
