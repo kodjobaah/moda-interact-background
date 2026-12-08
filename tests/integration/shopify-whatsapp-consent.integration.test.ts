@@ -313,6 +313,54 @@ describeWithDatabase(
         expect(
           await db.whatsAppConsentEvidence.count({ where: { shopId } }),
         ).toBe(7);
+
+        const sharedAt = new Date(firstAt.getTime() + 6000);
+        const otherCheckout = fixture({
+          cart: "cart-d",
+          decision: "G",
+          at: sharedAt,
+          numbers: [previouslyGranted, null, null],
+          account: "gid://shopify/Customer/225678912345",
+        });
+        const shared = await materializer(sharedAt).materialize(otherCheckout);
+        expect(shared).toMatchObject({
+          status: "MATERIALISED_GRANTED",
+          recipient: "447400555888",
+        });
+        if (shared.status !== "MATERIALISED_GRANTED")
+          throw new Error("Expected a grant for the other customer");
+        expect(shared.customerId).not.toBe(modaCustomerId);
+        const permission = (customerId: string) =>
+          consent.evaluateStoredRecipient({
+            shopId,
+            customerId,
+            recipient: previouslyGranted,
+          });
+        const [originalPermission, sharedPermission] = await Promise.all([
+          permission(modaCustomerId),
+          permission(shared.customerId),
+        ]);
+        expect(originalPermission).toMatchObject({ status: "ALLOWED" });
+        expect(sharedPermission).toMatchObject({ status: "ALLOWED" });
+        if (
+          originalPermission.status !== "ALLOWED" ||
+          sharedPermission.status !== "ALLOWED"
+        )
+          throw new Error("Expected independent permissions");
+        expect(originalPermission.customerPhoneId).not.toBe(
+          sharedPermission.customerPhoneId,
+        );
+        await db.customerPhone.update({
+          where: { id: originalPermission.customerPhoneId },
+          data: {
+            whatsappNoContact: true,
+            whatsappNoContactReason: "CUSTOMER_STOP",
+          },
+        });
+        await expect(permission(shared.customerId)).resolves.toEqual({
+          status: "NOT_AUTHORISED",
+          reason: "LOCAL_NO_CONTACT",
+        });
       } finally {
         // This suite runs only against an isolated, disposable database. Its
         // append-only evidence is intentionally not deleted or backfilled.

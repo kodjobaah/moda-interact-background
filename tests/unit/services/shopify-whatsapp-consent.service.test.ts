@@ -74,6 +74,18 @@ function database() {
   // write alone cannot authorise a send under the signed-receipt contract.
   const evidence: Array<Record<string, unknown>> = [];
   const mock = {
+    $queryRawUnsafe: vi.fn(
+      async (_sql: string, canonical: string, shopId: string) =>
+        phones.filter(
+          (row) =>
+            row.endedAt === null &&
+            row.whatsappNoContact &&
+            row.whatsappCanonicalPhone === canonical &&
+            customers.some(
+              (owner) => owner.id === row.customerId && owner.shopId === shopId,
+            ),
+        ),
+    ),
     whatsAppConsentEvidence: {
       findFirst: vi.fn(
         async ({ where }: { where: Record<string, unknown> }) =>
@@ -347,6 +359,41 @@ describe("Shopify checkout consent SQL projection", () => {
       whatsappConsentDecision: "REVOKED",
       whatsappConsentRevision: 2n,
       whatsappConsentDecisionSequence: 2n,
+    });
+  });
+
+  it("uses the checkout customer's own consent and honours a STOP on a shared number", async () => {
+    const ctx = database();
+    const { instance } = createService(ctx.db);
+    const [own, other] = ctx.phones;
+    await instance.materializeExplicitChoice({
+      ...grantInput,
+      customerId: "customer-a",
+      decision: "GRANTED",
+    });
+    ctx.recordGrantEvidence(own!);
+    other!.whatsappCanonicalPhone = own!.whatsappCanonicalPhone;
+
+    const input = { shopId: "shop-a", recipient: "+447400123456" };
+    await expect(
+      instance.evaluateStoredRecipient({ ...input, customerId: "customer-a" }),
+    ).resolves.toMatchObject({ status: "ALLOWED", customerPhoneId: own!.id });
+    await expect(
+      instance.evaluateStoredRecipient({
+        ...input,
+        customerId: "other-customer",
+      }),
+    ).resolves.toEqual({
+      status: "NOT_AUTHORISED",
+      reason: "CONSENT_NOT_GRANTED_OR_EVIDENCED",
+    });
+
+    other!.whatsappNoContact = true;
+    await expect(
+      instance.evaluateStoredRecipient({ ...input, customerId: "customer-a" }),
+    ).resolves.toEqual({
+      status: "NOT_AUTHORISED",
+      reason: "LOCAL_NO_CONTACT",
     });
   });
 

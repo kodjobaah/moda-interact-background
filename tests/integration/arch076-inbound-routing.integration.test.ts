@@ -224,13 +224,36 @@ suite("ARCH076 exact incoming sender generations", () => {
       await resolveSenderInbound(db, event(g.sender.canonicalRecipient)),
     ).toMatchObject({ kind: "routing", scope: { routeId: g.sender.routeId } });
   });
-  it("exact quote selects its original basket despite multiple candidates", async () => {
-    const f = await fixture("447700900004");
-    await fixture(f.sender.canonicalRecipient, f.shop.id);
-    expect(
-      (await owner(event(f.sender.canonicalRecipient, f.m.providerMessageId)))
-        .evidence.conversationId,
-    ).toBe(f.c.id);
+  it("routes quotes to separate baskets when two Shopify customers share a number", async () => {
+    const first = await fixture("447700900004");
+    const recipient = first.sender.canonicalRecipient;
+    const second = await fixture(recipient, first.shop.id);
+    for (const [index, basket] of [first, second].entries()) {
+      const customer = await db.customer.create({
+        data: {
+          shopId: basket.shop.id,
+          shopifyCustomerId: String(125678912345 + index),
+          phones: {
+            create: {
+              phone: `+${recipient}`,
+              whatsappCanonicalPhone: recipient,
+            },
+          },
+        },
+      });
+      await db.checkoutRecovery.update({
+        where: { id: basket.r.id },
+        data: { customerId: customer.id },
+      });
+      expect(
+        (await owner(event(recipient, basket.m.providerMessageId))).evidence
+          .conversationId,
+      ).toBe(basket.c.id);
+    }
+    expect(await resolveSenderInbound(db, event(recipient))).toMatchObject({
+      kind: "routing",
+      scope: { routeId: first.sender.routeId },
+    });
   });
   it("definitive failed initial is not contacted ownership", async () => {
     const f = await fixture("447700900005");

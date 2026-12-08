@@ -7,6 +7,7 @@ import {
 import prisma from "../../lib/db.js";
 import type { NormalizedAbandonedCheckout } from "../../domain/abandoned-checkout.js";
 import { isCanonicalRecoveryRecipient } from "../checkout-recovery/recovery-recipient-canonicalization.js";
+import { hasLocalNoContact } from "../whatsapp-contact-opt-out/local-no-contact.js";
 
 export type CheckoutPhoneSource =
   "customer" | "billing" | "shipping" | "previous";
@@ -143,6 +144,7 @@ async function readMatchingShopifyCustomers(
       "CUSTOMER_CONFLICT",
       "Conflicting Shopify identity aliases",
     );
+  const linkedCustomer = linked[0];
   const matched = phones.length
     ? await tx.customerPhone.findMany({
         where: {
@@ -150,11 +152,22 @@ async function readMatchingShopifyCustomers(
           whatsappCanonicalPhone: {
             in: phones.map((p) => p.canonicalRecipient),
           },
+          ...(linkedCustomer ? { customerId: linkedCustomer.id } : {}),
           customer: { shopId },
         },
         include: { customer: true },
       })
     : [];
+  // Only adopt a legacy guest when none of the checkout numbers points at an
+  // already-linked Shopify identity. An identified checkout can establish its
+  // own phone and consent rows without taking over another customer's rows.
+  if (
+    identity &&
+    !linkedCustomer &&
+    matched.some((row) => row.customer.shopifyCustomerId)
+  ) {
+    return { customer: null, matched: [] };
+  }
   for (const phone of phones) {
     if (
       matched.filter(
@@ -168,27 +181,13 @@ async function readMatchingShopifyCustomers(
     }
   }
   const candidateIds = new Set(matched.map((row) => row.customerId));
-  if (
-    candidateIds.size > 1 ||
-    (linked[0] && candidateIds.size && !candidateIds.has(linked[0].id))
-  ) {
+  if (candidateIds.size > 1) {
     throw new ShopifyPhoneResolutionError(
       "CUSTOMER_CONFLICT",
       "Shopify checkout numbers belong to conflicting Moda customers",
     );
   }
-  const customer = linked[0] ?? matched[0]?.customer ?? null;
-  if (
-    customer?.shopifyCustomerId &&
-    identity &&
-    customer.shopifyCustomerId !== identity.numericId &&
-    customer.shopifyCustomerId !== identity.gid
-  ) {
-    throw new ShopifyPhoneResolutionError(
-      "CUSTOMER_CONFLICT",
-      "Phone belongs to another Shopify identity",
-    );
-  }
+  const customer = linkedCustomer ?? matched[0]?.customer ?? null;
   return { customer, matched };
 }
 
@@ -262,6 +261,13 @@ async function pickSelected(
   });
   for (const row of ordered) {
     if (!(await isEligibleShopifyPhone(tx, shopId, customerId, row))) continue;
+    if (
+      await hasLocalNoContact(tx, {
+        shopId,
+        recipient: row.whatsappCanonicalPhone!,
+      })
+    )
+      continue;
     const source =
       currentByNumber.get(row.whatsappCanonicalPhone ?? "")?.source ??
       "previous";
@@ -425,10 +431,18 @@ export async function materializeShopifyCheckoutPhones(input: {
           .digest();
         const replay = await tx.whatsAppConsentEvidence.findUnique({
           where: { shopId_eventId: { shopId: input.shopId, eventId } },
-          select: { payloadDigest: true },
+          select: {
+            payloadDigest: true,
+            customerId: true,
+            customerPhoneId: true,
+          },
         });
         if (replay) {
-          if (!Buffer.from(replay.payloadDigest).equals(payloadDigest)) {
+          if (
+            replay.customerId !== customer.id ||
+            replay.customerPhoneId !== record.id ||
+            !Buffer.from(replay.payloadDigest).equals(payloadDigest)
+          ) {
             throw new ShopifyPhoneResolutionError(
               "EVIDENCE_CONFLICT",
               "Conflicting Shopify consent receipt replay",
@@ -551,17 +565,20 @@ export async function evaluateShopifyStoredRecipient(input: {
     return { status: "NOT_AUTHORISED", reason: "INVALID_RECIPIENT" };
   const candidates = await database.customerPhone.findMany({
     where: {
+      customerId: input.customerId,
       endedAt: null,
       whatsappCanonicalPhone: canonical,
       customer: { shopId: input.shopId },
     },
-    take: 3,
+    take: 2,
   });
   if (candidates.length > 1)
-    return { status: "AMBIGUOUS", reason: "RECIPIENT_SHARED_BY_CUSTOMERS" };
+    return { status: "AMBIGUOUS", reason: "MULTIPLE_ACTIVE_RECIPIENTS" };
   const row = candidates[0];
-  if (!row || row.customerId !== input.customerId)
+  if (!row)
     return { status: "NOT_AUTHORISED", reason: "RECIPIENT_NOT_ATTACHED" };
+  if (row.whatsappNoContact)
+    return { status: "NOT_AUTHORISED", reason: "LOCAL_NO_CONTACT" };
   if (
     !(await isEligibleShopifyPhone(
       database,
@@ -572,10 +589,16 @@ export async function evaluateShopifyStoredRecipient(input: {
   ) {
     return {
       status: "NOT_AUTHORISED",
-      reason: row.whatsappNoContact
-        ? "LOCAL_NO_CONTACT"
-        : "CONSENT_NOT_GRANTED_OR_EVIDENCED",
+      reason: "CONSENT_NOT_GRANTED_OR_EVIDENCED",
     };
+  }
+  if (
+    await hasLocalNoContact(database, {
+      shopId: input.shopId,
+      recipient: canonical,
+    })
+  ) {
+    return { status: "NOT_AUTHORISED", reason: "LOCAL_NO_CONTACT" };
   }
   return {
     status: "ALLOWED",
