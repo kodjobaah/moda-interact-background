@@ -131,6 +131,12 @@ export class RecoveryTemplatePreparer {
         input.selection &&
         !(
           input.selection.kind === "TEXT_ONLY" ||
+          (input.selection.kind === "CHECKOUT_SNAPSHOT_TEXT" &&
+            input.stage === "INITIAL" &&
+            input.offerPresentation === "NO_OFFER" &&
+            !input.verifiedOffer &&
+            !input.promotionalProduct &&
+            !input.productImage) ||
           (input.selection.kind === "EXACT" &&
             input.stage === "FOLLOW_UP" &&
             typeof input.selection.templateName === "string" &&
@@ -195,7 +201,10 @@ export class RecoveryTemplatePreparer {
       const automatic = input.selection === undefined;
       let variants = catalogue.variants;
       let selectedFormat: "TEXT" | "IMAGE" =
-        input.selection?.kind === "TEXT_ONLY" ? "TEXT" : "IMAGE";
+        input.selection?.kind === "TEXT_ONLY" ||
+        input.selection?.kind === "CHECKOUT_SNAPSHOT_TEXT"
+          ? "TEXT"
+          : "IMAGE";
       if (requested) {
         if (
           catalogue.shop.id !== input.shopId ||
@@ -457,7 +466,15 @@ export class RecoveryTemplatePreparer {
               },
             };
         };
-        if (input.stage !== "INITIAL") {
+        if (
+          input.stage !== "INITIAL" ||
+          input.selection?.kind === "CHECKOUT_SNAPSHOT_TEXT"
+        ) {
+          if (
+            input.stage === "INITIAL" &&
+            !variables.checkout().startsWith("https://")
+          )
+            throw new BindingUnavailable("CHECKOUT_UNTRUSTED");
           const prepared = await prepareFrozenComponents({
             registration,
             variables,

@@ -2253,6 +2253,38 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
     );
   });
 
+  it("renders approved no-offer text from saved checkout items without catalogue evaluation", async () => {
+    const text = formatFixture("INITIAL", "TEXT");
+    const configured = setup([formatFixture("INITIAL", "IMAGE"), text]);
+    const request = input({
+      selection: { kind: "CHECKOUT_SNAPSHOT_TEXT" },
+      outreachEvaluation: undefined,
+    });
+    expect(await configured.service.prepare(request)).toMatchObject({
+      outcome: "prepared",
+      variantId: text.id,
+      purpose: "INITIAL_NO_OFFER",
+      template: {
+        components: expect.arrayContaining([
+          expect.objectContaining({
+            type: "body",
+            parameters: expect.arrayContaining([
+              { type: "text", text: expect.stringContaining("Saved item") },
+            ]),
+          }),
+        ]),
+      },
+    });
+    expect(configured.resolveMedia).not.toHaveBeenCalled();
+    await unavailable(configured.service, "BINDING_VALUE_UNAVAILABLE", {
+      ...request,
+      checkoutItems: {
+        shopId: "other-shop",
+        lineItems: [{ title: "Saved item", quantity: 1 }],
+      },
+    });
+  });
+
   it("resolves the exact requested follow-up format without substituting another provider identity", async () => {
     const text = formatFixture("FOLLOW_UP", "TEXT"),
       image = formatFixture("FOLLOW_UP", "IMAGE");

@@ -405,7 +405,7 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
         initialOutreachToolCalls: [1, 64],
         initialOutreachDeadlineMs: [1000, 90000],
         initialOutreachOutputTokens: [1, 32768],
-        initialOutreachMaxProductDetailReads: [1, 50],
+        initialOutreachMaxProductDetailReads: [1, 64],
         initialOutreachMaxToolResultBytes: [1024, 1048576],
         initialOutreachMaxModelRequestBytes: [1024, 4194304],
         offerMaxCandidates: [1, 100],

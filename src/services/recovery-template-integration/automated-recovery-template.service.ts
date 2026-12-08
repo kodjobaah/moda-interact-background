@@ -389,7 +389,6 @@ export class AutomatedRecoveryTemplateService {
       originatingError?: unknown,
     ): Promise<AutomatedTemplateResult> => {
       if (
-        !evaluatedFallback ||
         evaluatedGeneration === undefined ||
         evaluatedBasketFingerprint === undefined
       )
@@ -409,14 +408,18 @@ export class AutomatedRecoveryTemplateService {
         trigger: decision.trigger,
         expectedGeneration: evaluatedGeneration,
         expectedBasketFingerprint: evaluatedBasketFingerprint,
-        outreachEvaluation: {
-          ...evaluatedFallback,
-          offerDecision: {
-            kind: "NO_VERIFIED_OFFER",
-            reasonCode: "VERIFIED_FALLBACK",
-            discoveryIncomplete: false,
-          },
-        },
+        ...(evaluatedFallback
+          ? {
+              outreachEvaluation: {
+                ...evaluatedFallback,
+                offerDecision: {
+                  kind: "NO_VERIFIED_OFFER",
+                  reasonCode: "VERIFIED_FALLBACK",
+                  discoveryIncomplete: false,
+                },
+              },
+            }
+          : {}),
       });
       try {
         this.log.warn("recovery_template.initial_fallback.degraded", {
@@ -469,7 +472,10 @@ export class AutomatedRecoveryTemplateService {
       if (!failure.retryable) return null;
       if (
         failure.code === "UNAVAILABLE" &&
-        failure.reasonCode === "MCP_UNAVAILABLE"
+        [
+          "MCP_UNAVAILABLE",
+          "OUTREACH_EVALUATION_PROVIDER_UNAVAILABLE",
+        ].includes(failure.reasonCode)
       ) {
         return "MCP_UNAVAILABLE";
       }
@@ -481,13 +487,18 @@ export class AutomatedRecoveryTemplateService {
       }
       if (
         failure.code === "DEADLINE" &&
-        failure.reasonCode === "OUTREACH_DEADLINE"
+        ["OUTREACH_DEADLINE", "OUTREACH_EVALUATION_DEADLINE"].includes(
+          failure.reasonCode,
+        )
       ) {
         return "AI_UNAVAILABLE";
       }
       if (
         failure.code === "BUDGET_EXHAUSTED" &&
-        failure.reasonCode === "MODEL_STEP_BUDGET_EXHAUSTED"
+        [
+          "MODEL_STEP_BUDGET_EXHAUSTED",
+          "OUTREACH_EVALUATION_BUDGET_EXHAUSTED",
+        ].includes(failure.reasonCode)
       ) {
         return "AI_UNAVAILABLE";
       }
@@ -656,6 +667,9 @@ export class AutomatedRecoveryTemplateService {
       if (input.stage === "INITIAL") {
         if (!input.outreachAttemptId)
           return unavailable("OUTREACH_ATTEMPT_UNAVAILABLE");
+        evaluatedGeneration = recovery.generation;
+        evaluatedBasketFingerprint =
+          currentBasketFingerprint(recovery) ?? undefined;
         let selected: Awaited<
           ReturnType<InitialOutreachOfferSelectionService["resolve"]>
         >;

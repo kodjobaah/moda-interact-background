@@ -247,6 +247,31 @@ describe("InitialNoOfferFallbackService", () => {
     });
   });
 
+  it("uses the current checkout snapshot when catalogue evaluation is unavailable", async () => {
+    const f = fixture();
+    await expect(
+      f.service.prepare({
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        outreachAttemptId: "attempt-1",
+        trigger: "MCP_UNAVAILABLE",
+        outreachEvaluation: undefined,
+      }),
+    ).resolves.toMatchObject({
+      kind: "PREPARED",
+      send: { recoveryPromise: { kind: "NO_OFFER" } },
+    });
+    expect(f.preparer.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selection: { kind: "CHECKOUT_SNAPSHOT_TEXT" },
+        checkoutItems: { shopId: "shop-1", lineItems: f.recovery.lineItems },
+      }),
+    );
+    expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty(
+      "outreachEvaluation",
+    );
+  });
+
   it("blocks an empty or malformed saved basket before template preparation", async () => {
     const f = fixture();
     f.recovery.lineItems = [];

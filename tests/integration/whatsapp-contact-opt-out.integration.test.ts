@@ -9,6 +9,7 @@ import {
   writeLocalStop,
 } from "../../src/services/whatsapp-contact-opt-out/stop-writer.js";
 import { ShopifyWhatsAppConsentService } from "../../src/services/shopify-whatsapp-consent.service.js";
+import { materializeShopifyCheckoutPhones } from "../../src/services/shopify-whatsapp-consent/phone-resolution.js";
 import type { WhatsAppInboundEvent } from "../../src/integration/whatsapp/types.js";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -62,6 +63,7 @@ describeWithDatabase("ARCH-045 WhatsApp STOP PostgreSQL", () => {
               id: shopA,
               domain: `${shopA}.myshopify.com`,
               platform: "SHOPIFY",
+              status: "ACTIVE",
               defaultCountryCode: "GB",
             },
             {
@@ -87,19 +89,62 @@ describeWithDatabase("ARCH-045 WhatsApp STOP PostgreSQL", () => {
         const different = await db.customerPhone.create({
           data: { customerId: b.id, phone: differentPhone },
         });
-        const identity = {
-          shopId: shopA,
-          shopifyCustomerId: "gid://shopify/Customer/125678912345",
-        };
-        const first = new ShopifyWhatsAppConsentService(db, () => now);
-        expect(
-          await first.materializeExplicitChoice({
-            ...identity,
-            customerId: a.id,
-            recipient: phone,
+        // Exercise the consent writer at the boundary after receipt verification.
+        const recordVerifiedGrant = (at: Date) => {
+          const checkoutToken = randomUUID();
+          return materializeShopifyCheckoutPhones({
+            shopId: shopA,
+            checkout: {
+              shopifyAbandonedCheckoutId: `gid://shopify/AbandonedCheckout/${checkoutToken}`,
+              abandonedCheckoutUrl: `https://${shopA}.myshopify.com/checkouts/${checkoutToken}/recover`,
+              createdAt: at.toISOString(),
+              completedAt: null,
+              shopifyPlus: false,
+              consentReceiptAttribute: { kind: "VALUE", value: checkoutToken },
+              authoritativeCheckoutAttributes: {
+                kind: "available",
+                values: [],
+              },
+              billingPhone: null,
+              shippingPhone: null,
+              billingCountryCode: "GB",
+              shippingCountryCode: "GB",
+              currencyCode: "GBP",
+              totalPrice: "10.00",
+              internationalContext: {
+                languageTag: "en-GB",
+                languageSource: null,
+                countryCode: "GB",
+                currencyCode: "GBP",
+                timeZone: null,
+              },
+              customer: {
+                shopifyCustomerId: "gid://shopify/Customer/125678912345",
+                phone,
+                email: null,
+                firstName: null,
+                lastName: null,
+              },
+              lineItems: [],
+            },
             decision: "GRANTED",
-          }),
-        ).toEqual({ status: "MATERIALISED_GRANTED" });
+            acceptedAt: Math.floor(at.getTime() / 1000),
+            locale: "en-GB",
+            receiptValue: checkoutToken,
+            checkoutToken,
+            cartToken: null,
+            receiptKind: "x",
+            now: at,
+            database: db,
+          });
+        };
+        await expect(recordVerifiedGrant(now)).resolves.toMatchObject({
+          selected: {
+            customerId: a.id,
+            customerPhoneId: ap.id,
+            recipient: canonical,
+          },
+        });
         // The legacy same-shop matching number is registered after the native
         // grant; positive consent never transfers to another Customer by phone.
         const ap2 = await db.customerPhone.create({
@@ -148,27 +193,13 @@ describeWithDatabase("ARCH-045 WhatsApp STOP PostgreSQL", () => {
           before.whatsappNoContactRevision,
         );
         expect(after.whatsappNoContactAt).toEqual(before.whatsappNoContactAt);
-        // End the deliberately ambiguous second CustomerPhone before independently
-        // checking a later Shopify observation for the identified customer.
-        await db.customerPhone.update({
-          where: { id: ap2.id },
-          data: { endedAt: now },
-        });
-        const renew = new ShopifyWhatsAppConsentService(
-          db,
-          () => new Date(now.getTime() + 1000),
-        );
-        expect(
-          await renew.materializeExplicitChoice({
-            ...identity,
-            customerId: a.id,
-            recipient: phone,
-            decision: "GRANTED",
-          }),
-        ).toEqual({ status: "BLOCKED_STOP" });
+        await expect(
+          recordVerifiedGrant(new Date(now.getTime() + 1000)),
+        ).resolves.toMatchObject({ customerId: a.id, selected: null });
+        const consent = new ShopifyWhatsAppConsentService(db);
         expect(
           (
-            await renew.evaluateStoredRecipient({
+            await consent.evaluateStoredRecipient({
               shopId: shopA,
               customerId: a.id,
               recipient: phone,

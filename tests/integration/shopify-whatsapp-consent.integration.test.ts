@@ -355,6 +355,8 @@ describeWithDatabase(
           data: {
             whatsappNoContact: true,
             whatsappNoContactReason: "CUSTOMER_STOP",
+            whatsappNoContactAt: new Date(sharedAt.getTime() + 1000),
+            whatsappNoContactRevision: { increment: 1 },
           },
         });
         await expect(permission(shared.customerId)).resolves.toEqual({

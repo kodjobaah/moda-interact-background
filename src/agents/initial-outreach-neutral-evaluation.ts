@@ -25,8 +25,8 @@ function neutralDecision(
 
 /** Reuse Shared's exact-product evaluator without inventing price or product
  * evidence. Both passes share the original signal, deadline and read budgets.
- * Identity, denial and cancellation refusals never degrade. The only
- * invalid-result exception is an empty model request for discount details. */
+ * Identity, denial and cancellation refusals never degrade. An empty discount
+ * details request or a token-limited response without a tool call can degrade. */
 export async function evaluateWithNeutralFallback(
   input: InitialOutreachEvaluationInput,
   ports: InitialOutreachPorts,
@@ -37,20 +37,25 @@ export async function evaluateWithNeutralFallback(
 }> {
   const deadlineAt = ports.now().getTime() + input.limits.deadlineMs;
   let explicitlyNonRetryable = false;
-  let emptyDiscountDetailsCall = false;
+  let incompleteDiscountModelStep = false;
   const diagnosticPorts: InitialOutreachPorts = {
     ...ports,
     modelInvoker: {
       async invoke(request, signal) {
         const step = await ports.modelInvoker.invoke(request, signal);
         const call = Array.isArray(step.calls) ? step.calls[0] : undefined;
-        emptyDiscountDetailsCall =
+        const emptyDiscountDetailsCall =
           step.calls?.length === 1 &&
           call?.name === "commerce_get_discount_details" &&
           call.arguments !== null &&
           typeof call.arguments === "object" &&
           !Array.isArray(call.arguments) &&
           Object.keys(call.arguments).length === 0;
+        incompleteDiscountModelStep =
+          emptyDiscountDetailsCall ||
+          (Array.isArray(step.calls) &&
+            step.calls.length === 0 &&
+            step.providerSummary?.finishReason === "length");
         return step;
       },
     },
@@ -90,7 +95,9 @@ export async function evaluateWithNeutralFallback(
     (!["PROVIDER_UNAVAILABLE", "BUDGET_EXHAUSTED"].includes(
       evaluated.reasonCode,
     ) &&
-      !(evaluated.reasonCode === "INVALID_RESULT" && emptyDiscountDetailsCall))
+      !(
+        evaluated.reasonCode === "INVALID_RESULT" && incompleteDiscountModelStep
+      ))
   )
     return result(evaluated);
 

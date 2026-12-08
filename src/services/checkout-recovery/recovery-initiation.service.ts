@@ -839,7 +839,16 @@ export class RecoveryInitiationService {
       });
     }
     if (selected.kind !== "prepared") {
-      if (isRecoverableInitialPreparation(selected.reason)) {
+      const willDefer = isRecoverableInitialPreparation(selected.reason);
+      progressLogger.warn("recovery.initial_outreach.preparation_stopped", {
+        shopId: recovery.shopId,
+        recoveryId: recovery.id,
+        outreachAttemptId: attempt.id,
+        reason: selected.reason,
+        outcome: willDefer ? "deferred" : "blocked",
+        dispatchedByThisRun: false,
+      });
+      if (willDefer) {
         throw await configuredInitialPreparationDeferral(selected.reason);
       }
       return recovery;

@@ -193,6 +193,7 @@ function fixture(
     offerOverride?: Record<string, unknown>;
     evaluatedAt?: Date;
     invokeError?: Error;
+    emptyStepFinishReason?: "length" | "stop";
     toolError?: { name: string; error: Error };
     maxMcpCalls?: number;
     platform?: "SHOPIFY" | "WOOCOMMERCE";
@@ -278,6 +279,17 @@ function fixture(
       return {
         calls: chosen ? (Array.isArray(chosen) ? chosen : [chosen]) : [],
         outputTokens: 10,
+        ...(!chosen && options.emptyStepFinishReason
+          ? {
+              text: "Let me check the discount details.",
+              providerSummary: {
+                finishReason: options.emptyStepFinishReason,
+                hasVisibleText: true,
+                hasReasoningBlocks: false,
+                contentKind: "plain_text" as const,
+              },
+            }
+          : {}),
       };
     },
   };
@@ -472,6 +484,49 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
       "commerce_get_product",
     ]);
   });
+
+  it.each(["length", "stop"] as const)(
+    "handles an empty offer tool response with finish reason %s",
+    async (finishReason) => {
+      const { graph, selector, requests } = fixture(
+        [
+          {
+            name: "commerce_get_discount_options",
+            arguments: { limit: 20, cursor: null },
+          },
+        ],
+        { emptyStepFinishReason: finishReason },
+      );
+      const { finalDecision } = await graph.invoke();
+      const toolsCalled = selector.call.mock.calls.map(([name]) => name);
+      expect(requests).toHaveLength(2);
+      if (finishReason === "length") {
+        expect(finalDecision).toMatchObject({
+          kind: "NO_VERIFIED_OFFER",
+          reason: OPTIONAL_ENRICHMENT_FALLBACK,
+          evaluation: {
+            kind: "ready",
+            offerDecision: { kind: "NO_VERIFIED_OFFER" },
+          },
+        });
+        expect(toolsCalled).toEqual([
+          "commerce_get_product",
+          "commerce_get_discount_options",
+          "commerce_get_product",
+          "commerce_get_product",
+        ]);
+      } else {
+        expect(finalDecision).toMatchObject({
+          kind: "FAILURE",
+          reasonCode: "OUTREACH_EVALUATION_INVALID_RESULT",
+        });
+        expect(toolsCalled).toEqual([
+          "commerce_get_product",
+          "commerce_get_discount_options",
+        ]);
+      }
+    },
+  );
 
   it("preserves an explicitly non-retryable discount failure", async () => {
     const { graph, selector } = fixture(

@@ -1580,6 +1580,15 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
       },
       "AI_UNAVAILABLE",
     ],
+    [
+      {
+        kind: "FAILURE",
+        code: "BUDGET_EXHAUSTED",
+        reasonCode: "OUTREACH_EVALUATION_BUDGET_EXHAUSTED",
+        retryable: true,
+      },
+      "AI_UNAVAILABLE",
+    ],
     ...[
       "OFFER_DISCOVERY_INCOMPLETE",
       "CURRENT_SOURCE_READ_DEADLINE",
@@ -1627,14 +1636,15 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
 
       expect(f.initialOffers.resolve).toHaveBeenCalledOnce();
       if (result.kind === "FAILURE") {
-        // An error without successful current product evidence cannot authorize
-        // even an otherwise configured neutral template or reserve/send work.
-        expect(selected).toEqual({
-          kind: "unavailable",
-          reason: "INITIAL_EVALUATION_MISSING",
+        expect(selected.kind).toBe("prepared");
+        expect(f.initialFallback.prepare).toHaveBeenCalledOnce();
+        const fallback = f.initialFallback.prepare.mock.calls[0]?.[0];
+        expect(fallback).toMatchObject({
+          trigger,
+          expectedGeneration: f.context.basket.generation,
+          expectedBasketFingerprint: f.context.basket.fingerprint,
         });
-        expect(f.initialFallback.prepare).not.toHaveBeenCalled();
-        expect(f.preparer.prepare).not.toHaveBeenCalled();
+        expect(fallback).not.toHaveProperty("outreachEvaluation");
       } else {
         expect(selected.kind).toBe("prepared");
         expect(f.initialFallback.prepare).toHaveBeenCalledOnce();

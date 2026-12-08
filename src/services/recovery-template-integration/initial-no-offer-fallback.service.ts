@@ -271,9 +271,9 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         return { kind: "BLOCKED", reason: "INELIGIBLE_RECOVERY" };
 
       if (
-        !input.outreachEvaluation ||
-        input.outreachEvaluation.shopId !== recovery.shopId ||
-        input.outreachEvaluation.runId !== attempt.id ||
+        (input.outreachEvaluation &&
+          (input.outreachEvaluation.shopId !== recovery.shopId ||
+            input.outreachEvaluation.runId !== attempt.id)) ||
         input.expectedGeneration !== recovery.generation ||
         input.expectedBasketFingerprint !==
           fingerprintRecoveryPricingBasket({
@@ -290,10 +290,16 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         return { kind: "BLOCKED", reason: "MERCHANT_OR_SENDER_MISMATCH" };
       const prepared = await this.preparer.prepare({
         shopId: recovery.shopId,
-        outreachEvaluation: input.outreachEvaluation,
+        ...(input.outreachEvaluation
+          ? { outreachEvaluation: input.outreachEvaluation }
+          : {}),
         senderWabaId,
         stage: "INITIAL",
-        selection: { kind: "TEXT_ONLY" },
+        selection: {
+          kind: input.outreachEvaluation
+            ? "TEXT_ONLY"
+            : "CHECKOUT_SNAPSHOT_TEXT",
+        },
         promotionTarget: "CHECKOUT",
         offerPresentation: "NO_OFFER",
         conversationLanguageTag: customerOutreachLocale(
