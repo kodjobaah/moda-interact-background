@@ -39,10 +39,11 @@ type Input = {
   product: PreparedOutreachProductMedia;
   shopName: string;
   shopSite: string;
+  hasConfiguredLogo?: () => Promise<boolean>;
 };
 
 /** Optional media preparation, entirely before billing/provider admission.
- * The product is already a verified derivative. A missing logo is not an error.
+ * The product is already a verified derivative.
  * Every omission is observable and can select the separately approved TEXT slot. */
 export async function prepareOutreachCompositeForBinding(
   args: Input,
@@ -120,11 +121,18 @@ export async function prepareOutreachCompositeForBinding(
         candidate.image.origin.shopId === input.shopId
       )
         logo = candidate.image;
+      if (
+        !logo &&
+        args.hasConfiguredLogo &&
+        (candidate || (await args.hasConfiguredLogo()))
+      )
+        return omitted("LOGO_UNAVAILABLE", "LOGO");
     } catch (error) {
       logger.warn("recovery.outreach.optional_logo_failed", {
         ...fields,
         error,
       });
+      if (args.hasConfiguredLogo) return omitted("LOGO_UNAVAILABLE", "LOGO");
     }
     if (signal.aborted || !(await product.validateBeforeBinding()))
       return omitted("SOURCE_IDENTITY_INVALID", "SOURCE");

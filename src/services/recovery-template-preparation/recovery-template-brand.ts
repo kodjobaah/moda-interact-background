@@ -80,8 +80,7 @@ export function isSemanticKey(value: unknown): value is SemanticKey {
 }
 
 function checkoutLineItemsAreSafe(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 100)
-    return false;
+  if (!Array.isArray(value) || value.length === 0) return false;
   const safeTitle = (candidate: unknown) => {
     if (typeof candidate !== "string") return false;
     const text = candidate.normalize("NFC").trim().replace(/\s+/gu, " ");

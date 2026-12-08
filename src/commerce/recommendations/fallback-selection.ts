@@ -5,6 +5,7 @@ import type { TurnRecommendationObservations } from "./observations.js";
 export function selectFallbackRecommendation(input: {
   selection: RecommendationSelection["productRecommendations"];
   observations: TurnRecommendationObservations;
+  allowUnlinkedProductOnly?: boolean;
   currentProductIds?: ReadonlySet<string>;
   basketProductIdentities?: ReadonlySet<string>;
 }):
@@ -47,7 +48,9 @@ export function selectFallbackRecommendation(input: {
         args.variantId === proposal.variantId;
       return Boolean(
         product?.available === true &&
-        product.url &&
+        (product.url ||
+          (input.allowUnlinkedProductOnly &&
+            proposal.scope === "PRODUCT_ONLY")) &&
         (matchingGet || record.toolName === "commerce_search_products"),
       );
     }),

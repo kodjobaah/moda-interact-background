@@ -27,7 +27,10 @@ import type { PreparedRecoveryTemplate } from "../recovery-template-preparation/
 import { templateSendFields } from "./prepared-template-send.js";
 import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbound-provider-failure.service.js";
 
+import { checkoutImageProduct } from "./checkout-image-product.js";
+
 export type InitialFallbackTrigger =
+  | "ENRICHMENT_TOO_LARGE"
   | "MERCHANT_MODE_NONE"
   | "NO_VERIFIED_PROMOTION"
   | "AI_UNAVAILABLE"
@@ -288,6 +291,7 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
       const senderWabaId = await this.senderWaba();
       if (!senderWabaId)
         return { kind: "BLOCKED", reason: "MERCHANT_OR_SENDER_MISMATCH" };
+      const imageProduct = checkoutImageProduct(recovery.lineItems);
       const prepared = await this.preparer.prepare({
         shopId: recovery.shopId,
         ...(input.outreachEvaluation
@@ -295,11 +299,21 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
           : {}),
         senderWabaId,
         stage: "INITIAL",
-        selection: {
-          kind: input.outreachEvaluation
-            ? "TEXT_ONLY"
-            : "CHECKOUT_SNAPSHOT_TEXT",
-        },
+        initialImageFirst: true,
+        ...(!input.outreachEvaluation
+          ? { selection: { kind: "CHECKOUT_SNAPSHOT" as const } }
+          : {}),
+        ...(imageProduct
+          ? {
+              productImage: {
+                shopId: recovery.shopId,
+                checkoutRecoveryId: recovery.id,
+                outreachAttemptId: attempt.id,
+                generation: recovery.generation,
+                ...imageProduct,
+              },
+            }
+          : {}),
         promotionTarget: "CHECKOUT",
         offerPresentation: "NO_OFFER",
         conversationLanguageTag: customerOutreachLocale(
@@ -354,17 +368,6 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         prepared.purpose !== "INITIAL_NO_OFFER"
       ) {
         return { kind: "BLOCKED", reason: "MERCHANT_OR_SENDER_MISMATCH" };
-      }
-      if (
-        prepared.template.components.some(
-          (component) =>
-            component.type === "header" &&
-            component.parameters.some(
-              (parameter) => parameter.type === "image",
-            ),
-        )
-      ) {
-        return { kind: "BLOCKED", reason: "APPROVED_BINDING_UNAVAILABLE" };
       }
       return {
         kind: "PREPARED",

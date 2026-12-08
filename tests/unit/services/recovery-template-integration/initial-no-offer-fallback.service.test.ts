@@ -188,7 +188,7 @@ describe("InitialNoOfferFallbackService", () => {
           shopId: "shop-1",
           senderWabaId: "waba-1",
           stage: "INITIAL",
-          selection: { kind: "TEXT_ONLY" },
+          initialImageFirst: true,
           promotionTarget: "CHECKOUT",
           offerPresentation: "NO_OFFER",
           conversationLanguageTag: "fr-BE",
@@ -214,7 +214,7 @@ describe("InitialNoOfferFallbackService", () => {
     },
   );
 
-  it("refuses an IMAGE result from a faulty injected TEXT-only preparer", async () => {
+  it("accepts the prepared IMAGE template for the no-offer reminder", async () => {
     const f = fixture();
     f.preparer.prepare.mockResolvedValueOnce({
       ...preparedTemplate,
@@ -239,11 +239,19 @@ describe("InitialNoOfferFallbackService", () => {
         shopId: "shop-1",
         recoveryId: "recovery-1",
         outreachAttemptId: "attempt-1",
-        trigger: "IMAGE_UNAVAILABLE",
+        trigger: "MCP_UNAVAILABLE",
       }),
     ).resolves.toEqual({
-      kind: "BLOCKED",
-      reason: "APPROVED_BINDING_UNAVAILABLE",
+      kind: "PREPARED",
+      trigger: "MCP_UNAVAILABLE",
+      prepared: expect.objectContaining({
+        template: expect.objectContaining({
+          components: expect.arrayContaining([
+            expect.objectContaining({ type: "header" }),
+          ]),
+        }),
+      }),
+      send: expect.objectContaining({ recoveryPromise: { kind: "NO_OFFER" } }),
     });
   });
 
@@ -263,7 +271,7 @@ describe("InitialNoOfferFallbackService", () => {
     });
     expect(f.preparer.prepare).toHaveBeenCalledWith(
       expect.objectContaining({
-        selection: { kind: "CHECKOUT_SNAPSHOT_TEXT" },
+        selection: { kind: "CHECKOUT_SNAPSHOT" },
         checkoutItems: { shopId: "shop-1", lineItems: f.recovery.lineItems },
       }),
     );

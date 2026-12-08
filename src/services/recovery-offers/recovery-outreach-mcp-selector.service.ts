@@ -25,7 +25,6 @@ export type OutreachMcpToolDescriptor = Readonly<{
 }>;
 export type OutreachMcpResult = z.infer<typeof CommerceToolResultSchema>;
 const DEFAULT_MAX_MCP_CALLS = 16;
-const MAX_CONFIGURED_MCP_CALLS = 64;
 const MAX_PRODUCT_SEARCHES = 3;
 const MAX_PRODUCT_DETAIL_READS = 5;
 type Client = Pick<
@@ -82,11 +81,7 @@ export class RecoveryOutreachMcpSelectorService {
     if (!input.shopId || !input.signal)
       throw invalidInput("OUTREACH_SELECTOR_INPUT_INVALID");
     this.maxCalls = input.maxCalls ?? DEFAULT_MAX_MCP_CALLS;
-    if (
-      !Number.isSafeInteger(this.maxCalls) ||
-      this.maxCalls < 1 ||
-      this.maxCalls > MAX_CONFIGURED_MCP_CALLS
-    )
+    if (!Number.isSafeInteger(this.maxCalls) || this.maxCalls < 1)
       throw invalidInput("OUTREACH_SELECTOR_CALL_BUDGET_INVALID");
     const identity: CommerceOutreachMcpIdentity = {
       shopId: input.shopId,

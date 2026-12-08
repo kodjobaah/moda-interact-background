@@ -9,7 +9,7 @@ describe("classifyInitialOutreachFallback", () => {
         trigger: "MCP_UNAVAILABLE",
         beforeProviderAdmission: true,
       }),
-    ).toEqual({ action: "PREPARE_NO_OFFER_TEXT", trigger: "MCP_UNAVAILABLE" });
+    ).toEqual({ action: "PREPARE_NO_OFFER", trigger: "MCP_UNAVAILABLE" });
   });
 
   it.each([

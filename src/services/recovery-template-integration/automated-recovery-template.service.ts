@@ -1,3 +1,5 @@
+import { checkoutImageProduct } from "./checkout-image-product.js";
+import { InitialOutreachAgentContextError } from "../recovery-offers/initial-outreach-agent-context.service.js";
 import {
   customerOutreachLocale,
   storedShopperLanguage,
@@ -289,29 +291,6 @@ function sameCurrentOfferContext(
   );
 }
 
-function checkoutImageProduct(
-  lineItems: unknown,
-): { productId: string; variantId: string | null } | null {
-  if (!Array.isArray(lineItems)) return null;
-  for (const value of lineItems) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-    const line = value as Record<string, unknown>;
-    if (
-      typeof line.productId !== "string" ||
-      !line.productId.trim() ||
-      (line.variantId !== null &&
-        line.variantId !== undefined &&
-        (typeof line.variantId !== "string" || !line.variantId.trim()))
-    )
-      continue;
-    return {
-      productId: line.productId,
-      variantId: typeof line.variantId === "string" ? line.variantId : null,
-    };
-  }
-  return null;
-}
-
 function authorisedHosts(domain: string): string[] {
   // Only the authenticated Shop's canonical host can authorise a checkout URL.
   // Never add a host inferred from a merchant-controlled checkout URL itself.
@@ -398,7 +377,7 @@ export class AutomatedRecoveryTemplateService {
         trigger,
         beforeProviderAdmission: true,
       });
-      if (decision.action !== "PREPARE_NO_OFFER_TEXT") {
+      if (decision.action !== "PREPARE_NO_OFFER") {
         return unavailable("INITIAL_FALLBACK_CLASSIFICATION_REJECTED");
       }
       const fallback = await this.initialFallback.prepare({
@@ -469,6 +448,12 @@ export class AutomatedRecoveryTemplateService {
         { kind: "FAILURE" }
       >,
     ): InitialFallbackTrigger | null => {
+      if (failure.reasonCode === "OUTREACH_EVALUATION_RESULT_TOO_LARGE") {
+        return "ENRICHMENT_TOO_LARGE";
+      }
+      if (failure.reasonCode === "OUTREACH_DISCOUNT_MODEL_INVALID") {
+        return "AI_UNAVAILABLE";
+      }
       if (!failure.retryable) return null;
       if (
         failure.code === "UNAVAILABLE" &&
@@ -680,6 +665,12 @@ export class AutomatedRecoveryTemplateService {
             outreachAttemptId: input.outreachAttemptId,
           });
         } catch (error) {
+          if (
+            error instanceof InitialOutreachAgentContextError &&
+            error.reasonCode === "BASKET_TOO_LARGE"
+          ) {
+            return await prepareFallback("ENRICHMENT_TOO_LARGE", error);
+          }
           if (error instanceof InitialOfferEnrichmentError) {
             return await prepareFallback(error.trigger, error.cause);
           }
@@ -986,6 +977,7 @@ export class AutomatedRecoveryTemplateService {
         shopId: input.shopId,
         senderWabaId: await this.senderWaba(),
         stage: input.stage,
+        ...(input.stage === "INITIAL" ? { initialImageFirst: true } : {}),
         ...(input.textOnly
           ? { selection: { kind: "TEXT_ONLY" as const } }
           : {}),
@@ -1058,7 +1050,7 @@ export class AutomatedRecoveryTemplateService {
         ) {
           // The preparer already tries an approved TEXT variant of the same
           // purpose. If that cannot represent this offer, independently verify
-          // a neutral TEXT template against the same current basket evidence.
+          // a neutral template against the same current basket evidence.
           return await prepareFallback(
             prepared.reason === "MEDIA_NOT_READY"
               ? "IMAGE_UNAVAILABLE"

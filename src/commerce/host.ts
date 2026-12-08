@@ -1637,6 +1637,10 @@ async function execute(
           ? selectFallbackRecommendation({
               selection: budgetedCandidates,
               observations: recommendationObservations,
+              // A shipping limitation can accompany a verified product without a product page link.
+              allowUnlinkedProductOnly:
+                selection?.responseDisposition ===
+                "SHIPPING_INFORMATION_UNVERIFIED",
               currentProductIds: currentContextProductIds,
               basketProductIdentities,
             })

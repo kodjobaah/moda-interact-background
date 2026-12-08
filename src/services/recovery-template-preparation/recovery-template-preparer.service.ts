@@ -127,16 +127,16 @@ export class RecoveryTemplatePreparer {
       ) {
         return unavailable("INVALID_REQUEST");
       }
+      const snapshotOnly = input.selection?.kind === "CHECKOUT_SNAPSHOT";
       if (
         input.selection &&
         !(
           input.selection.kind === "TEXT_ONLY" ||
-          (input.selection.kind === "CHECKOUT_SNAPSHOT_TEXT" &&
+          (snapshotOnly &&
             input.stage === "INITIAL" &&
             input.offerPresentation === "NO_OFFER" &&
             !input.verifiedOffer &&
-            !input.promotionalProduct &&
-            !input.productImage) ||
+            !input.promotionalProduct) ||
           (input.selection.kind === "EXACT" &&
             input.stage === "FOLLOW_UP" &&
             typeof input.selection.templateName === "string" &&
@@ -198,13 +198,16 @@ export class RecoveryTemplatePreparer {
       } as const;
       const requested =
         input.selection?.kind === "EXACT" ? input.selection : undefined;
-      const automatic = input.selection === undefined;
+      const automatic =
+        input.selection === undefined ||
+        input.selection.kind === "CHECKOUT_SNAPSHOT";
+      const initialImageFirst =
+        automatic &&
+        input.stage === "INITIAL" &&
+        (snapshotOnly || input.initialImageFirst === true);
       let variants = catalogue.variants;
       let selectedFormat: "TEXT" | "IMAGE" =
-        input.selection?.kind === "TEXT_ONLY" ||
-        input.selection?.kind === "CHECKOUT_SNAPSHOT_TEXT"
-          ? "TEXT"
-          : "IMAGE";
+        input.selection?.kind === "TEXT_ONLY" ? "TEXT" : "IMAGE";
       if (requested) {
         if (
           catalogue.shop.id !== input.shopId ||
@@ -250,8 +253,10 @@ export class RecoveryTemplatePreparer {
           variants,
           headerFormat,
           checkoutProductHeaderAvailable:
-            input.stage === "INITIAL" && Boolean(input.productImage),
-          outreachCompositeHeaderAvailable: Boolean(input.productImage),
+            input.stage === "INITIAL" &&
+            (initialImageFirst || Boolean(input.productImage)),
+          outreachCompositeHeaderAvailable:
+            initialImageFirst || Boolean(input.productImage),
         });
       const shopperFallback = proactive
         ? supportedOutreachLocale(input.shopperLanguageFallbackTag ?? null)
@@ -305,7 +310,11 @@ export class RecoveryTemplatePreparer {
       };
       let selected = select(selectedFormat);
       let imageSelectionFailure: TemplateUnavailableReason | undefined;
-      if (automatic && selected.outcome === "unavailable") {
+      if (
+        automatic &&
+        !initialImageFirst &&
+        selected.outcome === "unavailable"
+      ) {
         if (selected.reason === "IDENTITY_MISMATCH")
           return unavailable(selected.reason);
         imageSelectionFailure = selected.reason;
@@ -313,6 +322,7 @@ export class RecoveryTemplatePreparer {
         selectedFormat = "TEXT";
       } else if (
         automatic &&
+        !initialImageFirst &&
         selected.outcome === "selected" &&
         input.conversationLanguageTag &&
         languagePriority(selected.value) > 0
@@ -428,6 +438,18 @@ export class RecoveryTemplatePreparer {
                   product: compositeProduct,
                   shopName: await variables.resolve("shop.name"),
                   shopSite: shopDomain,
+                  ...(initialImageFirst
+                    ? {
+                        hasConfiguredLogo: async () => {
+                          const brand = await this.repository.readShopBrand(
+                            input.shopId,
+                          );
+                          return Boolean(
+                            brand?.logoUrl || brand?.squareLogoUrl,
+                          );
+                        },
+                      }
+                    : {}),
                 },
                 this.logger,
               )) ?? undefined;
@@ -466,10 +488,7 @@ export class RecoveryTemplatePreparer {
               },
             };
         };
-        if (
-          input.stage !== "INITIAL" ||
-          input.selection?.kind === "CHECKOUT_SNAPSHOT_TEXT"
-        ) {
+        if (input.stage !== "INITIAL" || snapshotOnly) {
           if (
             input.stage === "INITIAL" &&
             !variables.checkout().startsWith("https://")

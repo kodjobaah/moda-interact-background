@@ -264,6 +264,25 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
     expect(context.readRows).toHaveBeenCalledTimes(13);
   });
 
+  it("reads the configured outreach ceiling and defaults legacy rows", async () => {
+    const key = "commerce.recoveryExecution";
+    const { initialOutreachMaxToolCalls, ...legacy } =
+      RECOVERY_EXECUTION_DEFAULTS;
+    const previous = setup([row(key, legacy)]);
+    expect(
+      (await previous.service.read(key)).value.initialOutreachMaxToolCalls,
+    ).toBe(initialOutreachMaxToolCalls);
+
+    const policy = {
+      ...legacy,
+      initialOutreachToolCalls: 80,
+      initialOutreachMaxProductDetailReads: 72,
+      initialOutreachMaxToolCalls: 96,
+    };
+    const current = setup([row(key, policy)]);
+    expect((await current.service.read(key)).value).toEqual(policy);
+  });
+
   it("uses delivery continuity defaults only for an absent row and observes new revisions", async () => {
     const context = setup([]);
     expect(await context.service.read(DELIVERY_CONTINUITY_KEY)).toEqual({

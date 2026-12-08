@@ -76,6 +76,7 @@ export type RecoveryExecutionPolicy = Readonly<
   Record<
     | "initialOutreachModelSteps"
     | "initialOutreachToolCalls"
+    | "initialOutreachMaxToolCalls"
     | "initialOutreachDeadlineMs"
     | "initialOutreachOutputTokens"
     | "initialOutreachMaxProductDetailReads"
@@ -103,6 +104,7 @@ export const RECOVERY_EXECUTION_DEFAULTS: RecoveryExecutionPolicy =
   Object.freeze({
     initialOutreachModelSteps: 8,
     initialOutreachToolCalls: 16,
+    initialOutreachMaxToolCalls: 64,
     initialOutreachDeadlineMs: 45000,
     initialOutreachOutputTokens: 512,
     initialOutreachMaxProductDetailReads: 5,
@@ -396,16 +398,23 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
     }
     case "commerce.recoveryExecution": {
       const defaults = RECOVERY_EXECUTION_DEFAULTS;
-      const row = objectFor(key, raw, Object.keys(defaults));
+      const ceilingField = "initialOutreachMaxToolCalls";
+      const row = objectFor(
+        key,
+        raw,
+        Object.keys(defaults).filter((field) => field !== ceilingField),
+        [ceilingField],
+      );
       const bounds: Record<
         keyof RecoveryExecutionPolicy,
         readonly [number, number]
       > = {
         initialOutreachModelSteps: [1, 64],
-        initialOutreachToolCalls: [1, 64],
+        initialOutreachToolCalls: [1, Number.MAX_SAFE_INTEGER],
+        initialOutreachMaxToolCalls: [1, Number.MAX_SAFE_INTEGER],
         initialOutreachDeadlineMs: [1000, 90000],
         initialOutreachOutputTokens: [1, 32768],
-        initialOutreachMaxProductDetailReads: [1, 64],
+        initialOutreachMaxProductDetailReads: [1, Number.MAX_SAFE_INTEGER],
         initialOutreachMaxToolResultBytes: [1024, 1048576],
         initialOutreachMaxModelRequestBytes: [1024, 4194304],
         offerMaxCandidates: [1, 100],
@@ -429,7 +438,11 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
         defaults,
       ) as (keyof RecoveryExecutionPolicy)[]) {
         const [min, max] = bounds[field];
-        values[field] = integer(key, row[field], min, max);
+        const value =
+          field === ceilingField && !Object.hasOwn(row, field)
+            ? defaults[field]
+            : row[field];
+        values[field] = integer(key, value, min, max);
       }
       return values as KeyValues[K];
     }

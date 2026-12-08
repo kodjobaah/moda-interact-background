@@ -376,14 +376,18 @@ function stableJson(value: unknown): string {
 
 function approvedCodeVariant(
   binding: "offer.code" | "offer.codes",
+  image = false,
 ): AssignedVariantRow {
-  const suffix = binding === "offer.code" ? "single" : "plural";
+  const suffix =
+    (binding === "offer.code" ? "single" : "plural") + (image ? "_image" : "");
   const providerTemplateName = `approved_${suffix}_code`;
   const components = [
+    ...(image ? [{ type: "HEADER", format: "IMAGE" }] : []),
     { type: "BODY", text: "Use {{1}} from {{2}} with {{3}}" },
   ];
   const parameterBindings = {
     promotionTarget: "CHECKOUT",
+    ...(image ? { schemaVersion: 1, headerMediaRole: "LOGO" } : {}),
     header: [],
     body: [
       { position: 1, variable: binding },
@@ -855,7 +859,12 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
         },
       } as never);
       const realPreparer = createRealPreparer(
-        [approvedCodeVariant("offer.code"), approvedCodeVariant("offer.codes")],
+        [
+          approvedCodeVariant("offer.code"),
+          approvedCodeVariant("offer.code", true),
+          approvedCodeVariant("offer.codes"),
+          approvedCodeVariant("offer.codes", true),
+        ],
         f.logger,
       );
       const service = new AutomatedRecoveryTemplateService(
@@ -1588,6 +1597,24 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
         retryable: true,
       },
       "AI_UNAVAILABLE",
+    ],
+    [
+      {
+        kind: "FAILURE",
+        code: "INVALID_RESULT",
+        reasonCode: "OUTREACH_DISCOUNT_MODEL_INVALID",
+        retryable: false,
+      },
+      "AI_UNAVAILABLE",
+    ],
+    [
+      {
+        kind: "FAILURE",
+        code: "INVALID_RESULT",
+        reasonCode: "OUTREACH_EVALUATION_RESULT_TOO_LARGE",
+        retryable: false,
+      },
+      "ENRICHMENT_TOO_LARGE",
     ],
     ...[
       "OFFER_DISCOVERY_INCOMPLETE",

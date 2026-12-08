@@ -70,10 +70,6 @@ function parseBudget(row: Policy): Budget {
       number <= 0
     )
       throw new LiveBudgetPolicyError("INVALID_BUDGET_VALUE");
-    if (key === "initialOutreachToolCalls" && number > 64)
-      throw new LiveBudgetPolicyError(
-        "INVALID_INITIAL_OUTREACH_TOOL_CALL_BUDGET",
-      );
     result[key as Key] = number;
   }
   if (

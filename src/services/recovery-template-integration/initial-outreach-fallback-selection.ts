@@ -26,7 +26,7 @@ export type InitialOutreachFailureInput =
 
 export type InitialFallbackDecision =
   | Readonly<{
-      action: "PREPARE_NO_OFFER_TEXT";
+      action: "PREPARE_NO_OFFER";
       trigger: InitialFallbackTrigger;
     }>
   | Readonly<{
@@ -50,7 +50,7 @@ export function classifyInitialOutreachFallback(
 ): InitialFallbackDecision {
   switch (input.kind) {
     case "OPTIONAL_ENRICHMENT_FAILURE":
-      return { action: "PREPARE_NO_OFFER_TEXT", trigger: input.trigger };
+      return { action: "PREPARE_NO_OFFER", trigger: input.trigger };
     case "MANDATORY_SEND_BLOCK":
       return { action: "DO_NOT_SEND", reason: input.reason };
     case "TRANSIENT_REQUIRED_STATE":

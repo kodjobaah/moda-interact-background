@@ -34,6 +34,7 @@ export async function evaluateWithNeutralFallback(
 ): Promise<{
   evaluation: InitialOutreachEvaluationResult;
   explicitlyNonRetryable: boolean;
+  discountModelInvalid: boolean;
 }> {
   const deadlineAt = ports.now().getTime() + input.limits.deadlineMs;
   let explicitlyNonRetryable = false;
@@ -75,6 +76,11 @@ export async function evaluateWithNeutralFallback(
   const result = (evaluation: InitialOutreachEvaluationResult) => ({
     evaluation,
     explicitlyNonRetryable,
+    discountModelInvalid:
+      evaluation.kind === "refused" &&
+      evaluation.stage === "OFFER_SELECT" &&
+      evaluation.reasonCode === "INVALID_RESULT" &&
+      incompleteDiscountModelStep,
   });
   const evaluated = await evaluateInitialOutreach(input, diagnosticPorts);
   if (input.policy.mode === "NONE" || ports.signal.aborted)

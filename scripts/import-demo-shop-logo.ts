@@ -8,7 +8,6 @@ import { createSafeImageFetcher } from "../src/services/shop-brand-media/safe-fe
 import { ShopBrandMediaRepository } from "../src/services/shop-brand-media-orchestration/repository.js";
 import { parseBrandDocument } from "../src/services/shop-brand-media-orchestration/state.js";
 
-const shopId = "cmxcie6hz0000kp109otveip9";
 const domain = "demo-strore-plus-scale.myshopify.com";
 
 const fingerprint = (bytes: Uint8Array) =>
@@ -17,11 +16,15 @@ const fingerprint = (bytes: Uint8Array) =>
 async function main() {
   const { values } = parseArgs({
     options: {
+      "shop-id": { type: "string" },
       file: { type: "string" },
       "source-url": { type: "string" },
       apply: { type: "boolean", default: false },
     },
   });
+  const shopId = values["shop-id"]?.trim();
+  if (!shopId)
+    throw new Error("Use --shop-id <current Moda shop ID for the demo store>.");
   const file = values.file;
   const sourceUrl = values["source-url"];
   if ((!file && !sourceUrl) || (values.apply && !sourceUrl))

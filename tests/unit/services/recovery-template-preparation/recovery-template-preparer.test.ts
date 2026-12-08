@@ -2233,6 +2233,25 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
     },
   );
 
+  it("requires an approved IMAGE assignment before considering TEXT for initial outreach", async () => {
+    const text = formatFixture("INITIAL", "TEXT");
+    const image = formatFixture("INITIAL", "IMAGE");
+    const request = input({ initialImageFirst: true });
+    await unavailable(setup([text]).service, "NO_APPROVED_ASSIGNMENT", request);
+    expect(await setup([image, text]).service.prepare(request)).toMatchObject({
+      outcome: "prepared",
+      variantId: text.id,
+    });
+    const ready = setup([image, text], {
+      media: readyLogo,
+      mediaHosts: ["assets.moda-cdn.test"],
+    });
+    expect(await ready.service.prepare(request)).toMatchObject({
+      outcome: "prepared",
+      variantId: image.id,
+    });
+  });
+
   it("honours explicit TEXT-only initial degradation even when IMAGE is ready", async () => {
     const text = formatFixture("INITIAL", "TEXT"),
       image = formatFixture("INITIAL", "IMAGE");
@@ -2256,10 +2275,19 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
   it("renders approved no-offer text from saved checkout items without catalogue evaluation", async () => {
     const text = formatFixture("INITIAL", "TEXT");
     const configured = setup([formatFixture("INITIAL", "IMAGE"), text]);
-    const request = input({
-      selection: { kind: "CHECKOUT_SNAPSHOT_TEXT" },
-      outreachEvaluation: undefined,
-    });
+    const request = {
+      ...input({
+        selection: { kind: "CHECKOUT_SNAPSHOT" },
+        outreachEvaluation: undefined,
+      }),
+      checkoutItems: {
+        shopId: "shop-1",
+        lineItems: Array.from({ length: 101 }, () => ({
+          title: "Saved item",
+          quantity: 1,
+        })),
+      },
+    };
     expect(await configured.service.prepare(request)).toMatchObject({
       outcome: "prepared",
       variantId: text.id,
@@ -2269,13 +2297,16 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
           expect.objectContaining({
             type: "body",
             parameters: expect.arrayContaining([
-              { type: "text", text: expect.stringContaining("Saved item") },
+              {
+                type: "text",
+                text: expect.stringMatching(/Saved item.*\+98/u),
+              },
             ]),
           }),
         ]),
       },
     });
-    expect(configured.resolveMedia).not.toHaveBeenCalled();
+    expect(configured.resolveMedia).toHaveBeenCalled();
     await unavailable(configured.service, "BINDING_VALUE_UNAVAILABLE", {
       ...request,
       checkoutItems: {

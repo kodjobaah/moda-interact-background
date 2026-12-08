@@ -54,12 +54,7 @@ export function formatCheckoutItemsSummary(
   lineItems: unknown,
   languageTag: string,
 ): string | null {
-  if (
-    !Array.isArray(lineItems) ||
-    lineItems.length === 0 ||
-    lineItems.length > MAX_LINE_ITEMS
-  )
-    return null;
+  if (!Array.isArray(lineItems) || lineItems.length === 0) return null;
   let locale: string;
   try {
     locale = Intl.getCanonicalLocales(languageTag)[0] ?? "en";

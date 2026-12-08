@@ -35,46 +35,73 @@ describe("selectFallbackRecommendation", () => {
       }),
     ).toBeNull();
   });
-  it("selects only an exact current-turn get result with a verified URL", () => {
-    const observations = new TurnRecommendationObservations({
-      shopId: "s1",
-      provider: "SHOPIFY",
-      turn: {
-        contractVersion: "commerce.v1",
+  it.each([
+    {
+      allowUnlinkedProductOnly: false,
+      url: "https://shop.example/products/blue-shirt",
+      available: true,
+      selected: true,
+    },
+    {
+      allowUnlinkedProductOnly: false,
+      url: null,
+      available: true,
+      selected: false,
+    },
+    {
+      allowUnlinkedProductOnly: true,
+      url: null,
+      available: true,
+      selected: true,
+    },
+    {
+      allowUnlinkedProductOnly: true,
+      url: null,
+      available: false,
+      selected: false,
+    },
+  ])(
+    "selects an exact observed product with unlinked products allowed $allowUnlinkedProductOnly, URL $url and availability $available",
+    ({ allowUnlinkedProductOnly, url, available, selected }) => {
+      const observations = new TurnRecommendationObservations({
         shopId: "s1",
-        checkoutRecoveryId: "r1",
-        conversationId: "c1",
-        inboundVersion: 1,
-      },
-      grantId: "g1",
-      releaseId: "rel1",
-    });
-    observations.record({
-      toolName: "commerce_get_product",
-      descriptorIdentity: "product",
-      arguments: { productId: "p1", variantId: "v1" },
-      output: {
-        product: {
-          productId: "p1",
-          variantId: "v1",
-          title: "Blue shirt",
-          url: "https://shop.example/products/blue-shirt",
-          available: true,
-          unitPrice: "24.00",
-          currency: "GBP",
-          productType: null,
-          vendor: null,
-          categories: [],
-          categoryIds: [],
-          collectionIds: [],
-          saleEvidence: null,
-          observedAt: "2026-11-05T00:00:00Z",
+        provider: "SHOPIFY",
+        turn: {
+          contractVersion: "commerce.v1",
+          shopId: "s1",
+          checkoutRecoveryId: "r1",
+          conversationId: "c1",
+          inboundVersion: 1,
         },
-      },
-    });
-    expect(
-      selectFallbackRecommendation({
+        grantId: "g1",
+        releaseId: "rel1",
+      });
+      observations.record({
+        toolName: "commerce_get_product",
+        descriptorIdentity: "product",
+        arguments: { productId: "p1", variantId: "v1" },
+        output: {
+          product: {
+            productId: "p1",
+            variantId: "v1",
+            title: "Blue shirt",
+            url,
+            available,
+            unitPrice: "24.00",
+            currency: "GBP",
+            productType: null,
+            vendor: null,
+            categories: [],
+            categoryIds: [],
+            collectionIds: [],
+            saleEvidence: null,
+            observedAt: "2026-11-05T00:00:00Z",
+          },
+        },
+      });
+      const result = selectFallbackRecommendation({
         observations,
+        allowUnlinkedProductOnly,
         selection: [
           {
             scope: "PRODUCT_ONLY",
@@ -86,9 +113,14 @@ describe("selectFallbackRecommendation", () => {
             offerIds: [],
           },
         ],
-      }),
-    ).toMatchObject({ productId: "p1", variantId: "v1" });
-  });
+      });
+      expect(result).toEqual(
+        selected
+          ? expect.objectContaining({ productId: "p1", variantId: "v1" })
+          : null,
+      );
+    },
+  );
 
   it("prefers exact basket identity and does not treat another variant as owned", () => {
     const observations = new TurnRecommendationObservations({

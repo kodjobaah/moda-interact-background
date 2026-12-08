@@ -13,7 +13,6 @@ import type { RecoveryOutreachMcpSelectorService } from "../services/recovery-of
 
 export const MAX_MODEL_STEPS = 8;
 export const DEFAULT_MAX_MCP_CALLS = 16;
-export const MAX_CONFIGURED_MCP_CALLS = 64;
 export const MAX_PRODUCT_SEARCHES = 3; // historical caller compatibility; new checkout evaluator never searches
 export const MAX_PRODUCT_DETAIL_READS = 5;
 export const MAX_OUTREACH_DEADLINE_MS = 45_000;
@@ -61,11 +60,7 @@ export function createInitialOutreachOfferGraph(
       const limits = deps.executionLimits;
       const maxMcpCalls =
         deps.maxMcpCalls ?? limits?.toolCalls ?? DEFAULT_MAX_MCP_CALLS;
-      if (
-        !Number.isSafeInteger(maxMcpCalls) ||
-        maxMcpCalls < 1 ||
-        maxMcpCalls > MAX_CONFIGURED_MCP_CALLS
-      )
+      if (!Number.isSafeInteger(maxMcpCalls) || maxMcpCalls < 1)
         throw Object.assign(new Error("OUTREACH_CALL_BUDGET_INVALID"), {
           code: "BUDGET_EXHAUSTED",
         });
@@ -222,7 +217,7 @@ export function createInitialOutreachOfferGraph(
           deps.onDiagnostic?.(event, sourceError);
         },
       };
-      const { evaluation, explicitlyNonRetryable } =
+      const { evaluation, explicitlyNonRetryable, discountModelInvalid } =
         await evaluateWithNeutralFallback(
           raw,
           ports,
@@ -247,12 +242,14 @@ export function createInitialOutreachOfferGraph(
         finalDecision = {
           kind: "FAILURE",
           code,
-          reasonCode: `OUTREACH_EVALUATION_${evaluation.reasonCode}${
-            evaluation.reasonCode === "PROVIDER_UNAVAILABLE" &&
-            explicitlyNonRetryable
-              ? "_NON_RETRYABLE"
-              : ""
-          }`,
+          reasonCode: discountModelInvalid
+            ? "OUTREACH_DISCOUNT_MODEL_INVALID"
+            : `OUTREACH_EVALUATION_${evaluation.reasonCode}${
+                evaluation.reasonCode === "PROVIDER_UNAVAILABLE" &&
+                explicitlyNonRetryable
+                  ? "_NON_RETRYABLE"
+                  : ""
+              }`,
           retryable:
             !explicitlyNonRetryable &&
             [

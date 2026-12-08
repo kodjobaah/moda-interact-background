@@ -355,12 +355,11 @@ export class InitialOutreachAgentContextService {
       throw new InitialOutreachAgentContextError("BASKET_CURRENCY_INVALID");
     }
     const currency = recovery.currency;
-    if (
-      !Array.isArray(recovery.lineItems) ||
-      recovery.lineItems.length === 0 ||
-      recovery.lineItems.length > MAX_LINES
-    ) {
+    if (!Array.isArray(recovery.lineItems) || recovery.lineItems.length === 0) {
       throw new InitialOutreachAgentContextError("BASKET_SIZE_INVALID");
+    }
+    if (recovery.lineItems.length > MAX_LINES) {
+      throw new InitialOutreachAgentContextError("BASKET_TOO_LARGE");
     }
     let fingerprint: string;
     try {

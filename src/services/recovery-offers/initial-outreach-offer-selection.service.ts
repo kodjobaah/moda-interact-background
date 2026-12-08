@@ -224,7 +224,10 @@ export class InitialOutreachOfferSelectionService {
     this.agent = dependencies.agent ?? runInitialOutreachOfferAgent;
     this.maxMcpCallsOverride = dependencies.maxMcpCalls;
     this.readExecutionPolicy =
-      dependencies.readExecutionPolicy ?? readRecoveryExecutionPolicy;
+      dependencies.readExecutionPolicy ??
+      (dependencies.contextBuilder
+        ? async () => RECOVERY_EXECUTION_DEFAULTS
+        : readRecoveryExecutionPolicy);
     this.injectedModelInvoker = dependencies.modelInvoker;
   }
 
@@ -254,9 +257,7 @@ export class InitialOutreachOfferSelectionService {
       outreachAttemptId: input.outreachAttemptId,
       signal,
     });
-    const runtimePolicy = productionContext
-      ? await this.readExecutionPolicy()
-      : RECOVERY_EXECUTION_DEFAULTS;
+    const runtimePolicy = await this.readExecutionPolicy();
     const platformBudget = productionContext
       ? await resolveLiveBudget({
           db: this.db,
@@ -267,11 +268,17 @@ export class InitialOutreachOfferSelectionService {
           inboundVersion: context.basket.generation,
         })
       : null;
-    const maxMcpCalls =
+    const maxMcpCalls = Math.min(
       this.maxMcpCallsOverride ??
-      platformBudget?.initialOutreachToolCalls ??
-      runtimePolicy.initialOutreachToolCalls ??
-      DEFAULT_MAX_MCP_CALLS;
+        platformBudget?.initialOutreachToolCalls ??
+        runtimePolicy.initialOutreachToolCalls ??
+        DEFAULT_MAX_MCP_CALLS,
+      runtimePolicy.initialOutreachMaxToolCalls,
+    );
+    const maxProductDetailReads = Math.min(
+      runtimePolicy.initialOutreachMaxProductDetailReads,
+      maxMcpCalls,
+    );
     const executionLimits: InitialOutreachExecutionLimits = {
       modelSteps: runtimePolicy.initialOutreachModelSteps,
       toolCalls: maxMcpCalls,
@@ -284,7 +291,7 @@ export class InitialOutreachOfferSelectionService {
         platformBudget?.outputTokens ??
           runtimePolicy.initialOutreachOutputTokens,
       ),
-      maxProductDetailReads: runtimePolicy.initialOutreachMaxProductDetailReads,
+      maxProductDetailReads,
       maxToolResultBytes: runtimePolicy.initialOutreachMaxToolResultBytes,
       maxModelRequestBytes: runtimePolicy.initialOutreachMaxModelRequestBytes,
     };
@@ -342,7 +349,7 @@ export class InitialOutreachOfferSelectionService {
       allowCheckoutValidation: true,
       readBudgetMs: runtimePolicy.outreachRevalidationTimeoutMs,
       discountSourceReadTimeoutMs: runtimePolicy.discountSourceReadTimeoutMs,
-      maxProductDetailReads: runtimePolicy.initialOutreachMaxProductDetailReads,
+      maxProductDetailReads,
     });
     if (revalidated.kind === "FAILURE") {
       return {

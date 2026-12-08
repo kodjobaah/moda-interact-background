@@ -1,9 +1,64 @@
+import { RECOVERY_EXECUTION_DEFAULTS } from "../../../../src/services/platform-configuration/contracts.js";
 import { describe, expect, it, vi } from "vitest";
 import { CommerceModelInvocationFailure } from "@modainteract/moda-interact-shared/commerce/runner";
 import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
 import { InitialOutreachOfferSelectionService } from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
 
 describe("InitialOutreachOfferSelectionService", () => {
+  it.each([
+    { requested: 120, ceiling: 96, effective: 96 },
+    { requested: 80, ceiling: 96, effective: 80 },
+  ])(
+    "enforces the configured outreach ceiling with %j",
+    async ({ requested, ceiling, effective }) => {
+      const agent = vi.fn(
+        async () =>
+          ({
+            kind: "FAILURE",
+            code: "DENIED",
+            reasonCode: "TEST",
+            retryable: false,
+          }) as const,
+      );
+      const service = new InitialOutreachOfferSelectionService({
+        contextBuilder: { build: async () => ({}) as never },
+        agent: agent as never,
+        revalidator: {
+          revalidateCurrentOutreachOffer: vi.fn(
+            async () =>
+              ({
+                kind: "FAILURE",
+                reasonCode: "TEST",
+                retryable: false,
+              }) as const,
+          ),
+          validateAdmission: vi.fn(),
+        },
+        readExecutionPolicy: async () => ({
+          ...RECOVERY_EXECUTION_DEFAULTS,
+          initialOutreachToolCalls: requested,
+          initialOutreachMaxToolCalls: ceiling,
+          initialOutreachMaxProductDetailReads: requested + 1,
+        }),
+      });
+      await service.resolve({
+        shopId: "shop-1",
+        checkoutRecoveryId: "recovery-1",
+        outreachAttemptId: "attempt-1",
+      });
+      expect(agent).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          maxMcpCalls: effective,
+          executionLimits: expect.objectContaining({
+            toolCalls: effective,
+            maxProductDetailReads: effective,
+          }),
+        }),
+      );
+    },
+  );
+
   it("builds BG010 input from the exact outreach attempt and returns its validated decision", async () => {
     const builtContext = {
       shopId: "shop-1",
