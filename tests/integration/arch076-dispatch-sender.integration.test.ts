@@ -2,7 +2,15 @@ import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import { sha256 } from "../../src/services/recovery-multipart/frozen.js";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 const config = vi.hoisted(() => ({
   rowId: "",
   version: 1,
@@ -46,6 +54,7 @@ const suite =
 suite("ARCH076 dispatch identity and enrollment serialization", () => {
   const db = new PrismaClient({
     datasourceUrl: process.env.TEST_DATABASE_URL!,
+    transactionOptions: { timeout: 30_000 },
   });
   const shops: string[] = [];
   const recipients: string[] = [];
@@ -113,6 +122,10 @@ suite("ARCH076 dispatch identity and enrollment serialization", () => {
       create: { id: "default", checkoutRecoveryLifetimeDays: 30 },
       update: { checkoutRecoveryLifetimeDays: 30 },
     });
+  });
+  afterEach(() => {
+    config.account = account;
+    config.phone = phone;
   });
   afterAll(async () => {
     await db.$disconnect();
@@ -198,7 +211,6 @@ suite("ARCH076 dispatch identity and enrollment serialization", () => {
     await db.whatsAppPoolSender.delete({
       where: { providerPhoneNumberId: racePhone },
     });
-    config.phone = phone;
   });
   it("pooled assignment pins exact phone despite drain; current singleton is never selected", async () => {
     await db.whatsAppPoolSender.create({
@@ -409,7 +421,6 @@ suite("ARCH076 dispatch identity and enrollment serialization", () => {
       kind: "suppressed",
       reason: "already-admitted-or-sent",
     });
-    config.account = account;
   });
 
   it("actual standalone permit wins enrollment race and exposes immutable protected use", async () => {
@@ -492,7 +503,6 @@ suite("ARCH076 dispatch identity and enrollment serialization", () => {
         where: { providerPhoneNumberId: racePhone },
       }),
     ).toBeNull();
-    config.phone = phone;
   });
 
   it("multipart historical proof cannot bypass an absent sender assignment", async () => {

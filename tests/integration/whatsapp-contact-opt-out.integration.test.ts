@@ -44,6 +44,12 @@ const sender = async () => ({
   providerAccountId: "waba-1",
   providerPhoneNumberId: "phone-1",
 });
+// Colima can be slow under load. The disposable database owns fixture cleanup.
+const createTestDatabase = () =>
+  new PrismaClient({
+    datasourceUrl: url!,
+    transactionOptions: { timeout: 30_000 },
+  });
 const optOut = (db: PrismaClient) =>
   new WhatsAppContactOptOutService(db, sender, undefined, () => now);
 
@@ -51,7 +57,7 @@ describeWithDatabase("ARCH-045 WhatsApp STOP PostgreSQL", () => {
   it.each(["STOP", "UNSUBSCRIBE", "STOPP", "DUR", "PARAR", "STOPPA"])(
     "updates Shopify and Woo registered phones, never another number; duplicate, later Shopify grant and merchant re-enable cannot clear %s",
     async (command) => {
-      const db = new PrismaClient({ datasourceUrl: url! });
+      const db = createTestDatabase();
       const suffix = randomUUID().replaceAll("-", "");
       const { phone, canonical } = recipientFor(11);
       const shopA = `stop-a-${suffix}`;
@@ -244,14 +250,13 @@ describeWithDatabase("ARCH-045 WhatsApp STOP PostgreSQL", () => {
           ),
         ).toBe(true);
       } finally {
-        await db.shop.deleteMany({ where: { id: { in: [shopA, shopB] } } });
         await db.$disconnect();
       }
     },
   );
 
   it("quoted STOP blocks only its verified shop; unresolvable quoted STOP falls back to every shop", async () => {
-    const db = new PrismaClient({ datasourceUrl: url! });
+    const db = createTestDatabase();
     const suffix = randomUUID().replaceAll("-", "");
     const { phone, canonical } = recipientFor(12);
     const shopA = `quoted-a-${suffix}`;
@@ -375,13 +380,12 @@ describeWithDatabase("ARCH-045 WhatsApp STOP PostgreSQL", () => {
         expect.objectContaining({ outcome: "global_fallback" }),
       );
     } finally {
-      await db.shop.deleteMany({ where: { id: { in: [shopA, shopB] } } });
       await db.$disconnect();
     }
   });
 
   it("resumes partial merchant Support publication from durable STOP without duplicating notices", async () => {
-    const db = new PrismaClient({ datasourceUrl: url! });
+    const db = createTestDatabase();
     const suffix = randomUUID().replaceAll("-", "");
     const { phone, canonical } = recipientFor(13);
     const shops = [`notice-a-${suffix}`, `notice-b-${suffix}`];
@@ -436,7 +440,6 @@ describeWithDatabase("ARCH-045 WhatsApp STOP PostgreSQL", () => {
         }),
       ).toBe(2);
     } finally {
-      await db.shop.deleteMany({ where: { id: { in: shops } } });
       await db.$disconnect();
     }
   });

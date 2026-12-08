@@ -33,7 +33,8 @@ suite("ARCH076 exact incoming sender generations", () => {
   const db = new PrismaClient({
     datasourceUrl: process.env.TEST_DATABASE_URL!,
   });
-  let rowId: string, policy: RoutingPersistencePolicy;
+  let senderConfiguration: { id: string; version: number };
+  let policy: RoutingPersistencePolicy;
   const account = "91001",
     phone = "81001",
     past = new Date(Date.now() - 1000);
@@ -53,19 +54,18 @@ suite("ARCH076 exact incoming sender generations", () => {
     content: { type: "text", text: "Can it arrive Friday?" },
   });
   beforeAll(async () => {
-    rowId = (
-      await db.platformConfiguration.upsert({
-        where: {
-          environment_key: { environment: "test", key: "messaging.sender" },
-        },
-        create: {
-          environment: "test",
-          key: "messaging.sender",
-          value: { fixture: true },
-        },
-        update: {},
-      })
-    ).id;
+    senderConfiguration = await db.platformConfiguration.upsert({
+      where: {
+        environment_key: { environment: "test", key: "messaging.sender" },
+      },
+      create: {
+        environment: "test",
+        key: "messaging.sender",
+        value: { fixture: true },
+      },
+      update: {},
+      select: { id: true, version: true },
+    });
     const p = await db.platformConfiguration.upsert({
       where: {
         environment_key: { environment: "test", key: "recovery.routingAgent" },
@@ -129,8 +129,8 @@ suite("ARCH076 exact incoming sender generations", () => {
       db,
       () => new Date(),
       async () => ({
-        rowId,
-        version: 1,
+        rowId: senderConfiguration.id,
+        version: senderConfiguration.version,
         environment: "test",
         accountId: account,
       }),
