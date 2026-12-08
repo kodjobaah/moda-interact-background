@@ -3,6 +3,7 @@ import {
   storedShopperLanguage,
 } from "./customer-outreach-locale.js";
 import { OPTIONAL_ENRICHMENT_FALLBACK } from "../../agents/initial-outreach-neutral-evaluation.js";
+import { requiresCheckoutValidation } from "@modainteract/moda-interact-shared/commerce/outreach";
 import { merchantFollowUpOfferService } from "../recovery-offers/merchant-follow-up-offer.service.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
@@ -743,6 +744,9 @@ export class AutomatedRecoveryTemplateService {
           offerPresentation = "NO_OFFER";
           recoveryPromise = { kind: "NO_OFFER" };
         } else if (result.kind === "CHECKOUT_DISCOUNT") {
+          const conditional =
+            result.group.verdict === "UNVERIFIABLE" &&
+            result.offerSet.offers.length === 1;
           if (
             result.shopId !== input.shopId ||
             result.checkoutRecoveryId !== input.recoveryId ||
@@ -753,7 +757,7 @@ export class AutomatedRecoveryTemplateService {
           if (
             result.generation !== recovery.generation ||
             result.fingerprint !== fingerprint ||
-            result.group.verdict !== "SUPPORTED" ||
+            (!conditional && result.group.verdict !== "SUPPORTED") ||
             !sameReconciledPrices(
               result.priceReconciliation,
               context.priceReconciliation,
@@ -772,7 +776,9 @@ export class AutomatedRecoveryTemplateService {
               member.providerDiscountId !== offer.providerDiscountId ||
               member.method !== offer.method ||
               member.code !== offer.code ||
-              member.eligibility.verdict !== "SUPPORTED"
+              (conditional
+                ? !requiresCheckoutValidation(member.eligibility)
+                : member.eligibility.verdict !== "SUPPORTED")
             )
               return null;
             return { offer, member };

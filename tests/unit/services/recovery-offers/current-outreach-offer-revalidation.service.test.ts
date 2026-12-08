@@ -584,6 +584,46 @@ describe("current outreach offer revalidation", () => {
     });
   });
 
+  it("keeps an active offer with unknown applicability during initial outreach revalidation", async () => {
+    const { service } = makeService({
+      toolResult: mcpSuccess({
+        details: {
+          ...details,
+          offer: { ...details.offer, support: "UNKNOWN" },
+          facts: { ...details.facts, completeness: "PARTIAL" },
+        },
+      }),
+    });
+    await expect(
+      service.revalidateCurrentOutreachOffer({
+        ...input(),
+        allowCheckoutValidation: true,
+      }),
+    ).resolves.toMatchObject({
+      kind: "VALIDATED",
+      result: {
+        kind: "CHECKOUT_DISCOUNT",
+        group: { verdict: "UNVERIFIABLE", offerIds: ["offer-1"] },
+        members: [
+          {
+            offerId: "offer-1",
+            eligibility: {
+              verdict: "UNVERIFIABLE",
+              reasonCodes: expect.arrayContaining([
+                "CHECKOUT_VALIDATION_REQUIRED",
+              ]),
+            },
+          },
+        ],
+      },
+    });
+    await expect(
+      service.revalidateCurrentOutreachOffer(input()),
+    ).resolves.toMatchObject({
+      kind: "NO_VERIFIED_OFFER",
+    });
+  });
+
   it("rejects a freshly inactive provider offer", async () => {
     const inactiveDetails = {
       ...details,

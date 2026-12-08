@@ -211,6 +211,6 @@ it("prefers an explicitly injected model to production credential creation", asy
       }) as never,
   });
   expect(result.kind).toBe("NO_VERIFIED_OFFER");
-  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledOnce();
   expect(createModelInvoker).not.toHaveBeenCalled();
 });

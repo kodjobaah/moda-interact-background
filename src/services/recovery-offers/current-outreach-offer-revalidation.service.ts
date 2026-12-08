@@ -1,5 +1,9 @@
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import {
+  requiresCheckoutValidation,
+  selectInitialOutreachOffers,
+} from "@modainteract/moda-interact-shared/commerce/outreach";
+import {
   CommerceToolOutputs,
   InitialOutreachCheckoutOfferSetSchema,
 } from "@modainteract/moda-interact-shared/commerce";
@@ -143,6 +147,7 @@ function candidateFromDetails(
   context: InitialOutreachAgentContext,
   details: InitialOutreachCommerceDiscountDetails,
   clock: () => Date,
+  allowCheckoutValidation: boolean,
 ): ObservedCheckoutOffer {
   const offer = details.offer as InitialOutreachCommerceOffer;
   return {
@@ -154,6 +159,7 @@ function candidateFromDetails(
       details,
       priceReconciliation: context.priceReconciliation,
       evaluatedAt: clock(),
+      allowCheckoutValidation,
     }),
   };
 }
@@ -163,12 +169,24 @@ function makeCheckoutResult(
   proposed: Extract<InitialOutreachAgentResult, { kind: "CHECKOUT_DISCOUNT" }>,
   candidates: readonly ObservedCheckoutOffer[],
   discoveryIncomplete: boolean,
+  allowCheckoutValidation: boolean,
 ): Extract<InitialOutreachAgentResult, { kind: "CHECKOUT_DISCOUNT" }> | null {
-  const group = selectCompatibleCheckoutOffers({
+  const select = allowCheckoutValidation
+    ? selectInitialOutreachOffers
+    : selectCompatibleCheckoutOffers;
+  const group = select({
     candidates,
     proposedOfferIds: proposed.offerSet.offers.map((offer) => offer.offerId),
   });
-  if (group.verdict !== "SUPPORTED" || group.offerIds.length < 1) return null;
+  const conditional =
+    allowCheckoutValidation &&
+    group.verdict === "UNVERIFIABLE" &&
+    group.offerIds.length === 1;
+  if (
+    (!conditional && group.verdict !== "SUPPORTED") ||
+    group.offerIds.length < 1
+  )
+    return null;
   const byId = new Map(
     candidates.map((candidate) => [candidate.offer.offerId, candidate]),
   );
@@ -176,7 +194,9 @@ function makeCheckoutResult(
     const candidate = byId.get(offerId);
     if (
       !candidate ||
-      candidate.eligibility.verdict !== "SUPPORTED" ||
+      (conditional
+        ? !requiresCheckoutValidation(candidate.eligibility)
+        : candidate.eligibility.verdict !== "SUPPORTED") ||
       candidate.details.providerDiscountId === null
     )
       return null;
@@ -262,6 +282,7 @@ export class CurrentOutreachOfferRevalidationService {
       readBudgetMs?: number;
       discountSourceReadTimeoutMs?: number;
       maxProductDetailReads?: number;
+      allowCheckoutValidation?: boolean;
     }>,
   ): Promise<CurrentOutreachOfferDecision> {
     const initial = await this.dependencies.contextBuilder.build(input);
@@ -460,6 +481,8 @@ export class CurrentOutreachOfferRevalidationService {
             initial,
             details as InitialOutreachCommerceDiscountDetails,
             this.clock,
+            input.allowCheckoutValidation === true &&
+              input.proposed.kind === "CHECKOUT_DISCOUNT",
           ),
         );
       }
@@ -598,6 +621,7 @@ export class CurrentOutreachOfferRevalidationService {
         input.proposed,
         freshCandidates,
         discoveryIncomplete,
+        input.allowCheckoutValidation === true,
       );
       if (!result)
         return noOffer(

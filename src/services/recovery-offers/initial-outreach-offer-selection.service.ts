@@ -339,6 +339,7 @@ export class InitialOutreachOfferSelectionService {
       outreachAttemptId: input.outreachAttemptId,
       proposed: result,
       signal,
+      allowCheckoutValidation: true,
       readBudgetMs: runtimePolicy.outreachRevalidationTimeoutMs,
       discountSourceReadTimeoutMs: runtimePolicy.discountSourceReadTimeoutMs,
       maxProductDetailReads: runtimePolicy.initialOutreachMaxProductDetailReads,

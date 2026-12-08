@@ -6,6 +6,7 @@ import type {
   InitialOutreachCommerceOffer,
 } from "./initial-outreach-offer.types.js";
 import { evaluatePurchaseDiscount } from "../commerce/recommendations/eligibility.js";
+import { evaluatePurchaseDiscount as evaluateSharedDiscount } from "@modainteract/moda-interact-shared/commerce/outreach";
 import type { DiscountEvaluationPurchase } from "../commerce/recommendations/eligibility.js";
 
 export type EvaluateCheckoutDiscountInput = Readonly<{
@@ -14,6 +15,7 @@ export type EvaluateCheckoutDiscountInput = Readonly<{
   details: InitialOutreachCommerceDiscountDetails | null;
   priceReconciliation: CheckoutPriceReconciliation | null;
   evaluatedAt: Date;
+  allowCheckoutValidation?: boolean;
 }>;
 
 function reportMatchesContext(
@@ -67,10 +69,14 @@ export function evaluateCheckoutDiscount(
     })),
     currentMerchandiseSubtotal: report?.currentMerchandiseSubtotal ?? null,
   };
-  return evaluatePurchaseDiscount({
+  const evaluate = input.allowCheckoutValidation
+    ? evaluateSharedDiscount
+    : evaluatePurchaseDiscount;
+  return evaluate({
     purchase,
     offerFromOptions: input.offerFromOptions,
     details: input.details,
     evaluatedAt: input.evaluatedAt,
+    allowCheckoutValidation: input.allowCheckoutValidation ?? false,
   });
 }

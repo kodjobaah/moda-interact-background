@@ -417,13 +417,16 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
   });
 
   it("uses verified no-offer evidence when the model requests discount details with empty arguments", async () => {
-    const { graph, selector, requests } = fixture([
-      {
-        name: "commerce_get_discount_options",
-        arguments: { limit: 20, cursor: null },
-      },
-      { name: "commerce_get_discount_details", arguments: {} },
-    ]);
+    const { graph, selector, requests } = fixture(
+      [
+        {
+          name: "commerce_get_discount_options",
+          arguments: { limit: 20, cursor: null },
+        },
+        { name: "commerce_get_discount_details", arguments: {} },
+      ],
+      { incompleteDiscountOptions: true },
+    );
 
     expect((await graph.invoke()).finalDecision).toMatchObject({
       kind: "NO_VERIFIED_OFFER",
@@ -745,8 +748,7 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
         },
       );
       expect((await graph.invoke()).finalDecision).toMatchObject({
-        kind: "FAILURE",
-        reasonCode: "OUTREACH_EVALUATION_INVALID_RESULT",
+        kind: "NO_VERIFIED_OFFER",
       });
     },
   );
@@ -857,7 +859,7 @@ it("retains pinned published behavior below host safety while using checkout-onl
     ],
     { behaviourPrompt: "Ask about delivery preferences." },
   );
-  expect((await graph.invoke()).finalDecision.kind).toBe("NO_VERIFIED_OFFER");
+  expect((await graph.invoke()).finalDecision.kind).toBe("CHECKOUT_DISCOUNT");
   const instructions = requests[0]!.instructions.join("\n");
   expect(instructions).toContain("Use source data only.");
   expect(instructions.indexOf("Consent, authorization")).toBeLessThan(

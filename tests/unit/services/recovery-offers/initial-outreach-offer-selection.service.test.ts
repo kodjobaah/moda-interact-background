@@ -70,6 +70,7 @@ describe("InitialOutreachOfferSelectionService", () => {
       outreachAttemptId: "attempt-1",
       proposed: agentResult,
       signal,
+      allowCheckoutValidation: true,
       readBudgetMs: 15_000,
       discountSourceReadTimeoutMs: 10_000,
       maxProductDetailReads: 5,

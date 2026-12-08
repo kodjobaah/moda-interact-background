@@ -233,6 +233,7 @@ function fixture(
     mode: "FIXED" | "AI_BEST_APPLICABLE",
     kind: "CODE" | "AUTOMATIC",
     code: string | null,
+    conditional = false,
   ) => {
     const offerId = mode === "FIXED" ? "fixed-discount-1" : "offer-1";
     context.mode = mode;
@@ -243,6 +244,8 @@ function fixture(
       method: kind,
       code,
     };
+    const verdict = conditional ? "UNVERIFIABLE" : "SUPPORTED";
+    const reasonCodes = conditional ? ["CHECKOUT_VALIDATION_REQUIRED"] : [];
     initialOffers.resolve.mockResolvedValueOnce({
       context,
       currentContext: context,
@@ -258,13 +261,13 @@ function fixture(
             ...offer,
             description: "Save £10",
             eligibility: {
-              verdict: "SUPPORTED",
-              eligibleLineKeys: ["line-0001"],
-              reasonCodes: [],
+              verdict,
+              eligibleLineKeys: conditional ? [] : ["line-0001"],
+              reasonCodes,
             },
           },
         ],
-        group: { verdict: "SUPPORTED", offerIds: [offerId], reasonCodes: [] },
+        group: { verdict, offerIds: [offerId], reasonCodes },
         shopId: "shop-1",
         checkoutRecoveryId: "recovery-1",
         outreachAttemptId: "attempt-1",
@@ -680,6 +683,33 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
         });
     },
   );
+
+  it("prepares the initial code reminder for an active offer subject to checkout validation", async () => {
+    const f = fixture();
+    f.setCheckoutDecision("AI_BEST_APPLICABLE", "CODE", "SHIPFREE", true);
+    f.preparer.prepare.mockResolvedValueOnce({
+      ...basePrepared,
+      purpose: "INITIAL_CODE_OFFER",
+    });
+
+    await expect(
+      f.service.prepare({
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        stage: "INITIAL",
+        policy: { ...policy, recoveryOfferMode: "AI_BEST_APPLICABLE" } as never,
+        conversationLanguageTag: null,
+      }),
+    ).resolves.toMatchObject({
+      kind: "prepared",
+      send: {
+        recoveryPromise: {
+          kind: "CHECKOUT_DISCOUNT",
+          offerSet: { offers: [{ code: "SHIPFREE" }] },
+        },
+      },
+    });
+  });
 
   it("keeps the largest verified homogeneous group and persists only that actual set", async () => {
     const f = fixture();
