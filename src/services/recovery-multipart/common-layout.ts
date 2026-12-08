@@ -65,15 +65,17 @@ export function commonLayoutVariables(
     "checkout.url": checkoutUrl,
   };
 }
-/** Derive boundaries only from the approved renderer's own generated output,
- * never by searching/stripping the authored body. No layout copy lives here. */
+/** Derive boundaries from the approved renderer's output. */
 export function renderCommonLayoutBoundaries(
   reference: CommonRecoveryLayoutReference,
   variables: CommonLayoutVariables,
   body: string,
   shopId: string,
   conversationId = "",
-  onRefusal?: (stage: string, reason: string) => void,
+  options?: {
+    acceptExactAiEnvelope?: boolean;
+    onRefusal?: (stage: string, reason: string) => void;
+  },
 ): CommonLayoutReceipt["boundaries"] | null {
   if (readRecoveryCommonReference(reference).kind !== "ok") return null;
   const context: VerifiedWrapperContext = {
@@ -100,7 +102,7 @@ export function renderCommonLayoutBoundaries(
     responseBody: marker,
   });
   if (probe.kind !== "rendered") {
-    onRefusal?.("WRAPPER_PROBE", probe.reason);
+    options?.onRefusal?.("WRAPPER_PROBE", probe.reason);
     return null;
   }
   const at = probe.body.indexOf(marker);
@@ -113,10 +115,22 @@ export function renderCommonLayoutBoundaries(
     responseBody: body,
   });
   if (actual.kind !== "rendered") {
-    onRefusal?.("WRAPPER_BODY", actual.reason);
+    if (options?.acceptExactAiEnvelope && actual.reason === "ALREADY_WRAPPED") {
+      const answer = body.slice(header.length, body.length - footer.length);
+      const verified = renderPreparedWrapper({
+        prepared: reference.prepared,
+        context,
+        responseBody: answer,
+      });
+      if (verified.kind === "rendered" && verified.body === body)
+        return { header, body: answer, footer };
+    }
+    options?.onRefusal?.("WRAPPER_BODY", actual.reason);
     return null;
   }
-  return actual.body === header + body + footer ? { header, body, footer } : null;
+  return actual.body === header + body + footer
+    ? { header, body, footer }
+    : null;
 }
 export function readCommonLayoutReceipt(
   raw: unknown,

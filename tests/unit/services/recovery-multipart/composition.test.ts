@@ -195,6 +195,55 @@ function presentation(
   };
 }
 describe("one saved common recovery source production composition", () => {
+  it("sends AI text with the current approved layout only once", async () => {
+    const { service } = harness();
+    const input = {
+      conversationId: "conversation",
+      messageIdentity: "message",
+      source: "AI" as const,
+      responseBody: "I couldn't verify the minimum spend.",
+    };
+    const prepared = await service.renderConversationResponse(input);
+    if (prepared.kind !== "rendered" || !prepared.commonLayout)
+      throw Error("fixture");
+
+    const reply = presentation(prepared.body, null);
+    const rendered = await service.renderConversationResponse({
+      ...input,
+      responseBody: prepared.body,
+      commercePresentation: {
+        ...reply,
+        envelope: { ...reply.envelope, details: {} },
+        verified: {
+          ...reply.verified,
+          disposition: "STANDARD",
+          productFacts: [],
+        },
+      },
+    });
+    expect(rendered).toMatchObject({
+      kind: "rendered",
+      body: prepared.body,
+      commonLayout: prepared.commonLayout,
+      multipartPlan: prepared.multipartPlan,
+    });
+
+    const { header, footer } = prepared.commonLayout.boundaries;
+    await expect(
+      service.renderConversationResponse({
+        ...input,
+        responseBody: header + prepared.body + footer,
+      }),
+    ).resolves.toMatchObject({ kind: "rejected", reason: "PREPARED_INVALID" });
+    await expect(
+      service.renderConversationResponse({
+        ...input,
+        source: "HUMAN",
+        responseBody: prepared.body,
+      }),
+    ).resolves.toMatchObject({ kind: "rejected", reason: "PREPARED_INVALID" });
+  });
+
   it.each(["AI", "HUMAN"] as const)(
     "uses custom source for %s with exact authored body and footer on every part",
     async (source) => {
@@ -356,9 +405,10 @@ describe("one saved common recovery source production composition", () => {
       repository: f.repository,
       logger: { warn } as never,
     });
-    const responseBody =
-      "Custom hello Saved Shop\nCustom site https://shop.example\n" +
-      `Exact answer\n\nCustom basket footer\n${checkout}`;
+    const header =
+      "Custom hello Saved Shop\nCustom site https://shop.example\n";
+    const footer = `\n\nCustom basket footer\n${checkout}`;
+    const responseBody = header + header + "Exact answer" + footer + footer;
     expect(
       await service.renderConversationResponse({
         conversationId: "conversation",

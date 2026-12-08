@@ -182,8 +182,11 @@ export async function composeCommonReply(
     middle,
     context.shopId,
     input.conversationId,
-    (stage, reason) => {
-      renderDiagnostic.refusal = { stage, reason };
+    {
+      acceptExactAiEnvelope: input.source === "AI",
+      onRefusal: (stage, reason) => {
+        renderDiagnostic.refusal = { stage, reason };
+      },
     },
   );
   if (!boundaries)
