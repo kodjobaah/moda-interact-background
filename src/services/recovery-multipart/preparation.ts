@@ -73,7 +73,11 @@ export function readCommonMultipartPreparation(
   try {
     plan = parseRecoveryCompositeMultipartDeliveryPlanV2(
       r.plan,
-      { checkoutUrl: common.variables["checkout.url"], compositeV2: trustedV2 },
+      {
+        checkoutUrl: common.variables["checkout.url"],
+        compositeV2: trustedV2,
+        checkoutFooter: "FINAL_PART",
+      },
       sha256,
     );
   } catch {

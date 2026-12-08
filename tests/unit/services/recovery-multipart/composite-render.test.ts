@@ -20,7 +20,7 @@ import {
 import type { CommonLayoutReceipt } from "../../../../src/services/recovery-multipart/common-layout.js";
 const hash = (b: Buffer | string) =>
   createHash("sha256").update(b).digest("hex");
-// Authored test frames allow the exact multiline header on host and Linux Pango.
+// Authored test frames allow both names and overflow cases on host and Linux Pango.
 // Production profile values remain owned by the saved template.
 const renderProfiles = profiles.map((profile, index) =>
   index === 0
@@ -133,6 +133,7 @@ describe("actual packed composite renderer through Background host", () => {
           prepared: templateProfile(profile),
         },
         variables: {
+          "shop.name": overflow ? "W".repeat(145) : "Example Shop",
           "checkout.url": "https://shop.example/checkout",
           "shop.websiteUrl": "https://shop.example",
         },

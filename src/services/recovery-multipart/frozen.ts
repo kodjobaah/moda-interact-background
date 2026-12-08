@@ -216,7 +216,13 @@ export function readFrozenMultipart(raw: unknown): FrozenMultipart | null {
   try {
     plan = parseRecoveryCompositeMultipartDeliveryPlanV2(
       raw.plan,
-      { checkoutUrl: raw.checkoutUrl, compositeV2: trustedV2 },
+      {
+        checkoutUrl: raw.checkoutUrl,
+        compositeV2: trustedV2,
+        ...(header.schemaVersion === 2
+          ? { checkoutFooter: "FINAL_PART" as const }
+          : {}),
+      },
       sha256,
     );
   } catch {

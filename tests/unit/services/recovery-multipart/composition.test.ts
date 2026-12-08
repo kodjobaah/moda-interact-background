@@ -876,6 +876,7 @@ describe("single-bubble composite opt-in", () => {
       expect(f.prepare.mock.calls[0]![0].provenance.headerText).toBe(
         "Shop: Saved Shop\n──────────\n",
       );
+      expect(f.prepare.mock.calls[0]![0].provenance.displayName).toBe("Saved Shop");
       expect(f.prepare.mock.calls[0]![0].provenance.headerText).not.toContain(
         "https://",
       );
@@ -941,7 +942,7 @@ describe("single-bubble composite opt-in", () => {
           plan: {
             schemaVersion: 1,
             kind: "TEXT",
-            body: r.commonLayout.boundaries.header + r.commonLayout.boundaries.footer,
+            body: r.commonLayout.variables["shop.name"],
           },
         },
         {
@@ -978,6 +979,7 @@ describe("single-bubble composite opt-in", () => {
         now: new Date(),
       });
       expect(requireFrozenMultipart(source)).toEqual(source);
+      expect(r.multipartPlan.parts.filter((part) => part.plan.body.includes(checkout))).toHaveLength(1);
     },
   );
   it("keeps the already-prepared product when composite rendering is omitted", async () => {

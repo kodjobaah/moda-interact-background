@@ -47,6 +47,7 @@ import type { CommercePresentationInput } from "../conversation-wrappers/contrac
 /** Host-owned immutable source/output attestation, separate from stored plan provenance. */
 const Receipt = z.strictObject({
   schemaVersion: z.literal(2),
+  displayName: z.string().optional(),
   logo: ConversationPreparedBrandImageSchema,
   product: ConversationPreparedProductImageSchema.nullable(),
   verifiedProducts: ConversationVerifiedProductsSchema.nullable(),
@@ -158,13 +159,16 @@ export function compositeTrustedContextV2(
   const selected = readTemplateCompositeProfile(common);
   if (
     !selected ||
-    r.templateReferenceHash !== digest(canonicalJson(common.commonRef))
+    r.templateReferenceHash !== digest(canonicalJson(common.commonRef)) ||
+    (r.displayName !== undefined &&
+      r.displayName !== common.variables["shop.name"])
   )
     return null;
   return {
     provenance: {
       schemaVersion: 2,
       ...sourceProvenance(r, common),
+      ...(r.displayName !== undefined ? { displayName: r.displayName } : {}),
       layoutVersion: "RECOVERY_COMPOSITE_V2",
       rendererVersion: "RECOVERY_COMPOSITE_V2",
       profile: selected.profile,
@@ -254,9 +258,10 @@ export async function prepareCompositeReply(
         reason,
         productRequested,
         fallback: useProduct ? "PRODUCT_IMAGE" : "TEXT",
-        durationMs: Number.isFinite(start) && Number.isFinite(now())
-          ? Math.max(0, now() - start)
-          : 0,
+        durationMs:
+          Number.isFinite(start) && Number.isFinite(now())
+            ? Math.max(0, now() - start)
+            : 0,
       });
     omissionLogged = true;
     return useProduct
@@ -359,6 +364,7 @@ export async function prepareCompositeReply(
     const provenance: RecoveryCompositeTrustedContextV2["provenance"] = {
       schemaVersion: 2,
       ...sourceProvenance(sources, input.common),
+      displayName: input.common.variables["shop.name"],
       layoutVersion: "RECOVERY_COMPOSITE_V2",
       rendererVersion: "RECOVERY_COMPOSITE_V2",
       profile: selected.profile,
@@ -397,6 +403,7 @@ export async function prepareCompositeReply(
     const receipt: CompositeReceipt = {
       schemaVersion: 2,
       ...sources,
+      displayName: provenance.displayName,
       templateReferenceHash: digest(canonicalJson(input.common.commonRef)),
       fontResourceSha256: identity.fontResourceSha256,
       runtimeSha256: identity.runtimeSha256,

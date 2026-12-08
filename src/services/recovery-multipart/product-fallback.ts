@@ -33,32 +33,48 @@ export function buildVerifiedProductFallback(input: {
     }).kind !== "SOURCE"
   )
     return null;
-  const { header, body, footer } = common.boundaries;
+  const { body, footer } = common.boundaries;
   const answer = body + footer;
-  const captionFits = Array.from(answer).length <= 1024;
+  const captionLimit = 1024;
+  let caption = answer;
+  let continuation = "";
+  if (Array.from(answer).length > captionLimit) {
+    // Split the authored answer at whitespace, leaving the complete footer on
+    // the last message and keeping each URL intact.
+    const prefix = Array.from(body).slice(0, captionLimit).join("");
+    const split = prefix.search(/\s+\S*$/u);
+    if (split <= 0 || !body.slice(0, split).trim()) return null;
+    caption = body.slice(0, split);
+    continuation = body.slice(split) + footer;
+  }
   return buildRecoveryMultipartDeliveryPlan({
     checkoutUrl: common.variables["checkout.url"],
+    checkoutFooter: "FINAL_PART",
     parts: [
       {
         role: "HEADER",
-        plan: { schemaVersion: 1, kind: "TEXT", body: header + footer },
+        plan: {
+          schemaVersion: 1,
+          kind: "TEXT",
+          body: common.variables["shop.name"],
+        },
       },
       {
         role: "PRODUCT",
-        plan: { ...productPlan, body: captionFits ? answer : footer },
+        plan: { ...productPlan, body: caption },
       },
-      ...(captionFits
-        ? []
-        : [
+      ...(continuation
+        ? [
             {
               role: "ANSWER" as const,
               plan: {
                 schemaVersion: 1 as const,
                 kind: "TEXT" as const,
-                body: answer,
+                body: continuation,
               },
             },
-          ]),
+          ]
+        : []),
     ],
   });
 }

@@ -31,6 +31,20 @@ export function exactCommonDecomposition(
       : p.body === body;
   }
   if (
+    parts[0]!.role === "HEADER" &&
+    parts[0]!.plan.kind === "TEXT" &&
+    parts[0]!.plan.body === common.variables["shop.name"] &&
+    parts[1]?.role === "PRODUCT"
+  ) {
+    const caption = parts[1].plan.body;
+    const continuation = parts[2]?.plan.body;
+    return continuation === undefined
+      ? caption === boundaries.body + boundaries.footer
+      : boundaries.body.startsWith(caption) &&
+          continuation ===
+            boundaries.body.slice(caption.length) + boundaries.footer;
+  }
+  if (
     parts.length === 2 &&
     parts[0]!.role === "HEADER" &&
     parts[1]!.role === "PRODUCT" &&
