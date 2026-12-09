@@ -6,6 +6,7 @@ import {
   exampleTurn,
 } from "@modainteract/moda-interact-shared/commerce";
 import {
+  verifyCommerceOptionFacts,
   verifyCommerceProductFacts,
   type CommerceVerifiedPresentation,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
@@ -87,6 +88,57 @@ describe("bound refreshed identity terminal presentation", () => {
     expect(body).toContain("4");
     expect(body).not.toContain("Old title");
     expect(input.original).toEqual(before);
+  });
+  it("shows verified stock only for the selected variant in an options reply", () => {
+    const input = fixture();
+    const currentVariant = {
+      ...product,
+      variantId: "v-blue",
+      stock: { status: "KNOWN", scope: "VARIANT", quantity: 4 },
+      options: {
+        status: "AVAILABLE",
+        items: [
+          { name: "Colour", values: ["Blue", "Red"], usedForVariants: true },
+        ],
+      },
+      selectedOptions: [{ name: "Colour", value: "Blue" }],
+    };
+    const selection = [{ productId: pair.productId, variantId: "v-blue" }];
+    const currentProducts = [currentVariant];
+    const verified = verifyCommerceOptionFacts(selection, currentProducts);
+    if (verified.kind !== "verified")
+      throw new Error("Invalid options fixture");
+    const original = {
+      ...input.original,
+      details: { productOptionSelections: selection },
+    };
+    const body = renderRefreshedRecoveryIdentityDecision({
+      ...input,
+      original,
+      currentProducts,
+      receipt: {
+        ...input.receipt,
+        binding: {
+          ...input.receipt.binding,
+          toolName: "recovery_complete_options",
+        },
+        mode: "PRODUCT_OPTIONS",
+        canonicalSha256: digest(canonicalJson(original)),
+      },
+      presentation: {
+        ...input.presentation,
+        disposition: "PRODUCT_OPTIONS",
+        productFacts: [],
+        optionFacts: verified.optionFacts,
+      },
+    });
+    expect(body).toContain("Colour: Blue, Red");
+    expect(body).toContain(
+      "The listed options do not confirm which variants are in stock.",
+    );
+    expect(body).toContain("Colour: Blue");
+    expect(body).toMatch(/stock.*selected variant.*4/i);
+    expect(body).not.toContain("Old title");
   });
   it.each(["canonical", "turn", "contract", "pair", "mode"])(
     "fails closed for mismatched %s provenance",

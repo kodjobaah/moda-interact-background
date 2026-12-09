@@ -21,6 +21,7 @@ import {
   PresentationVerificationError,
 } from "./presentation.js";
 import {
+  composeCommerceWhatsAppPreview,
   CommerceVerifiedPresentationSchema,
   type CommerceVerifiedPresentation,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
@@ -806,12 +807,16 @@ async function execute(
     const identityDecisionState: {
       receipt: RecoveryIdentityDecisionReceipt | null;
     } = { receipt: null };
+    let unsupportedShippingOmitted = false;
     const rawTerminalFinalizer = makeRecoveryTerminalFinalizer({
       responseContract: manifest.responseContract,
       responseContractHash: manifest.responseContractHash,
       digest,
       platform: recommendationContext.provider,
       locale: resolveModaConfigurationLocale(language.tag),
+      onUnsupportedShippingOmitted: () => {
+        unsupportedShippingOmitted = true;
+      },
       onRejected: (reason, field, modelStep) => {
         logger.warn("commerce.response.terminal_rejected", {
           ...modelBridgeIdentifiers,
@@ -829,6 +834,7 @@ async function execute(
           project: (
             input: Parameters<typeof rawTerminalFinalizer.project>[0],
           ) => {
+            unsupportedShippingOmitted = false;
             const decision = rawTerminalFinalizer.project(input);
             identityDecisionState.receipt = captureRecoveryIdentityDecision(
               input,
@@ -858,6 +864,7 @@ async function execute(
             ]
           : []),
         "When asked about stock for other options, distinguish verified variant availability from option names alone. For cheaper alternatives, verify currency and price against the selected item and include the verified product-page URL when available.",
+        "Only include shipping selections or a shipping disposition when the latest request asks about shipping and the current shipping tool result supports the selection. Use product details for stock questions and select current exact variants, including the customer-selected variant when verified.",
         ...finalizationInstructions,
         PRODUCT_DISCOVERY_INSTRUCTION,
         recommendationContext.platformText,
@@ -2609,6 +2616,27 @@ async function execute(
         evidenceIds: [],
         details: {},
       };
+    }
+    if (unsupportedShippingOmitted && envelope.answerKind === "ANSWER") {
+      // Discard model prose that may repeat the unsupported shipping claim.
+      const catalogueReply = composeCommerceWhatsAppPreview({
+        envelope,
+        presentation: commerceVerifiedPresentation,
+        responseStyle: "LEGACY",
+      });
+      envelope =
+        catalogueReply.kind === "ready" &&
+        (commerceVerifiedPresentation.products.length ||
+          commerceVerifiedPresentation.productFacts?.length ||
+          commerceVerifiedPresentation.optionFacts.length)
+          ? { ...envelope, replyText: catalogueReply.body }
+          : {
+              ...envelope,
+              answerKind: "REFER_TO_STORE",
+              referralReason: "UNVERIFIABLE_FACTS",
+              evidenceIds: [],
+              details: {},
+            };
     }
     compositionDiagnostic({
       stage: "VERIFIED_PROJECTION",

@@ -397,6 +397,46 @@ describe("application flat terminal finalization", () => {
       }).kind,
     ).toBe("invalid");
   });
+  it("keeps a verified product selection when its shipping adjunct has no evidence", () => {
+    const { project, common } = setup();
+    const productOnly = observations.slice(0, 1);
+    const args = {
+      ...common,
+      shippingInformationSelection: pair,
+      responseDisposition: "SHIPPING_INFORMATION_UNVERIFIED",
+    };
+    expect(
+      project(
+        "recovery_complete_details_with_context",
+        { ...args, productDetailSelections: [pair] },
+        null,
+        productOnly,
+      ),
+    ).toMatchObject({
+      kind: "decision",
+      value: { details: { productDetailSelections: [pair] } },
+    });
+    const result = project(
+      "recovery_complete_recommendations",
+      {
+        ...args,
+        productRecommendationVersion: "1",
+        productRecommendations: [pair],
+      },
+      null,
+      productOnly,
+    );
+    expect(result.kind).toBe("decision");
+    if (result.kind !== "decision")
+      throw new Error("Expected catalogue decision");
+    expect(result.value.details).toEqual({
+      productRecommendationVersion: "1",
+      productRecommendations: [pair],
+    });
+    expect(
+      project("recovery_complete_shipping", args, null, productOnly).kind,
+    ).toBe("invalid");
+  });
   it("preserves explicitly selected shipping adjuncts on each sole product family", () => {
     const { project, common } = setup();
     for (const [name, field] of [

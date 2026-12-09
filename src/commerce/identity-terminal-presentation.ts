@@ -1,4 +1,7 @@
-import { createInternationalizationRuntime } from "@modainteract/moda-interact-shared/internationalization";
+import {
+  createInternationalizationRuntime,
+  type ModaSupportedLanguageTag,
+} from "@modainteract/moda-interact-shared/internationalization";
 import { BRIEF_PRODUCT_COPY } from "./brief-product-list.js";
 import {
   canonicalJson,
@@ -13,7 +16,6 @@ import {
   verifyCommerceProductFacts,
   verifyCommerceOptionFacts,
   renderCommerceProductFacts,
-  renderProductOptionFacts,
   type CommerceVerifiedPresentation,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type {
@@ -21,6 +23,28 @@ import type {
   TerminalDecisionInput,
   TerminalDecisionResult,
 } from "@modainteract/moda-interact-shared/commerce/runner";
+const OPTION_STOCK_LIMITATION: Record<ModaSupportedLanguageTag, string> = {
+  "zh-Hans": "列出的选项不代表有库存。",
+  "zh-Hant": "列出的選項不代表有庫存。",
+  cs: "Uvedené možnosti nepotvrzují dostupnost zboží.",
+  da: "De viste valgmuligheder bekræfter ikke lagerstatus.",
+  de: "Die aufgeführten Optionen bestätigen keinen Lagerbestand.",
+  en: "The listed options do not confirm which variants are in stock.",
+  es: "Las opciones indicadas no confirman qué variantes están en stock.",
+  fi: "Luetellut vaihtoehdot eivät vahvista varastosaldoa.",
+  fr: "Les options indiquées ne confirment pas quelles variantes sont en stock.",
+  it: "Le opzioni elencate non confermano quali varianti sono disponibili.",
+  ja: "表示されているオプションだけでは在庫の有無は確認できません。",
+  ko: "표시된 옵션만으로는 재고 여부를 확인할 수 없습니다.",
+  nb: "Alternativene som vises, bekrefter ikke lagerstatus.",
+  nl: "De getoonde opties bevestigen niet welke varianten op voorraad zijn.",
+  pl: "Wymienione opcje nie potwierdzają dostępności wariantów.",
+  "pt-BR": "As opções listadas não confirmam quais variantes estão em estoque.",
+  "pt-PT": "As opções apresentadas não confirmam quais as variantes em stock.",
+  sv: "De angivna alternativen bekräftar inte vilka varianter som finns i lager.",
+  th: "ตัวเลือกที่แสดงไม่ได้ยืนยันว่ารุ่นใดมีสินค้าในสต็อก",
+  tr: "Listelenen seçenekler hangi varyantların stokta olduğunu doğrulamaz.",
+};
 export type RecoveryIdentityMode = "PRODUCT_DETAILS" | "PRODUCT_OPTIONS";
 export function recoveryIdentityMode(
   toolName: string,
@@ -93,7 +117,17 @@ export function renderRefreshedRecoveryIdentityDecision(input: {
       canonicalJson(proof.optionFacts) !== canonicalJson(p.optionFacts)
     )
       throw new Error("IDENTITY_DECISION_FACTS_INVALID");
-    return renderProductOptionFacts(p.optionFacts, p.locale);
+    const stock = verifyCommerceProductFacts(selected, input.currentProducts);
+    if (stock.kind !== "verified")
+      throw new Error("IDENTITY_DECISION_FACTS_INVALID");
+    const rendered = renderCommerceProductFacts(stock.productFacts, p.locale);
+    const limitation = OPTION_STOCK_LIMITATION[p.locale];
+    const listsOtherOptions = stock.productFacts.some((fact) =>
+      fact.options.items.some((option) => option.values.length > 1),
+    );
+    return listsOtherOptions && !rendered.includes(limitation)
+      ? `${rendered}\n\n${limitation}`
+      : rendered;
   }
   const proof = verifyCommerceProductFacts(selected, input.currentProducts);
   if (

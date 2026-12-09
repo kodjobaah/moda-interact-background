@@ -79,6 +79,7 @@ export function makeRecoveryTerminalFinalizer(input: {
   platform: "SHOPIFY" | "WOOCOMMERCE";
   locale: ModaSupportedLanguageTag;
   onRejected?: (reason: string, field: string, modelStep: number) => void;
+  onUnsupportedShippingOmitted?: () => void;
   hasEligibleEvidence?: (evidenceIds: readonly string[]) => boolean;
 }): TerminalDecisionPort | null {
   const contract = verifyResponseContract(
@@ -572,6 +573,38 @@ export function makeRecoveryTerminalFinalizer(input: {
             "INVALID_COMPLETION_FIELDS",
           );
       }
+      const shipping = readCommerceObservedShippingSelections(
+        observations,
+        input.platform,
+      );
+      const shippingSelection = selectedDetails.shippingInformationSelection;
+      const hasShipping =
+        object(shippingSelection) &&
+        shipping.some(
+          (pair) =>
+            pair.productId === shippingSelection.productId &&
+            pair.variantId === shippingSelection.variantId,
+        );
+      const unsupportedSelection =
+        shippingSelection !== undefined && !hasShipping;
+      const unsupportedDisposition =
+        selectedDetails.responseDisposition ===
+          "SHIPPING_INFORMATION_UNVERIFIED" &&
+        !hasShipping &&
+        !shipping.some(
+          (pair) => pair.productId === null && pair.variantId === null,
+        );
+      const omitUnsupportedShipping =
+        (unsupportedSelection || unsupportedDisposition) &&
+        mapping.optional.includes("shippingInformationSelection");
+      if (omitUnsupportedShipping) {
+        delete selectedDetails.shippingInformationSelection;
+        if (
+          selectedDetails.responseDisposition ===
+          "SHIPPING_INFORMATION_UNVERIFIED"
+        )
+          delete selectedDetails.responseDisposition;
+      }
       const value = {
         answerKind: mapping.kind,
         replyText: mapping.identity ? identityBody : args.replyText,
@@ -649,35 +682,18 @@ export function makeRecoveryTerminalFinalizer(input: {
             "UNVERIFIED_PRODUCT_SELECTION",
           );
       }
-      const shipping = readCommerceObservedShippingSelections(
-        observations,
-        input.platform,
-      );
-      const shippingSelection = selectedDetails.shippingInformationSelection;
-      const hasShipping =
-        object(shippingSelection) &&
-        shipping.some(
-          (pair) =>
-            pair.productId === shippingSelection.productId &&
-            pair.variantId === shippingSelection.variantId,
-        );
-      if (shippingSelection !== undefined && !hasShipping)
-        return invalid(
-          "SHIPPING_SELECTION_NOT_VERIFIED",
-          "shippingInformationSelection",
-        );
       if (
-        selectedDetails.responseDisposition ===
-          "SHIPPING_INFORMATION_UNVERIFIED" &&
-        !hasShipping &&
-        !shipping.some(
-          (pair) => pair.productId === null && pair.variantId === null,
-        )
-      )
+        !omitUnsupportedShipping &&
+        (unsupportedSelection || unsupportedDisposition)
+      ) {
         return invalid(
-          "SHIPPING_OBSERVATION_MISSING",
+          unsupportedSelection
+            ? "SHIPPING_SELECTION_NOT_VERIFIED"
+            : "SHIPPING_OBSERVATION_MISSING",
           "shippingInformationSelection",
         );
+      }
+      if (omitUnsupportedShipping) input.onUnsupportedShippingOmitted?.();
       return { kind: "decision", binding, value: parsed.data };
     },
   };
