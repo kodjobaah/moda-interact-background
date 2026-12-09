@@ -32,7 +32,12 @@ import { filterMerchantKnowledgeAvailability } from "./merchant-knowledge-availa
 import {
   conversationLanguageService,
   DETECTION_CONFIDENCE_THRESHOLD,
+  requestedReplyLanguage,
 } from "../services/conversation-language.service.js";
+import {
+  namedCatalogueRequest,
+  namedCatalogueMatches,
+} from "./named-catalogue-request.js";
 import { renderStoreReferral } from "./referral.js";
 import {
   recoveryReplyFallbackLocale,
@@ -760,19 +765,28 @@ async function execute(
       return filterMerchantKnowledgeAvailability(prisma, turn.shopId, names);
     };
     await available();
-    const fallbackLanguageTag = recoveryReplyFallbackLocale(
-      current,
-      context.customer?.phone,
-      recovery.shop.defaultLanguageTag,
+    const latestCustomerMessage = currentCustomerMessages.at(-1)?.content ?? "";
+    const requestedLanguage = requestedReplyLanguage(latestCustomerMessage);
+    const namedRequest = namedCatalogueRequest(latestCustomerMessage);
+    const cheaperAlternatives =
+      /\b(?:find|show|recommend|suggest)\b[^.!?]{0,160}\b(?:cheaper|cost less|lower[- ]priced)\b/iu.test(
+        latestCustomerMessage,
+      );
+    const fallbackLanguageTag =
+      requestedLanguage?.languageTag ??
+      recoveryReplyFallbackLocale(
+        current,
+        context.customer?.phone,
+        recovery.shop.defaultLanguageTag,
+      );
+    const explicitReply = Boolean(
+      requestedLanguage || current.languageSource === "CUSTOMER_EXPLICIT",
     );
-    // The runner requires a provenance label for its prompt locale. A host
-    // fallback is advisory for this turn and is never stored as a detection.
     const language = {
       tag: fallbackLanguageTag,
-      source:
-        current.languageTag === fallbackLanguageTag &&
-        current.languageSource &&
-        current.languageSource !== "CUSTOMER_EXPLICIT"
+      source: explicitReply
+        ? "customer-explicit"
+        : current.languageTag === fallbackLanguageTag && current.languageSource
           ? current.languageSource.toLowerCase().replaceAll("_", "-")
           : "platform-default",
     };
@@ -835,7 +849,15 @@ async function execute(
       signal,
       hostInstructions: [
         ...RECOVERY_INSTRUCTIONS,
-        `Use ${fallbackLanguageTag} for this reply. If the latest customer message clearly establishes a language and detection confidence is above ${DETECTION_CONFIDENCE_THRESHOLD * 100}%, use that language and report the detection. Otherwise keep ${fallbackLanguageTag} and leave both detection fields null.`,
+        explicitReply
+          ? `Reply entirely in ${fallbackLanguageTag}, the language explicitly selected by the customer. Leave both detection fields null.`
+          : `Use ${fallbackLanguageTag} for this reply. If the latest customer message clearly establishes a language and detection confidence is above ${DETECTION_CONFIDENCE_THRESHOLD * 100}%, use that language and report the detection. Otherwise keep ${fallbackLanguageTag} and leave both detection fields null.`,
+        ...(namedRequest
+          ? [
+              "The latest customer turn names a catalogue item. Search for that specific item in this turn. Select only matching results from that search. If no match can be verified, refer to the store without proposing a previous product or a substitute.",
+            ]
+          : []),
+        "When asked about stock for other options, distinguish verified variant availability from option names alone. For cheaper alternatives, verify currency and price against the selected item and include the verified product-page URL when available.",
         ...finalizationInstructions,
         PRODUCT_DISCOVERY_INSTRUCTION,
         recommendationContext.platformText,
@@ -1237,22 +1259,19 @@ async function execute(
           details: {},
         };
     }
-    // Recovery has no customer-preference setting. Preserve legacy storage values,
-    // but do not impose their old precedence on this recovery-only runner.
-    const languageMessage = context.conversation.messages
-      .filter((message) => message.role === "user")
-      .map((message) => message.content)
-      .join("\n");
     const languageEvaluation =
       conversationLanguageService.evaluateDetectedLanguage({
         recoveryConversation: true,
-        message: languageMessage,
+        message: latestCustomerMessage,
         currentLanguageTag: fallbackLanguageTag,
-        currentLanguageSource: "platform-default",
+        currentLanguageSource: explicitReply
+          ? "customer-explicit"
+          : "platform-default",
         detectedLanguageTag: envelope.detectedLanguageTag,
         detectedLanguageConfidence: envelope.detectedLanguageConfidence,
       });
     const replyLanguageTag =
+      requestedLanguage?.languageTag ??
       supportedOutreachLocale(languageEvaluation.languageTag) ??
       fallbackLanguageTag;
     const replyLocale = resolveModaConfigurationLocale(replyLanguageTag);
@@ -1276,7 +1295,7 @@ async function execute(
           currentLanguageTag: language.tag,
           detectedLanguageTag: envelope.detectedLanguageTag,
           detectedLanguageConfidence: envelope.detectedLanguageConfidence,
-          reason: "unstable-input",
+          reason: languageEvaluation.reason,
         });
       }
     }
@@ -1322,6 +1341,55 @@ async function execute(
         typeof CommerceToolOutputs.commerce_get_product.parse
       >["product"]
     >[] = [];
+    if (namedRequest && envelope.answerKind === "ANSWER") {
+      const matches = namedCatalogueMatches(
+        namedRequest,
+        recommendationObservations,
+      );
+      const keys = new Set(
+        matches.map((product) =>
+          JSON.stringify([product.productId, product.variantId]),
+        ),
+      );
+      const selections = [
+        envelope.details.productRecommendations,
+        envelope.details.productDetailSelections,
+        envelope.details.productOptionSelections,
+      ].flatMap((items) => (Array.isArray(items) ? items : []));
+      if (
+        selections.length === 0 ||
+        selections.some(
+          (product) =>
+            !keys.has(JSON.stringify([product?.productId, product?.variantId])),
+        )
+      ) {
+        logger.info(
+          "commerce.response.named_search_unverified",
+          modelBridgeIdentifiers,
+        );
+        envelope = {
+          ...envelope,
+          answerKind: "REFER_TO_STORE",
+          referralReason: "UNVERIFIABLE_FACTS",
+          evidenceIds: [],
+          details: {},
+        };
+      }
+    }
+    if (
+      cheaperAlternatives &&
+      envelope.answerKind === "ANSWER" &&
+      !readRecommendationSelection(envelope.details)?.productRecommendations
+        ?.length
+    ) {
+      envelope = {
+        ...envelope,
+        answerKind: "REFER_TO_STORE",
+        referralReason: "UNVERIFIABLE_FACTS",
+        evidenceIds: [],
+        details: {},
+      };
+    }
     const authorizedPairs = [
       ...(productContext?.references ?? []),
       ...productObservations().flatMap((item) => item.products),
@@ -1753,7 +1821,10 @@ async function execute(
                     }),
                   }
                 : {}),
-            availableCalls: Math.max(0, 10 - usedCalls),
+            availableCalls: Math.max(
+              0,
+              10 - usedCalls - Number(cheaperAlternatives),
+            ),
           });
         let refreshPlan = planRefreshes(proposalsToRefresh, null);
         if (
@@ -1777,7 +1848,10 @@ async function execute(
               ...(refreshPlan.shippingCallKey
                 ? { shippingCallKey: refreshPlan.shippingCallKey }
                 : {}),
-              availableCalls: Math.max(0, 10 - usedCalls),
+              availableCalls: Math.max(
+                0,
+                10 - usedCalls - Number(cheaperAlternatives),
+              ),
             });
           } else currentBasket = refreshedBasket.basket;
         }
@@ -1907,6 +1981,25 @@ async function execute(
           refreshedProducts.set(key, safe);
           return safe;
         };
+        const comparisonLine =
+          cheaperAlternatives && currentBasket?.lines.length === 1
+            ? currentBasket.lines[0]
+            : null;
+        const comparisonProduct =
+          comparisonLine?.productId && budgeted.length > 0
+            ? await refreshProduct(
+                comparisonLine.productId,
+                comparisonLine.variantId,
+                false,
+              )
+            : null;
+        const comparisonPrice =
+          comparisonProduct?.currency && comparisonProduct.unitPrice
+            ? decimalToMinorUnits(
+                comparisonProduct.unitPrice,
+                comparisonProduct.currency,
+              )
+            : null;
         for (const proposal of budgeted) {
           const product = await refreshProduct(
             proposal.productId,
@@ -1922,6 +2015,21 @@ async function execute(
               reason: "PRODUCT_REFRESH_NOT_VERIFIED",
             });
             continue;
+          }
+          if (cheaperAlternatives) {
+            const price =
+              product.currency && product.unitPrice
+                ? decimalToMinorUnits(product.unitPrice, product.currency)
+                : null;
+            if (
+              price === null ||
+              comparisonPrice === null ||
+              product.currency !== comparisonProduct?.currency ||
+              price >= comparisonPrice
+            ) {
+              rejectProposal(proposal, "CHEAPER_PRICE_UNVERIFIED");
+              continue;
+            }
           }
           // Missing storefront links permit catalogue discovery only, never basket actions.
           const facts = {
@@ -2415,6 +2523,7 @@ async function execute(
         );
         if (
           hasObservedProducts &&
+          !cheaperAlternatives &&
           !shippingPresentation &&
           (disposition === "SHIPPING_INFORMATION_UNVERIFIED" ||
             (disposition === "STANDARD" && renderedProducts.length === 0))
@@ -2429,6 +2538,15 @@ async function execute(
             false,
             hostDiagnostic("host.runner_result", "HOST_RUNNER_FAILURE"),
           );
+        }
+        if (cheaperAlternatives && !renderedProducts.length) {
+          envelope = {
+            ...envelope,
+            answerKind: "REFER_TO_STORE",
+            referralReason: "UNVERIFIABLE_FACTS",
+            evidenceIds: [],
+            details: {},
+          };
         }
         const includeNoVerifiedOffer =
           inspection === "SATISFIED" &&
@@ -2508,6 +2626,10 @@ async function execute(
             replyText: renderStoreReferral(
               recovery.shop.domain,
               replyLanguageTag,
+              Boolean(
+                namedRequest &&
+                envelope.referralReason === "UNVERIFIABLE_FACTS",
+              ),
             ),
           }
         : envelope;

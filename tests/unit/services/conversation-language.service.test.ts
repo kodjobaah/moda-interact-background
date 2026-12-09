@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ConversationLanguageService,
   isStableLanguageSignal,
+  requestedReplyLanguage,
 } from "../../../src/services/conversation-language.service.js";
 
 const service = new ConversationLanguageService();
@@ -147,7 +148,7 @@ describe("ConversationLanguageService", () => {
     });
   });
 
-  it("allows recovery detection to supersede a legacy customer-explicit source", () => {
+  it("keeps an explicit recovery preference across ordinary messages", () => {
     expect(
       service.evaluateDetectedLanguage({
         recoveryConversation: true,
@@ -158,10 +159,50 @@ describe("ConversationLanguageService", () => {
         detectedLanguageConfidence: 0.99,
       }),
     ).toEqual({
+      languageTag: "fr",
+      languageSource: "customer-explicit",
+      changed: false,
+      reason: "customer-explicit",
+    });
+  });
+
+  it("locks English for future recovery replies but keeps Spanish one-off", () => {
+    expect(
+      requestedReplyLanguage(
+        "¿Puedes responder en español? Envíame el enlace.",
+      ),
+    ).toEqual({
+      languageTag: "es",
+      persistent: false,
+    });
+    const english = service.evaluateDetectedLanguage({
+      recoveryConversation: true,
+      message:
+        "Please reply in English from now on. Is this item still in stock?",
+      currentLanguageTag: "fr",
+      currentLanguageSource: "detected",
+      detectedLanguageTag: null,
+      detectedLanguageConfidence: null,
+    });
+    expect(english).toMatchObject({
       languageTag: "en",
-      languageSource: "detected",
+      languageSource: "customer-explicit",
       changed: true,
-      reason: "accepted",
+    });
+    expect(
+      service.evaluateDetectedLanguage({
+        recoveryConversation: true,
+        message:
+          "¿Puedes responder en español? Envíame el enlace para volver a mi carrito.",
+        currentLanguageTag: english.languageTag,
+        currentLanguageSource: english.languageSource,
+        detectedLanguageTag: "es",
+        detectedLanguageConfidence: 0.99,
+      }),
+    ).toMatchObject({
+      languageTag: "en",
+      changed: false,
+      reason: "requested-once",
     });
   });
 

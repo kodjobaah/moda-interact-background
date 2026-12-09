@@ -428,9 +428,9 @@ export async function loadConversationTurn(
             "Please send a shorter question so I can help with your basket.",
         }
       : {}),
-    languageMessage: context.conversation.messages
-      .filter((message) => message.role === "user")
-      .map((message) => message.content)
-      .join("\n"),
+    languageMessage:
+      context.conversation.messages
+        .filter((message) => message.role === "user")
+        .at(-1)?.content ?? "",
   };
 }
