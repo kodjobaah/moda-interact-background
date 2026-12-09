@@ -9,7 +9,11 @@ export function readMetaCommonReference(
 ):
   | { kind: "absent" }
   | { kind: "invalid" }
-  | { kind: "present"; reference: CommonRecoveryLayoutReference } {
+  | {
+      kind: "present";
+      reference: CommonRecoveryLayoutReference;
+      shopIdentityInImage?: true;
+    } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     return { kind: "absent" };
   const authoring = (raw as Record<string, unknown>).authoring;
@@ -20,11 +24,16 @@ export function readMetaCommonReference(
     !Object.hasOwn(authoring, "commonLayout")
   )
     return { kind: "absent" };
-  const parsed = readRecoveryCommonReference(
-    (authoring as Record<string, unknown>).commonLayout,
-  );
+  const authored = authoring as Record<string, unknown>;
+  const parsed = readRecoveryCommonReference(authored.commonLayout);
   return parsed.kind === "ok"
-    ? { kind: "present", reference: parsed.reference }
+    ? {
+        kind: "present",
+        reference: parsed.reference,
+        ...(authored.shopIdentityInImage === true && {
+          shopIdentityInImage: true as const,
+        }),
+      }
     : { kind: "invalid" };
 }
 export const currentMetaCommonReference = (
@@ -88,10 +97,13 @@ export function commonTemplateParametersMatch(
   common: MetaCommonIdentity,
   bindings: unknown,
   actual?: { header: readonly string[]; body: readonly string[] },
-  report?: (check: string) => void,
+  options?: {
+    shopIdentityInImage?: true;
+    report?: (check: string) => void;
+  },
 ): boolean {
   const reject = (check: string) => {
-    report?.(check);
+    options?.report?.(check);
     return false;
   };
   if (!actual) return reject("commonDispatchParametersMissing");
@@ -121,8 +133,12 @@ export function commonTemplateParametersMatch(
     }
   }
   const missing = Object.keys(common.variables).filter(
-    (key) => !seen.includes(key),
+    (key) =>
+      !seen.includes(key) &&
+      !(key === "shop.name" && options?.shopIdentityInImage),
   );
-  missing.forEach((key) => report?.(`commonVariableBindingMissing:${key}`));
+  missing.forEach((key) =>
+    options?.report?.(`commonVariableBindingMissing:${key}`),
+  );
   return missing.length === 0;
 }

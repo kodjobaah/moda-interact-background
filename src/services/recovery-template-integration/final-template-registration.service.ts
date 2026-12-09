@@ -239,6 +239,10 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
     ),
   });
   if (registrationFailures.length) return unavailable(...registrationFailures);
+  const role = (
+    current.parameterBindingsSnapshot as
+      { headerMediaRole?: unknown } | undefined
+  )?.headerMediaRole;
   const actualCommon = readMetaCommonReference(current.localeAst);
   if (actualCommon.kind === "invalid")
     return unavailable("localeCommonReferenceInvalid");
@@ -253,6 +257,10 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
       canonicalJson(common.reference) !== canonicalJson(actualCommon.reference)
     )
       return unavailable("commonReferenceMismatch");
+    // The composite check below verifies the name in the image's provenance
+    // and binds the exact image URL to the outbound template.
+    if (actualCommon.shopIdentityInImage && role !== "OUTREACH_COMPOSITE")
+      return unavailable("shopIdentityImageHeaderRequired");
     const parameterFailures: string[] = [];
     if (
       !commonTemplateParametersMatch(
@@ -262,7 +270,10 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
           header: context.parameters.header,
           body: context.parameters.body,
         },
-        (check) => parameterFailures.push(check),
+        {
+          ...(actualCommon.shopIdentityInImage && { shopIdentityInImage: true }),
+          report: (check) => parameterFailures.push(check),
+        },
       )
     )
       return unavailable(
@@ -311,10 +322,6 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
   const stage = template.purpose.startsWith("INITIAL_")
     ? "INITIAL"
     : "FOLLOW_UP";
-  const role = (
-    current.parameterBindingsSnapshot as
-      { headerMediaRole?: unknown } | undefined
-  )?.headerMediaRole;
   if (
     role === "OUTREACH_COMPOSITE" ||
     template.outreachComposite !== undefined
