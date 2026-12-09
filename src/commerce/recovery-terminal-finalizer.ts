@@ -78,6 +78,7 @@ export function makeRecoveryTerminalFinalizer(input: {
   digest: Digest;
   platform: "SHOPIFY" | "WOOCOMMERCE";
   locale: ModaSupportedLanguageTag;
+  onRejected?: (reason: string, field: string, modelStep: number) => void;
   hasEligibleEvidence?: (evidenceIds: readonly string[]) => boolean;
 }): TerminalDecisionPort | null {
   const contract = verifyResponseContract(
@@ -384,7 +385,25 @@ export function makeRecoveryTerminalFinalizer(input: {
         });
     },
     project: ({ binding, call, calls, requiredReferral, observations }) => {
-      const invalid = () => ({ kind: "invalid" as const, binding });
+      const invalid = (
+        reason: string,
+        field: string,
+        repairReason?:
+          | "CONFLICTING_COMPLETION_CALLS"
+          | "INVALID_COMPLETION_FIELDS"
+          | "UNVERIFIED_PRODUCT_SELECTION",
+      ) => {
+        try {
+          input.onRejected?.(reason, field, binding.modelStep);
+        } catch {
+          // Diagnostics must never affect delivery.
+        }
+        return {
+          kind: "invalid" as const,
+          binding,
+          ...(repairReason ? { repairReason } : {}),
+        };
+      };
       const mapping = mappings.get(call.name);
       const descriptor = terminalTools.find((tool) => tool.name === call.name);
       if (
@@ -394,7 +413,7 @@ export function makeRecoveryTerminalFinalizer(input: {
         !Array.isArray(calls) ||
         !calls.length
       )
-        return invalid();
+        return invalid("INVALID_COMPLETION_ENVELOPE", "completion");
       // Atomic admission is generic; application semantics cover EVERY call.
       // Rich completion retains its prior single/equivalent behavior.
       if (
@@ -405,30 +424,43 @@ export function makeRecoveryTerminalFinalizer(input: {
               canonicalJson(member.arguments) !== canonicalJson(call.arguments),
           ))
       )
-        return invalid();
+        return invalid(
+          "CONFLICTING_COMPLETION_CALLS",
+          "completion",
+          "CONFLICTING_COMPLETION_CALLS",
+        );
       const args = call.arguments;
       if (
         !mapping.identity &&
         (args.detectedLanguageTag === null) !==
           (args.detectedLanguageConfidence === null)
       )
-        return invalid();
+        return invalid(
+          "INCONSISTENT_LANGUAGE_DETECTION",
+          "detectedLanguageTag",
+          "INVALID_COMPLETION_FIELDS",
+        );
       if (
         mapping.kind === "REFER_TO_STORE" &&
         (typeof args.referralReason !== "string" || !args.referralReason)
       )
-        return invalid();
+        return invalid("MISSING_REFERRAL_REASON", "referralReason");
       const properties = (descriptor.inputSchema as SubsetSchema).properties!;
       const required = (descriptor.inputSchema as SubsetSchema).required!;
       if (
         required.some((key) => !Object.hasOwn(args, key)) ||
         Object.keys(args).some((key) => !Object.hasOwn(properties, key))
       )
-        return invalid();
+        return invalid(
+          "INVALID_ARGUMENT_KEYS",
+          "arguments",
+          "INVALID_COMPLETION_FIELDS",
+        );
       let identityBody: string | undefined;
       const selectedDetails: Record<string, unknown> = { ...mapping.fixed };
       if (mapping.identity) {
-        if (malformedCurrentProductObservation(observations)) return invalid();
+        if (malformedCurrentProductObservation(observations))
+          return invalid("MALFORMED_PRODUCT_OBSERVATION", "observations");
         const products = currentProducts(observations);
         const pairs: Array<{ productId: string; variantId: string | null }> =
           [];
@@ -443,7 +475,11 @@ export function makeRecoveryTerminalFinalizer(input: {
             !object(member.arguments) ||
             !Array.isArray(member.arguments.selectedPairs)
           )
-            return invalid();
+            return invalid(
+              "INVALID_SELECTION_ARGUMENTS",
+              "selectedPairs",
+              "INVALID_COMPLETION_FIELDS",
+            );
           const perCall = new Set<string>();
           for (const pair of member.arguments.selectedPairs) {
             if (
@@ -451,9 +487,18 @@ export function makeRecoveryTerminalFinalizer(input: {
               typeof pair.productId !== "string" ||
               (pair.variantId !== null && typeof pair.variantId !== "string")
             )
-              return invalid();
+              return invalid(
+                "INVALID_PRODUCT_PAIR",
+                "selectedPairs",
+                "INVALID_COMPLETION_FIELDS",
+              );
             const identity = canonicalJson([pair.productId, pair.variantId]);
-            if (perCall.has(identity)) return invalid();
+            if (perCall.has(identity))
+              return invalid(
+                "DUPLICATE_PRODUCT_PAIR",
+                "selectedPairs",
+                "INVALID_COMPLETION_FIELDS",
+              );
             perCall.add(identity);
             const matches = products.filter(
               (product) =>
@@ -466,7 +511,11 @@ export function makeRecoveryTerminalFinalizer(input: {
               agreed.size !== 1 ||
               !matches[0]!.title.trim()
             )
-              return invalid();
+              return invalid(
+                "PRODUCT_PAIR_NOT_VERIFIED",
+                "selectedPairs",
+                "UNVERIFIED_PRODUCT_SELECTION",
+              );
             if (!aggregate.has(identity)) {
               aggregate.add(identity);
               pairs.push({
@@ -482,7 +531,11 @@ export function makeRecoveryTerminalFinalizer(input: {
           pairs.length < Math.max(1, pinned.minItems ?? 0) ||
           pairs.length > Math.min(3, pinned.maxItems ?? 3)
         )
-          return invalid();
+          return invalid(
+            "INVALID_SELECTION_COUNT",
+            "selectedPairs",
+            "INVALID_COMPLETION_FIELDS",
+          );
         // Initial decision carries titles only, never a chosen price/stock DTO.
         // The bound production host must independently refresh before delivery.
         identityBody = titles.join("\n\n");
@@ -504,11 +557,20 @@ export function makeRecoveryTerminalFinalizer(input: {
               (pair.variantId !== null && typeof pair.variantId !== "string"),
           )
         )
-          return invalid();
+          return invalid(
+            "INVALID_PRODUCT_SELECTION",
+            field,
+            "INVALID_COMPLETION_FIELDS",
+          );
         const identities = selected.map((pair) =>
           canonicalJson([pair.productId, pair.variantId]),
         );
-        if (new Set(identities).size !== identities.length) return invalid();
+        if (new Set(identities).size !== identities.length)
+          return invalid(
+            "DUPLICATE_PRODUCT_PAIR",
+            field,
+            "INVALID_COMPLETION_FIELDS",
+          );
       }
       const value = {
         answerKind: mapping.kind,
@@ -530,21 +592,28 @@ export function makeRecoveryTerminalFinalizer(input: {
         (value.answerKind !== "REFER_TO_STORE" ||
           value.referralReason !== requiredReferral)
       )
-        return invalid();
+        return invalid("MANDATORY_REFERRAL_MISMATCH", "referralReason");
       const parsed = schema.safeParse(value);
-      if (!parsed.success) return invalid();
+      if (!parsed.success)
+        return invalid(
+          "INVALID_RESPONSE_SCHEMA",
+          "response",
+          "INVALID_COMPLETION_FIELDS",
+        );
       if (
         parsed.data.answerKind === "ANSWER" &&
         parsed.data.evidenceIds.length > 0
       ) {
-        if (!input.hasEligibleEvidence) return invalid();
+        if (!input.hasEligibleEvidence)
+          return invalid("EVIDENCE_VALIDATOR_MISSING", "evidenceIds");
         let eligible: boolean;
         try {
           eligible = input.hasEligibleEvidence(parsed.data.evidenceIds);
         } catch {
-          return invalid();
+          return invalid("EVIDENCE_VALIDATOR_FAILED", "evidenceIds");
         }
-        if (typeof eligible !== "boolean") return invalid();
+        if (typeof eligible !== "boolean")
+          return invalid("EVIDENCE_VALIDATOR_INVALID", "evidenceIds");
         if (!eligible) {
           const referral = schema.safeParse({
             ...parsed.data,
@@ -555,7 +624,7 @@ export function makeRecoveryTerminalFinalizer(input: {
           });
           return referral.success
             ? { kind: "decision", binding, value: referral.data }
-            : invalid();
+            : invalid("INVALID_EVIDENCE_REFERRAL", "evidenceIds");
         }
       }
       const observedPairs = new Set(
@@ -574,7 +643,11 @@ export function makeRecoveryTerminalFinalizer(input: {
               ),
           )
         )
-          return invalid();
+          return invalid(
+            "PRODUCT_PAIR_NOT_VERIFIED",
+            field,
+            "UNVERIFIED_PRODUCT_SELECTION",
+          );
       }
       const shipping = readCommerceObservedShippingSelections(
         observations,
@@ -588,7 +661,11 @@ export function makeRecoveryTerminalFinalizer(input: {
             pair.productId === shippingSelection.productId &&
             pair.variantId === shippingSelection.variantId,
         );
-      if (shippingSelection !== undefined && !hasShipping) return invalid();
+      if (shippingSelection !== undefined && !hasShipping)
+        return invalid(
+          "SHIPPING_SELECTION_NOT_VERIFIED",
+          "shippingInformationSelection",
+        );
       if (
         selectedDetails.responseDisposition ===
           "SHIPPING_INFORMATION_UNVERIFIED" &&
@@ -597,7 +674,10 @@ export function makeRecoveryTerminalFinalizer(input: {
           (pair) => pair.productId === null && pair.variantId === null,
         )
       )
-        return invalid();
+        return invalid(
+          "SHIPPING_OBSERVATION_MISSING",
+          "shippingInformationSelection",
+        );
       return { kind: "decision", binding, value: parsed.data };
     },
   };

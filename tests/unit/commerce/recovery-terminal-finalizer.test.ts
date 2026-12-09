@@ -76,7 +76,10 @@ const identity: SubsetSchema = {
     additionalProperties: false,
   },
 };
-function setup(hasEligibleEvidence?: (ids: readonly string[]) => boolean) {
+function setup(
+  hasEligibleEvidence?: (ids: readonly string[]) => boolean,
+  onRejected?: (reason: string, field: string, modelStep: number) => void,
+) {
   const contract = exampleManifest(digest, true).responseContract;
   contract.detailsSchema = {
     type: "object",
@@ -111,6 +114,7 @@ function setup(hasEligibleEvidence?: (ids: readonly string[]) => boolean) {
     platform: "SHOPIFY",
     locale: "en",
     ...(hasEligibleEvidence ? { hasEligibleEvidence } : {}),
+    ...(onRejected ? { onRejected } : {}),
   })!;
   const common = {
     replyText: exampleFinal.replyText,
@@ -476,6 +480,27 @@ describe("application flat terminal finalization", () => {
     expect(select(observations, "UNVERIFIABLE_FACTS")).toEqual([
       "recovery_complete_referral",
     ]);
+  });
+  it("reports an unverified variant without logging its identity and accepts the verified subset", () => {
+    const rejections: unknown[][] = [];
+    const { project, common } = setup(undefined, (...args) =>
+      rejections.push(args),
+    );
+    const name = "recovery_complete_details_with_context";
+    const rejected = project(name, {
+      ...common,
+      productDetailSelections: [pair, { ...pair, variantId: "unverified" }],
+    });
+    expect(rejected).toMatchObject({
+      kind: "invalid",
+      repairReason: "UNVERIFIED_PRODUCT_SELECTION",
+    });
+    expect(rejections).toEqual([
+      ["PRODUCT_PAIR_NOT_VERIFIED", "productDetailSelections", 3],
+    ]);
+    expect(
+      project(name, { ...common, productDetailSelections: [pair] }).kind,
+    ).toBe("decision");
   });
   it("refuses unobserved or foreign product/shipping identities without filling them", () => {
     const { project, common } = setup();

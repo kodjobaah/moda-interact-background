@@ -798,6 +798,14 @@ async function execute(
       digest,
       platform: recommendationContext.provider,
       locale: resolveModaConfigurationLocale(language.tag),
+      onRejected: (reason, field, modelStep) => {
+        logger.warn("commerce.response.terminal_rejected", {
+          ...modelBridgeIdentifiers,
+          modelStep,
+          reason,
+          field,
+        });
+      },
       hasEligibleEvidence: (ids) =>
         evidence.hasEligibleEvidence(ids, Date.now()),
     });
