@@ -18,6 +18,10 @@ import {
   platformConsumerConfiguration,
   readR2Configuration,
 } from "../platform-configuration/consumers.js";
+import {
+  DELIVERY_CONTINUITY_DEFAULTS,
+  DELIVERY_CONTINUITY_KEY,
+} from "../platform-configuration/delivery-continuity-policy.js";
 import { verifiedPublicMediaOrigin } from "../shop-brand-media-runtime/resolver.js";
 import { loadShopBrandR2Credentials } from "../shop-brand-media/r2-config.js";
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
@@ -87,9 +91,19 @@ export async function prepareOutreachCompositeForBinding(
     source.contentSha256 !== product.result.contentSha256
   )
     return omitted("SOURCE_IDENTITY_INVALID", "SOURCE");
-  const start = Date.now();
-  const deadlineAt = start + 6000;
-  const signal = AbortSignal.timeout(5000);
+  const timeoutMs = await deps.configuration
+    .read(DELIVERY_CONTINUITY_KEY)
+    .then(({ value }) => value.outreachCompositeMediaTimeoutMs)
+    .catch((error: unknown) => {
+      logger.warn("recovery.outreach.composite_timeout_policy_unavailable", {
+        ...fields,
+        error,
+      });
+      return DELIVERY_CONTINUITY_DEFAULTS.outreachCompositeMediaTimeoutMs;
+    });
+  // The renderer requires a one-second margin before its absolute deadline.
+  const deadlineAt = Date.now() + timeoutMs + 1_000;
+  const signal = AbortSignal.timeout(timeoutMs);
   // Bound configuration/optional logo resolution too; these calls do not own a provider permit.
   const work = async (): Promise<PreparedOutreachComposite | null> => {
     const profileSha256 = reference.prepared.compositeProfileSha256;

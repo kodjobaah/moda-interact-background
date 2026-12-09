@@ -3,7 +3,7 @@ import {
   DELIVERY_CONTINUITY_KEY,
   DELIVERY_CONTINUITY_BOUNDS,
   DELIVERY_CONTINUITY_DEFAULTS,
-  INBOUND_REPLY_RETRY_DEFAULTS,
+  DELIVERY_CONTINUITY_LEGACY_DEFAULTS,
   type DeliveryContinuityPolicy,
 } from "./delivery-continuity-policy.js";
 
@@ -377,12 +377,12 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
     }
     case DELIVERY_CONTINUITY_KEY: {
       const fields = Object.keys(DELIVERY_CONTINUITY_BOUNDS);
-      const inboundFields = Object.keys(INBOUND_REPLY_RETRY_DEFAULTS);
+      const optionalFields = Object.keys(DELIVERY_CONTINUITY_LEGACY_DEFAULTS);
       const row = objectFor(
         key,
         raw,
-        fields.filter((field) => !inboundFields.includes(field)),
-        inboundFields,
+        fields.filter((field) => !optionalFields.includes(field)),
+        optionalFields,
       );
       const values = {} as Record<keyof DeliveryContinuityPolicy, number>;
       for (const field of Object.keys(

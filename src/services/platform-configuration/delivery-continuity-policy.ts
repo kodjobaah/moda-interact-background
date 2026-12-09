@@ -1,13 +1,14 @@
-/** Default values for a missing row or newly added inbound reply fields. */
+/** Default values for a missing row or fields added to existing policies. */
 export const DELIVERY_CONTINUITY_KEY = "recovery.deliveryContinuity" as const;
 
-export const INBOUND_REPLY_RETRY_DEFAULTS = Object.freeze({
+export const DELIVERY_CONTINUITY_LEGACY_DEFAULTS = Object.freeze({
   inboundReplyMaxDelayedRetries: 2,
   inboundReplyRetryDelayMs: 30_000,
+  outreachCompositeMediaTimeoutMs: 5_000,
 });
 
 export const DELIVERY_CONTINUITY_DEFAULTS = Object.freeze({
-  ...INBOUND_REPLY_RETRY_DEFAULTS,
+  ...DELIVERY_CONTINUITY_LEGACY_DEFAULTS,
   initialPreparationRetryDelayMs: 300_000,
   scheduledFollowUpRetryDelayMs: 300_000,
   aiResponseRetryDelayMs: 30_000,
@@ -29,6 +30,7 @@ export const DELIVERY_CONTINUITY_BOUNDS: Readonly<
   aiResponseRetryDelayMs: [1_000, 86_400_000],
   inboundReplyMaxDelayedRetries: [0, 20],
   inboundReplyRetryDelayMs: [1_000, 86_400_000],
+  outreachCompositeMediaTimeoutMs: [1_000, 30_000],
   scheduledFollowUpRepairBatchSize: [1, 250],
   scheduledFollowUpMinimumQueueDelayMs: [1, 60_000],
 });
