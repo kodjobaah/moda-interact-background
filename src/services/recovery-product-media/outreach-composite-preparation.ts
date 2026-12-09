@@ -51,7 +51,8 @@ type Input = {
  * Every omission is observable and can select the separately approved TEXT slot. */
 export async function prepareOutreachCompositeForBinding(
   args: Input,
-  logger: Pick<StructuredLogger, "warn" | "error">,
+  logger: Pick<StructuredLogger, "warn" | "error"> &
+    Partial<Pick<StructuredLogger, "info">>,
   deps = {
     configuration: platformConsumerConfiguration,
     readR2: readR2Configuration,
@@ -64,14 +65,54 @@ export async function prepareOutreachCompositeForBinding(
     shopId: input.shopId,
     stage: input.stage,
     registrationId: registration.id,
+    recoveryId: input.productImage?.checkoutRecoveryId,
     outreachAttemptId: input.productImage?.outreachAttemptId,
   };
-  const omitted = (reason: string, mediaStage: string) => {
-    logger.warn("recovery.outreach.composite_omitted", {
-      ...fields,
-      reason,
-      mediaStage,
-    });
+  const startedAt = performance.now();
+  let phase = "PRODUCT_SOURCE";
+  let phaseStartedAt = startedAt;
+  const durationsMs: Record<string, number> = {};
+  let timeoutMs: number =
+    DELIVERY_CONTINUITY_DEFAULTS.outreachCompositeMediaTimeoutMs;
+  let maxBudgetMs: number =
+    DELIVERY_CONTINUITY_DEFAULTS.outreachCompositeMediaMaxBudgetMs;
+  const effectiveTimeout = () => Math.min(timeoutMs, maxBudgetMs);
+  let omissionLogged = false;
+  const enterPhase = (next: string) => {
+    const now = performance.now();
+    durationsMs[phase] = Math.round(now - phaseStartedAt);
+    phase = next;
+    phaseStartedAt = now;
+  };
+  const timing = () => {
+    const now = performance.now();
+    return {
+      timeoutMs,
+      maxBudgetMs,
+      effectiveTimeoutMs: effectiveTimeout(),
+      durationMs: Math.round(now - startedAt),
+      currentPhase: phase,
+      phaseDurationsMs: {
+        ...durationsMs,
+        [phase]: Math.round(now - phaseStartedAt),
+      },
+    };
+  };
+  const omitted = (
+    reason: string,
+    mediaStage: string,
+    deadlinePreflight?: unknown,
+  ) => {
+    if (!omissionLogged) {
+      omissionLogged = true;
+      logger.warn("recovery.outreach.composite_omitted", {
+        ...fields,
+        reason,
+        mediaStage,
+        ...(deadlinePreflight !== undefined && { deadlinePreflight }),
+        ...timing(),
+      });
+    }
     return null;
   };
   const source = product.compositeSource;
@@ -91,21 +132,35 @@ export async function prepareOutreachCompositeForBinding(
     source.contentSha256 !== product.result.contentSha256
   )
     return omitted("SOURCE_IDENTITY_INVALID", "SOURCE");
-  const timeoutMs = await deps.configuration
+  enterPhase("TIMEOUT_POLICY");
+  const { value: policy } = await deps.configuration
     .read(DELIVERY_CONTINUITY_KEY)
-    .then(({ value }) => value.outreachCompositeMediaTimeoutMs)
     .catch((error: unknown) => {
       logger.warn("recovery.outreach.composite_timeout_policy_unavailable", {
         ...fields,
         error,
       });
-      return DELIVERY_CONTINUITY_DEFAULTS.outreachCompositeMediaTimeoutMs;
+      return { value: DELIVERY_CONTINUITY_DEFAULTS };
     });
+  timeoutMs = policy.outreachCompositeMediaTimeoutMs;
+  maxBudgetMs = policy.outreachCompositeMediaMaxBudgetMs;
+  const effectiveTimeoutMs = effectiveTimeout();
   // The renderer requires a one-second margin before its absolute deadline.
-  const deadlineAt = Date.now() + timeoutMs + 1_000;
-  const signal = AbortSignal.timeout(timeoutMs);
+  const deadlineAt = Date.now() + effectiveTimeoutMs + 1_000;
+  const signal = AbortSignal.timeout(effectiveTimeoutMs);
+  const budget = { deadlineAt, signal, maxBudgetMs };
+  const compositeObservers = {
+    onStage: (stage: string) => enterPhase(`COMPOSITE_${stage}`),
+    onError: ({ stage, error }: { stage: string; error: unknown }) =>
+      logger.warn("recovery.outreach.composite_failed", {
+        ...fields,
+        mediaStage: stage,
+        error,
+      }),
+  };
   // Bound configuration/optional logo resolution too; these calls do not own a provider permit.
   const work = async (): Promise<PreparedOutreachComposite | null> => {
+    enterPhase("MEDIA_CONFIGURATION");
     const profileSha256 = reference.prepared.compositeProfileSha256;
     if (typeof profileSha256 !== "string")
       return omitted("PROFILE_UNAVAILABLE", "CONFIGURATION");
@@ -123,6 +178,7 @@ export async function prepareOutreachCompositeForBinding(
       snapshot.value.publicOrigin,
     ).origin;
     let logo: ConversationPreparedBrandImage | null = null;
+    enterPhase("LOGO_RESOLUTION");
     try {
       const candidate = await deps.logo(input.shopId);
       const ref = readBrandMediaPolicyRef(candidate?.policyRef);
@@ -148,8 +204,10 @@ export async function prepareOutreachCompositeForBinding(
       });
       if (args.hasConfiguredLogo) return omitted("LOGO_UNAVAILABLE", "LOGO");
     }
+    enterPhase("SOURCE_REVALIDATION");
     if (signal.aborted || !(await product.validateBeforeBinding()))
       return omitted("SOURCE_IDENTITY_INVALID", "SOURCE");
+    enterPhase("COMPOSITE_PREPARATION");
     const result = await deps.prepare(
       {
         context: {
@@ -173,19 +231,17 @@ export async function prepareOutreachCompositeForBinding(
         publicOrigin,
         bucketName: snapshot.value.bucketName,
         r2: loadShopBrandR2Credentials(credentials),
-        signal,
-        deadlineAt,
+        ...budget,
       },
-      {
-        onError: ({ stage, error }) =>
-          logger.warn("recovery.outreach.composite_failed", {
-            ...fields,
-            mediaStage: stage,
-            error,
-          }),
-      },
+      compositeObservers,
     );
-    if (result.kind !== "READY") return omitted(result.reason, result.stage);
+    if (result.kind !== "READY")
+      return omitted(
+        result.reason,
+        result.stage,
+        "deadlinePreflight" in result ? result.deadlinePreflight : undefined,
+      );
+    enterPhase("FINAL_SOURCE_REVALIDATION");
     if (signal.aborted || !(await product.validateBeforeBinding()))
       return omitted("SOURCE_IDENTITY_INVALID", "SOURCE");
     return {
@@ -199,7 +255,7 @@ export async function prepareOutreachCompositeForBinding(
   };
   let onAbort: (() => void) | undefined;
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       work(),
       new Promise<null>((resolve) => {
         onAbort = () => resolve(omitted("MEDIA_DEADLINE", "PREPARATION"));
@@ -207,6 +263,13 @@ export async function prepareOutreachCompositeForBinding(
         if (signal.aborted) onAbort();
       }),
     ]);
+    if (result)
+      logger.info?.("recovery.outreach.composite_prepared", {
+        ...fields,
+        ...timing(),
+        logoIncluded: result.image.provenance.logo !== null,
+      });
+    return result;
   } catch (error) {
     logger.error("recovery.outreach.composite_failed", { ...fields, error });
     return omitted("PREPARATION_FAILED", "PREPARATION");

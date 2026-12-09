@@ -5,6 +5,7 @@ export const DELIVERY_CONTINUITY_LEGACY_DEFAULTS = Object.freeze({
   inboundReplyMaxDelayedRetries: 2,
   inboundReplyRetryDelayMs: 30_000,
   outreachCompositeMediaTimeoutMs: 5_000,
+  outreachCompositeMediaMaxBudgetMs: 30_000,
 });
 
 export const DELIVERY_CONTINUITY_DEFAULTS = Object.freeze({
@@ -30,7 +31,8 @@ export const DELIVERY_CONTINUITY_BOUNDS: Readonly<
   aiResponseRetryDelayMs: [1_000, 86_400_000],
   inboundReplyMaxDelayedRetries: [0, 20],
   inboundReplyRetryDelayMs: [1_000, 86_400_000],
-  outreachCompositeMediaTimeoutMs: [1_000, 30_000],
+  outreachCompositeMediaTimeoutMs: [1_000, 60_000],
+  outreachCompositeMediaMaxBudgetMs: [1_000, 60_000],
   scheduledFollowUpRepairBatchSize: [1, 250],
   scheduledFollowUpMinimumQueueDelayMs: [1, 60_000],
 });
