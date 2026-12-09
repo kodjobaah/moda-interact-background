@@ -291,84 +291,130 @@ suite("ARCH-076 funded allowance blocks", () => {
       await f.close();
     }
   }, 60_000);
-  it("concurrent genuine continuations reserve one credit; confirmed opener activates and closes predecessor", async () => {
-    const f = await fixture();
-    try {
-      await f.db.$transaction((tx) =>
-        notifyAllowanceBoundary(tx, f.block, new Date()),
-      );
-      await Promise.all([
-        f.service().fundContinuation(f.input, limits),
-        f.service().fundContinuation(f.input, limits),
-      ]);
-      const pending = await f.db.conversationAllowanceBlock.findFirstOrThrow({
-        where: { conversationId: f.conversationId, state: "PENDING" },
-      });
-      expect(
-        await f.db.usageReservation.count({
-          where: { sourceKey: allowanceSourceKey(f.shopId, pending.id) },
-        }),
-      ).toBe(1);
-      expect(f.admissions).toBe(1);
-      await f.service().reconcileConversation(f.conversationId);
-      expect(
-        (
-          await f.db.conversationAllowanceBlock.findUniqueOrThrow({
-            where: { id: pending.id },
-          })
-        ).state,
-      ).toBe("PENDING"); // Other historical receipts are not this opening.
+  it.each(["single", "multipart"] as const)(
+    "concurrent genuine continuations reserve one credit; confirmed %s opener activates and closes predecessor",
+    async (format) => {
+      const f = await fixture();
+      try {
+        await f.db.$transaction((tx) =>
+          notifyAllowanceBoundary(tx, f.block, new Date()),
+        );
+        await Promise.all([
+          f.service().fundContinuation(f.input, limits),
+          f.service().fundContinuation(f.input, limits),
+        ]);
+        const pending = await f.db.conversationAllowanceBlock.findFirstOrThrow({
+          where: { conversationId: f.conversationId, state: "PENDING" },
+        });
+        expect(
+          await f.db.usageReservation.count({
+            where: { sourceKey: allowanceSourceKey(f.shopId, pending.id) },
+          }),
+        ).toBe(1);
+        expect(f.admissions).toBe(1);
+        await f.service().reconcileConversation(f.conversationId);
+        expect(
+          (
+            await f.db.conversationAllowanceBlock.findUniqueOrThrow({
+              where: { id: pending.id },
+            })
+          ).state,
+        ).toBe("PENDING"); // Other historical receipts are not this opening.
 
-      const opening = await f.db.conversationMessage.create({
-        data: {
-          conversationId: f.conversationId,
-          allowanceBlockId: pending.id,
-          direction: "OUTBOUND",
-          senderType: "AGENT",
-          content: "answer",
-          status: "SENT",
-          providerMessageId: `out-${randomUUID()}`,
-          sentAt: new Date(),
-          providerDispatchKey: randomUUID(),
-          providerDispatchAdmittedAt: new Date(),
-          providerDispatchControlRevision: 0,
-        },
-      });
-      await f.db.usageEvent.create({
-        data: {
-          shopId: f.shopId,
-          metric: "OUTBOUND_AUTOMATED_MESSAGE",
-          quantity: 1,
-          sourceType: "OUTBOUND_AUTOMATED_MESSAGE",
-          sourceId: opening.id,
-          idempotencyKey: opening.id,
-        },
-      });
-      await f.service().reconcileConversation(f.conversationId);
-      await f.service().reconcileConversation(f.conversationId);
-      expect(
-        (
-          await f.db.conversationAllowanceBlock.findUniqueOrThrow({
-            where: { id: pending.id },
-          })
-        ).state,
-      ).toBe("ACTIVE");
-      expect(
-        (
-          await f.db.conversationAllowanceBlock.findUniqueOrThrow({
-            where: { id: f.block.id },
-          })
-        ).state,
-      ).toBe("EXHAUSTED");
-      expect(
-        await f.db.conversation.count({
-          where: { checkoutRecoveryId: f.recoveryId },
-        }),
-      ).toBe(1);
-    } finally {
-      await f.close();
-    }
-  }, 60_000);
+        const opening = await f.db.conversationMessage.create({
+          data: {
+            conversationId: f.conversationId,
+            allowanceBlockId: pending.id,
+            direction: "OUTBOUND",
+            senderType: "AGENT",
+            content: "answer",
+            status: format === "multipart" ? "DELIVERED" : "SENT",
+            providerMessageId:
+              format === "multipart" ? null : `out-${randomUUID()}`,
+            sentAt: new Date(),
+            providerDispatchKey: randomUUID(),
+            providerDispatchAdmittedAt: new Date(),
+            providerDispatchControlRevision: 0,
+          },
+        });
+        await f.db.usageEvent.create({
+          data: {
+            shopId: f.shopId,
+            metric: "OUTBOUND_AUTOMATED_MESSAGE",
+            quantity: 1,
+            sourceType: "OUTBOUND_AUTOMATED_MESSAGE",
+            sourceId: opening.id,
+            idempotencyKey: opening.id,
+          },
+        });
+        if (format === "multipart") {
+          const at = new Date();
+          await f.db.conversationDeliveryPart.createMany({
+            data: [0, 1].map((ordinal) => ({
+              messageId: opening.id,
+              ordinal,
+              role: ordinal === 0 ? "HEADER" : "ANSWER",
+              payload: { kind: "TEXT", schemaVersion: 1, body: "answer" },
+              payloadDigest: "a".repeat(64),
+              sourceIdentity: {},
+              deadlineAt: new Date(at.getTime() + 60_000),
+              state: ordinal === 0 ? "DELIVERED" : "ACKNOWLEDGED",
+              providerAccountId: "account",
+              providerPhoneNumberId: "phone",
+              providerDispatchKey: randomUUID(),
+              providerDispatchAdmittedAt: at,
+              providerMessageId: `part-${randomUUID()}`,
+              acknowledgedAt: at,
+              deliveredAt: ordinal === 0 ? at : null,
+            })),
+          });
+          await f.service().reconcileConversation(f.conversationId);
+          expect(
+            (
+              await f.db.conversationAllowanceBlock.findUniqueOrThrow({
+                where: { id: pending.id },
+              })
+            ).state,
+          ).toBe("PENDING");
+          await f.db.conversationDeliveryPart.update({
+            where: { messageId_ordinal: { messageId: opening.id, ordinal: 1 } },
+            data: { state: "READ", readAt: at },
+          });
+        }
+        await f.service().reconcileConversation(f.conversationId);
+        await f.service().reconcileConversation(f.conversationId);
+        expect(
+          (
+            await f.db.conversationAllowanceBlock.findUniqueOrThrow({
+              where: { id: pending.id },
+            })
+          ).state,
+        ).toBe("ACTIVE");
+        expect(
+          (
+            await f.db.usageReservation.findUniqueOrThrow({
+              where: { sourceKey: allowanceSourceKey(f.shopId, pending.id) },
+            })
+          ).status,
+        ).toBe("COMMITTED");
+        expect(
+          (
+            await f.db.conversationAllowanceBlock.findUniqueOrThrow({
+              where: { id: f.block.id },
+            })
+          ).state,
+        ).toBe("EXHAUSTED");
+        expect(
+          await f.db.conversation.count({
+            where: { checkoutRecoveryId: f.recoveryId },
+          }),
+        ).toBe(1);
+      } finally {
+        await f.close();
+      }
+    },
+    60_000,
+  );
   it("no-credit intent survives restart and resumes without a new conversation", async () => {
     const f = await fixture();
     try {

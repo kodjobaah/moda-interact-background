@@ -502,10 +502,13 @@ export class RecoveryAllowanceService {
       });
       const opening = messages[0];
       if (
-        opening?.providerMessageId &&
-        opening.sentAt &&
+        opening?.sentAt &&
         ["SENT", "DELIVERED", "READ"].includes(opening.status) &&
-        !opening.failedAt
+        !opening.failedAt &&
+        (opening.providerMessageId ||
+          (block.fundingKind === "CONTINUATION" &&
+            ["DELIVERED", "READ"].includes(opening.status) &&
+            (await hasDeliveredOpeningParts(tx, opening.id))))
       ) {
         const source = await exactBlockSource(tx, block);
         if (!source) throw new AllowanceHeld("opening-funding-lineage");
@@ -675,6 +678,24 @@ export class RecoveryAllowanceService {
     }
   }
 }
+async function hasDeliveredOpeningParts(tx: Tx, messageId: string) {
+  // Multipart sends project delivery onto the parent; Meta IDs stay on the parts.
+  const parts = await tx.conversationDeliveryPart.findMany({
+    where: { messageId },
+    orderBy: { ordinal: "asc" },
+    select: { ordinal: true, state: true, providerMessageId: true },
+  });
+  return (
+    parts.length > 0 &&
+    parts.every(
+      (part, ordinal) =>
+        part.ordinal === ordinal &&
+        !!part.providerMessageId &&
+        (part.state === "DELIVERED" || part.state === "READ"),
+    )
+  );
+}
+
 async function commitSource(
   tx: Tx,
   source: NonNullable<Awaited<ReturnType<typeof exactBlockSource>>>,
