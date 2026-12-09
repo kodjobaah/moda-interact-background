@@ -1,3 +1,4 @@
+import { readRecoveryImageTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { readShopBrandPublicMediaConfiguration } from "../platform-configuration/consumers.js";
 import { createSafeImageFetcher } from "../shop-brand-media/safe-fetch.js";
 import { MetaManagementError } from "./contracts.js";
@@ -39,9 +40,6 @@ export function createProductionMetaTemplateSampleSource(
     fetcher?: Pick<ReturnType<typeof createSafeImageFetcher>, "fetch">;
   } = {},
 ): MetaTemplateSampleSource {
-  const fetcher =
-    options.fetcher ??
-    createSafeImageFetcher({ maxBytes: 5_000_000, maxRedirects: 0 });
   return {
     async read(signal) {
       let config;
@@ -55,6 +53,13 @@ export function createProductionMetaTemplateSampleSource(
           "uncertain",
         );
       }
+      const fetcher =
+        options.fetcher ??
+        createSafeImageFetcher({
+          maxBytes: 5_000_000,
+          maxRedirects: 0,
+          ...{ timeoutMs: await readRecoveryImageTimeoutMs() },
+        });
       const result = await fetcher.fetch(
         metaTemplateSampleUrl(config.publicOrigin),
         signal,

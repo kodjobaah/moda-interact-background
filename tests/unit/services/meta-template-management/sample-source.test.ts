@@ -46,7 +46,7 @@ describe("fixed R2 sample source", () => {
     expect(isTrustedMetaImageSampleHandle({ value: handle.value })).toBe(false);
     expect(fetcher.fetch).toHaveBeenCalledWith(
       `https://media.example.com/${asset.objectKey}`,
-      undefined,
+      expect.any(AbortSignal),
     );
     expect(request).toHaveBeenCalledTimes(2);
     expect(request.mock.calls.map((c) => String(c[0])).join()).not.toContain(

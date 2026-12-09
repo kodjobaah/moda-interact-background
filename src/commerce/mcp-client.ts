@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../services/platform-configuration/delivery-timeouts.js";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { isDeepStrictEqual } from "node:util";
 import { observeCommerceTool } from "./observe-tool.js";
@@ -394,6 +395,12 @@ export class CommerceMcpClient {
     };
     return profile;
   }
+  private requestTimeoutMs?: Promise<number>;
+  private timeoutMs() {
+    return (this.requestTimeoutMs ??= readDeliveryTimeout(
+      "commerceMcpRequestTimeoutMs",
+    ));
+  }
   private client = new Client({ name: "moda-background", version: "1.0.0" });
   private operation: CommerceHostOperation = "initialize";
   private httpFailure: CommerceHostDiagnostic | undefined;
@@ -404,8 +411,8 @@ export class CommerceMcpClient {
     private signal: AbortSignal,
     private grant?: CommerceConversationGrant,
   ) {}
-  private options(signal = this.signal) {
-    return { signal, timeout: 10_000 };
+  private async options(signal = this.signal) {
+    return { signal, timeout: await this.timeoutMs() };
   }
   /** The SDK may wrap an HTTP error. Retain only the safe transport observation. */
   private async sdkOperation<T>(
@@ -520,7 +527,7 @@ export class CommerceMcpClient {
             redirect: "error",
             signal: AbortSignal.any([
               this.signal,
-              AbortSignal.timeout(10_000),
+              AbortSignal.timeout(await this.timeoutMs()),
               ...(init?.signal ? [init.signal] : []),
             ]),
           });
@@ -625,7 +632,8 @@ export class CommerceMcpClient {
       "initialize",
       "mcp.connection",
       "MCP_CONNECTION_FAILED",
-      () => this.client.connect(transport as Transport, this.options()),
+      async () =>
+        this.client.connect(transport as Transport, await this.options()),
     );
   }
   async manifest() {
@@ -633,10 +641,10 @@ export class CommerceMcpClient {
       "read_manifest",
       "mcp.manifest",
       "MCP_MANIFEST_READ_FAILED",
-      () =>
+      async () =>
         this.client.readResource(
           { uri: "commerce://capabilities" },
-          this.options(),
+          await this.options(),
         ),
     );
     if (
@@ -681,7 +689,7 @@ export class CommerceMcpClient {
       "list_tools",
       "mcp.tool_list",
       "MCP_TOOL_LIST_FAILED",
-      () => this.client.listTools({}, this.options(signal)),
+      async () => this.client.listTools({}, await this.options(signal)),
     );
     if (result.nextCursor)
       throw new CommerceHostError(
@@ -738,11 +746,11 @@ export class CommerceMcpClient {
         "call_tool",
         "mcp.tool_call",
         "MCP_TOOL_CALL_FAILED",
-        () =>
+        async () =>
           this.client.callTool(
             { name, arguments: args },
             undefined,
-            this.options(signal),
+            await this.options(signal),
           ),
       );
       const parsed = CommerceToolResultSchema.safeParse(

@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import {
   MetaAppSampleOperation,
   resolveMetaAppScope,
@@ -193,7 +194,9 @@ export class MetaGraphTemplateAdapter implements MetaTemplateProvider {
           ...(body ? { "Content-Type": "application/json" } : {}),
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(
+          await readDeliveryTimeout("metaTemplateRequestTimeoutMs"),
+        ),
       });
     } catch (error) {
       const cause =

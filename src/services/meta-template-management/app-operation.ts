@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import {
@@ -132,12 +133,13 @@ export class MetaAppOperationRepository {
 export class MetaAppSampleOperation {
   constructor(
     private readonly repository = new MetaAppOperationRepository(),
-    private readonly deadlineMs = SAMPLE_OPERATION_DEADLINE_MS,
+    private readonly deadlineMs?: number,
   ) {
     if (
-      !Number.isInteger(deadlineMs) ||
-      deadlineMs < 1 ||
-      deadlineMs > SAMPLE_OPERATION_DEADLINE_MS
+      deadlineMs !== undefined &&
+      (!Number.isInteger(deadlineMs) ||
+        deadlineMs < 1 ||
+        deadlineMs > SAMPLE_OPERATION_DEADLINE_MS)
     )
       throw new RangeError("Invalid sample deadline");
   }
@@ -145,8 +147,11 @@ export class MetaAppSampleOperation {
     scope: MetaAppScope,
     work: (signal: AbortSignal, beforeHttp: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
+    const deadlineMs =
+      this.deadlineMs ??
+      (await readDeliveryTimeout("metaSampleOperationTimeoutMs"));
     const lease = await this.repository.acquire(scope);
-    const signal = AbortSignal.timeout(this.deadlineMs);
+    const signal = AbortSignal.timeout(deadlineMs);
     try {
       const result = await work(signal, async () => {
         signal.throwIfAborted();

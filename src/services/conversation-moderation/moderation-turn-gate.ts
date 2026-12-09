@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import {
   readRoutingHistoryProjection,
   projectRoutingHistory,
@@ -12,10 +13,7 @@ import {
   moderationAssessmentService,
   type ModerationAssessmentService,
 } from "./moderation-assessment.service.js";
-import {
-  MODERATION_TIMEOUT_MS,
-  moderationConfig,
-} from "./moderation-policy.js";
+import { moderationConfig } from "./moderation-policy.js";
 
 export type PendingModerationOutcome = "allowed" | "suppressed" | "retry";
 
@@ -101,7 +99,10 @@ export class ModerationTurnGate {
     // Historical outcomes cannot authorize a blocked/unsupported current turn.
     if (retry) return "retry";
     if (objective.some((row) => !allowedIds.has(row.id))) return "suppressed";
-    const historicalDeadline = this.now().getTime() + 2 * MODERATION_TIMEOUT_MS;
+    const moderationTimeoutMs = await readDeliveryTimeout(
+      "moderationRequestTimeoutMs",
+    );
+    const historicalDeadline = this.now().getTime() + 2 * moderationTimeoutMs;
     const leaseDeadline = processingLeaseExpiresAt?.getTime() ?? Infinity;
     if (Number.isNaN(leaseDeadline)) return "retry";
     const priorSelection = priorCommerceHistorySelection(
@@ -149,7 +150,7 @@ export class ModerationTurnGate {
         continue;
       if (
         Math.min(historicalDeadline, leaseDeadline) - this.now().getTime() <
-        MODERATION_TIMEOUT_MS + 1000
+        moderationTimeoutMs + 1000
       )
         return "retry";
       const result = await this.assessment.assessText({

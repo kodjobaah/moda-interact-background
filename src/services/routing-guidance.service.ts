@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "./platform-configuration/delivery-timeouts.js";
 import {
   checkDispatchSender,
   readDispatchSenderSnapshot,
@@ -300,7 +301,9 @@ export async function sendRoutingGuidance(
         text: routingGuidanceText[reason],
         expectedSender: sender,
       },
-      AbortSignal.timeout(10_000),
+      AbortSignal.timeout(
+        await readDeliveryTimeout("routingGuidanceSendTimeoutMs"),
+      ),
     );
     return { kind: "sent" };
   } catch (error) {

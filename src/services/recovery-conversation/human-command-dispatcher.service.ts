@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import { readRecoveryDispatchSender } from "../recovery-sender-pool/dispatch-sender.js";
 import { prepareFrozenCommonReply } from "../recovery-multipart/preparation.js";
 import { humanMultipartMessageId } from "../recovery-multipart/frozen.js";
@@ -723,7 +724,9 @@ export class HumanCommandDispatcherService {
       if (
         !(await this.deps.followUpOfferAdmission.validateAdmission(
           followUpOfferToken,
-          AbortSignal.timeout(30_000),
+          AbortSignal.timeout(
+            await readDeliveryTimeout("merchantFollowUpOfferTimeoutMs"),
+          ),
         ))
       ) {
         await this.rejectTerminal(

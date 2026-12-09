@@ -1,3 +1,4 @@
+import { readRecoveryImageTimeoutMs } from "./platform-configuration/delivery-timeouts.js";
 import {
   buildConversationDeliveryPlan,
   chooseConversationProductImageSource,
@@ -55,8 +56,12 @@ export async function prepareConversationDelivery(
   });
   if (source.kind === "OMITTED")
     return { ...text, mediaOmission: source.reason, mediaStage: "SOURCE" };
-  const budget = Math.min(5000, input.deadlineAt - Date.now() - 1000);
-  if (budget <= 0 || input.signal?.aborted)
+  const maxBudgetMs = await readRecoveryImageTimeoutMs();
+  const budget = Math.floor(
+    Math.min(maxBudgetMs, input.deadlineAt - Date.now() - 1_000),
+  );
+  const mediaBudget = { maxBudgetMs };
+  if (!Number.isFinite(budget) || budget <= 0 || input.signal?.aborted)
     return {
       ...text,
       mediaOmission: "MEDIA_DEADLINE" as const,
@@ -100,6 +105,7 @@ export async function prepareConversationDelivery(
   const result = await deps.prepareConversationProductImage({
     source,
     ...config,
+    ...mediaBudget,
     signal,
     deadlineAt: input.deadlineAt,
   });

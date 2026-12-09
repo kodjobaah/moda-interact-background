@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import { prepareRoutingAudio } from "./routing-audio.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -61,7 +62,6 @@ import { openAiModerateText } from "../conversation-moderation/moderation-client
 import {
   classifyModeration,
   moderationConfig,
-  MODERATION_TIMEOUT_MS,
 } from "../conversation-moderation/moderation-policy.js";
 import { sha256 } from "../recovery-multipart/frozen.js";
 import { shopExecutionEligibilityService } from "../shop-execution-eligibility.service.js";
@@ -97,7 +97,7 @@ async function moderateRoutingText(
     await openAiModerateText({
       text,
       model: operation.moderation.value.modelId,
-      timeoutMs: MODERATION_TIMEOUT_MS,
+      timeoutMs: await readDeliveryTimeout("moderationRequestTimeoutMs"),
       operation,
     }),
     "CUSTOMER_MESSAGE",
@@ -426,7 +426,8 @@ export class RoutingRuntime {
                   candidatesJson: { equals: Prisma.DbNull },
                 },
                 data: {
-                  candidatesJson: candidates as unknown as Prisma.InputJsonValue,
+                  candidatesJson:
+                    candidates as unknown as Prisma.InputJsonValue,
                 },
               });
             const result = await this.dependencies.classify(

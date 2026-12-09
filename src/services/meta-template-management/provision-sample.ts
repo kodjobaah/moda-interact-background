@@ -1,4 +1,8 @@
 import {
+  readDeliveryTimeout,
+  readRecoveryImageTimeoutMs,
+} from "../platform-configuration/delivery-timeouts.js";
+import {
   META_TEMPLATE_SAMPLE_ASSET as asset,
   readPackagedMetaTemplateSample,
   validateMetaTemplateSample,
@@ -85,8 +89,11 @@ export async function provisionMetaTemplateSample(
     !options.confirmProduction
   )
     throw new Error("PRODUCTION_CONFIRMATION_REQUIRED");
+  const provisionTimeoutMs = await readDeliveryTimeout(
+    "metaSampleProvisionTimeoutMs",
+  );
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60_000);
+  const timer = setTimeout(() => controller.abort(), provisionTimeoutMs);
   const signal = controller.signal;
   let transport: BrandR2Transport | undefined;
   try {
@@ -114,6 +121,7 @@ export async function provisionMetaTemplateSample(
     };
     if (options.mode === "plan")
       return { ...receipt, outcome: "PLANNED" as const };
+    const mediaTimeoutMs = await bounded(readRecoveryImageTimeoutMs(), signal);
     let uploaded = false;
     if (options.mode === "apply") {
       const credentials = loadShopBrandR2Credentials(
@@ -130,7 +138,7 @@ export async function provisionMetaTemplateSample(
         work: (s: AbortSignal) => Promise<T>,
       ): Promise<T> => {
         const abort = new AbortController();
-        const timeout = setTimeout(() => abort.abort(), 15_000);
+        const timeout = setTimeout(() => abort.abort(), mediaTimeoutMs);
         const s = AbortSignal.any([signal, abort.signal]);
         try {
           return await bounded(work(s), s);
@@ -168,7 +176,11 @@ export async function provisionMetaTemplateSample(
     const result = await bounded(
       (
         dependencies.fetcher ??
-        createSafeImageFetcher({ maxBytes: 5_000_000, maxRedirects: 0 })
+        createSafeImageFetcher({
+          maxBytes: 5_000_000,
+          maxRedirects: 0,
+          ...{ timeoutMs: mediaTimeoutMs },
+        })
       ).fetch(url, signal),
       signal,
     );

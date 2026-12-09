@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import {
   InitialOutreachCheckoutOfferSetSchema,
   canonicalJson,
@@ -44,7 +45,9 @@ export class MerchantFollowUpOfferService {
       parsed.data.offers.some((offer) => !offer.providerDiscountId)
     )
       return null;
-    const signal = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.timeout(
+      await readDeliveryTimeout("merchantFollowUpOfferTimeoutMs"),
+    );
     const context = await this.context.build({ ...input, signal });
     const offerSet = parsed.data;
     const result = await this.verifier.revalidateCurrentOutreachOffer({

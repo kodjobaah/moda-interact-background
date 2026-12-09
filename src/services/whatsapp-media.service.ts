@@ -1,8 +1,8 @@
+import { readDeliveryTimeout } from "./platform-configuration/delivery-timeouts.js";
 import { platformConsumerConfiguration } from "./platform-configuration/consumers.js";
 
 const DEFAULT_API_BASE_URL = "https://graph.facebook.com/v25.0";
 export const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
-const FETCH_TIMEOUT_MS = 30_000;
 
 export type FrozenWhatsAppMediaCredential = Readonly<{
   accessToken: string;
@@ -53,7 +53,9 @@ export class WhatsAppMediaService {
         `${base}/${encodeURIComponent(mediaId)}`,
         {
           headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          signal: AbortSignal.timeout(
+            await readDeliveryTimeout("whatsappMediaFetchTimeoutMs"),
+          ),
         },
       );
     } catch {
@@ -87,7 +89,9 @@ export class WhatsAppMediaService {
     try {
       response = await this.fetchImplementation(metadataBody.url, {
         headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(
+          await readDeliveryTimeout("whatsappMediaFetchTimeoutMs"),
+        ),
       });
     } catch {
       throw new WhatsAppMediaError("network", true);

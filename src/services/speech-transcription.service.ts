@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "./platform-configuration/delivery-timeouts.js";
 import { readSpeechOperation } from "./platform-configuration/consumers.js";
 
 export interface SpeechTranscriptionService {
@@ -117,7 +118,9 @@ class ProviderSpeechTranscriptionService implements SpeechTranscriptionService {
           method: "POST",
           headers: { Authorization: `Bearer ${apiKey}` },
           body: form,
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(
+            await readDeliveryTimeout("speechTranscriptionTimeoutMs"),
+          ),
         },
       );
       if (!response.ok)

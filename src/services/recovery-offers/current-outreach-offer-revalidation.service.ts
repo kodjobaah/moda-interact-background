@@ -1,3 +1,4 @@
+import { readOutreachRevalidationTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import {
   requiresCheckoutValidation,
@@ -33,7 +34,6 @@ import { readCurrentDiscountSourceFence } from "./current-discount-source-fence.
 import type { CheckoutPriceReconciliation } from "../recovery-pricing/checkout-price-reconciliation.types.js";
 import { isSafePromotionProductUrl } from "./promotion-product-url.js";
 
-const MCP_READ_BUDGET_MS = 15_000;
 const logger = createLogger({
   serviceName: "moda-recovery-worker",
   environment: resolveDeploymentEnvironmentName(),
@@ -256,7 +256,7 @@ export class CurrentOutreachOfferRevalidationService {
   private readonly readFence: NonNullable<
     CurrentOutreachOfferRevalidationDependencies["readFence"]
   >;
-  private readonly readBudgetMs: number;
+  private readonly readBudgetMs: number | undefined;
   private readonly clock: () => Date;
   private readonly log: Pick<StructuredLogger, "warn" | "error">;
 
@@ -267,7 +267,7 @@ export class CurrentOutreachOfferRevalidationService {
       dependencies.createSelector ??
       ((input) => new RecoveryOutreachMcpSelectorService(input));
     this.readFence = dependencies.readFence ?? readCurrentDiscountSourceFence;
-    this.readBudgetMs = dependencies.readBudgetMs ?? MCP_READ_BUDGET_MS;
+    this.readBudgetMs = dependencies.readBudgetMs;
     this.clock = dependencies.clock ?? (() => new Date());
     this.log = dependencies.logger ?? logger;
   }
@@ -372,7 +372,9 @@ export class CurrentOutreachOfferRevalidationService {
       };
     }
     const deadline = AbortSignal.timeout(
-      input.readBudgetMs ?? this.readBudgetMs,
+      input.readBudgetMs ??
+        this.readBudgetMs ??
+        (await readOutreachRevalidationTimeoutMs()),
     );
     const signal = AbortSignal.any([input.signal, deadline]);
     const selector = this.createSelector({

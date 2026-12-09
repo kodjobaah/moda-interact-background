@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../../platform-configuration/delivery-timeouts.js";
 import { prepareAutomatedTemplateInput } from "../../conversation-moderation/automated-template-input.js";
 import type { ScheduledFollowUpRetryScope } from "../follow-up-eligibility.js";
 import type { Ports } from "./ports.js";
@@ -47,7 +48,9 @@ export async function prepareFollowUpRetryTemplate(
     selected.admissionToken &&
     !(await ports.template.validateAdmission(
       selected.admissionToken,
-      AbortSignal.timeout(15_000),
+      AbortSignal.timeout(
+        await readDeliveryTimeout("recoveryRetryVerificationTimeoutMs"),
+      ),
     ))
   )
     return held("offer-admission-stale");
@@ -72,7 +75,9 @@ export async function revalidateFollowUpRetryTemplate(
     selected.admissionToken &&
     !(await ports.template.validateAdmission(
       selected.admissionToken,
-      AbortSignal.timeout(15_000),
+      AbortSignal.timeout(
+        await readDeliveryTimeout("recoveryRetryVerificationTimeoutMs"),
+      ),
     ))
   )
     return held("offer-admission-stale-after-funding");
@@ -107,7 +112,9 @@ export async function revalidateFollowUpRetryTemplate(
       (current.admissionToken &&
         !(await ports.template.validateAdmission(
           current.admissionToken,
-          AbortSignal.timeout(15_000),
+          AbortSignal.timeout(
+            await readDeliveryTimeout("recoveryRetryVerificationTimeoutMs"),
+          ),
         )))
     )
       return held("follow-up-offer-or-template-changed");

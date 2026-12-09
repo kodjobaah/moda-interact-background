@@ -8,6 +8,13 @@ import {
   META_TEMPLATE_SAMPLE_ASSET as asset,
 } from "../../../../src/services/meta-template-management/sample-asset.js";
 import { SHOP_BRAND_CACHE_CONTROL } from "../../../../src/services/shop-brand-media/r2-writer.js";
+vi.mock(
+  "../../../../src/services/platform-configuration/delivery-timeouts.js",
+  () => ({
+    readDeliveryTimeout: async () => 20_000,
+    readRecoveryImageTimeoutMs: async () => 12_000,
+  }),
+);
 const policy = {
   bucketName: "public-media",
   publicOrigin: "https://media.example.com",
@@ -158,7 +165,7 @@ it("bounds noncooperative R2 operations and closes transport", async () => {
       f.deps,
     );
     const assertion = expect(run).rejects.toThrow("R2_UNAVAILABLE");
-    await vi.advanceTimersByTimeAsync(15_001);
+    await vi.advanceTimersByTimeAsync(12_000);
     await assertion;
     expect(f.close).toHaveBeenCalledOnce();
   } finally {
@@ -174,7 +181,7 @@ it("bounds total provisioning including hanging configuration", async () => {
       { ...f.deps, readPolicy: () => new Promise(() => {}) },
     );
     const assertion = expect(run).rejects.toThrow("DEADLINE");
-    await vi.advanceTimersByTimeAsync(60_001);
+    await vi.advanceTimersByTimeAsync(20_000);
     await assertion;
   } finally {
     vi.useRealTimers();

@@ -1,3 +1,7 @@
+import {
+  readDeliveryTimeout,
+  readRecoveryImageTimeoutMs,
+} from "../platform-configuration/delivery-timeouts.js";
 import { ShopBrandMediaError } from "../shop-brand-media/contracts.js";
 import { MetaManagementError } from "./contracts.js";
 
@@ -319,12 +323,14 @@ export class MetaImageHeaderSampleUploader {
         "blocked",
       );
     }
+    const mediaTimeoutMs = await readRecoveryImageTimeoutMs();
+    const sourceTimeout = AbortSignal.timeout(mediaTimeoutMs);
+    const sourceSignal = input.signal
+      ? AbortSignal.any([input.signal, sourceTimeout])
+      : sourceTimeout;
     let image;
     try {
-      image = await withSignal(
-        this.source.read(input.signal),
-        input.signal ?? AbortSignal.timeout(90_000),
-      );
+      image = await withSignal(this.source.read(sourceSignal), sourceSignal);
     } catch (error) {
       throw sourceFailure(error, "sample_fetch", input.accessToken);
     }
@@ -337,9 +343,12 @@ export class MetaImageHeaderSampleUploader {
       file_type: "image/jpeg",
       file_name: SAMPLE_FILE_NAME,
     }).toString();
+    const sessionTimeout = AbortSignal.timeout(
+      await readDeliveryTimeout("metaTemplateRequestTimeoutMs"),
+    );
     const sessionSignal = input.signal
-      ? AbortSignal.any([input.signal, AbortSignal.timeout(10_000)])
-      : AbortSignal.timeout(10_000);
+      ? AbortSignal.any([input.signal, sessionTimeout])
+      : sessionTimeout;
     await input.beforeHttp?.();
     sessionSignal.throwIfAborted();
     let session: Response;
@@ -394,9 +403,10 @@ export class MetaImageHeaderSampleUploader {
       uploadUrl.searchParams.get("sig") ?? "",
     ];
 
+    const uploadTimeout = AbortSignal.timeout(mediaTimeoutMs);
     const uploadSignal = input.signal
-      ? AbortSignal.any([input.signal, AbortSignal.timeout(30_000)])
-      : AbortSignal.timeout(30_000);
+      ? AbortSignal.any([input.signal, uploadTimeout])
+      : uploadTimeout;
     await input.beforeHttp?.();
     uploadSignal.throwIfAborted();
     let uploaded: Response;

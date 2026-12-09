@@ -1,3 +1,4 @@
+import { readRecoveryImageTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { buildVerifiedProductFallback } from "./product-fallback.js";
 import {
   createLogger,
@@ -274,7 +275,12 @@ export async function prepareCompositeReply(
     !Number.isFinite(input.deadlineAt)
   )
     return omit("PLAN", "INVALID_FOOTER_OR_CLOCK");
-  const budget = Math.floor(Math.min(5000, input.deadlineAt - start - 1000));
+  if (input.signal?.aborted || input.deadlineAt - start <= 1_000)
+    return omit("BUDGET", "MEDIA_DEADLINE");
+  const maxBudgetMs = await readRecoveryImageTimeoutMs();
+  const deadlineAt = Math.min(start + maxBudgetMs, input.deadlineAt - 1_000);
+  const budget = Math.floor(deadlineAt - now());
+  const mediaBudget = { maxBudgetMs };
   if (!Number.isFinite(budget) || budget <= 0 || input.signal?.aborted)
     return omit("BUDGET", "MEDIA_DEADLINE");
   const captionFits =
@@ -282,10 +288,9 @@ export async function prepareCompositeReply(
       .length <= 1024;
   if (!captionFits && !productRequested)
     return omit("PLAN", "CAPTION_TOO_LONG");
-  const deadlineAt = start + budget,
-    signal = input.signal
-      ? AbortSignal.any([input.signal, AbortSignal.timeout(budget)])
-      : AbortSignal.timeout(budget);
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, AbortSignal.timeout(budget)])
+    : AbortSignal.timeout(budget);
   let stage = "PROFILE";
   const work = async () => {
     const selected = readTemplateCompositeProfile(input.common);
@@ -307,7 +312,7 @@ export async function prepareCompositeReply(
           shopId: input.common.shopId,
           displayedPairs: input.presentedPairs,
           verifiedProducts: input.presentation?.verifiedProducts,
-          deadlineAt,
+          deadlineAt: deadlineAt + 1_000,
           signal,
         })
       : null;
@@ -394,7 +399,8 @@ export async function prepareCompositeReply(
       bucketName: settings.bucketName,
       r2: loadShopBrandR2Credentials(credentials),
       signal,
-      deadlineAt,
+      deadlineAt: deadlineAt + 1_000,
+      ...mediaBudget,
     });
     if (signal.aborted || now() >= deadlineAt)
       return omit(stage, "MEDIA_DEADLINE");

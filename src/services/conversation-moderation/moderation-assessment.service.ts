@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import {
   readRoutingHistoryProjection,
   projectRoutingHistory,
@@ -20,7 +21,6 @@ import {
 import {
   classifyModeration,
   moderationConfig,
-  MODERATION_TIMEOUT_MS,
   type ModerationActor,
   type ClassifiedModeration,
 } from "./moderation-policy.js";
@@ -335,6 +335,7 @@ export class PostgresModerationAssessmentService implements ModerationAssessment
       throw new Error("moderation_assessment_identity_mismatch");
     const terminal = resultFromPersisted(row, digest, cfg.policyVersion);
     if (terminal) return terminal;
+    const timeoutMs = await readDeliveryTimeout("moderationRequestTimeoutMs");
     const now = this.clock();
     if (
       (row.nextAttemptAt && row.nextAttemptAt > now) ||
@@ -355,7 +356,7 @@ export class PostgresModerationAssessmentService implements ModerationAssessment
     const acquired = await this.database.$executeRaw(Prisma.sql`
       UPDATE "whatsapp"."ConversationModerationAssessment" SET
         "decision"='CHECKING',"attemptCount"="attemptCount"+1,
-        "leaseToken"=${lease},"leaseExpiresAt"=${new Date(now.getTime() + LEASE_MS)},
+        "leaseToken"=${lease},"leaseExpiresAt"=${new Date(now.getTime() + Math.max(LEASE_MS, timeoutMs + 1_000))},
         "nextAttemptAt"=NULL,"updatedAt"=clock_timestamp(),
         "assessedAt"=NULL,"reasonCode"=NULL,"returnedModel"=NULL,
         "flagged"=NULL,"categories"=NULL,"categoryScores"=NULL,"providerRequestId"=NULL
@@ -387,7 +388,7 @@ export class PostgresModerationAssessmentService implements ModerationAssessment
         const response = await this.moderate({
           text: source.content,
           model,
-          timeoutMs: MODERATION_TIMEOUT_MS,
+          timeoutMs,
           operation,
         });
         try {

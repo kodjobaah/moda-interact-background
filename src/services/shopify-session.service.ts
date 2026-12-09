@@ -1,3 +1,7 @@
+import {
+  DELIVERY_CONTINUITY_KEY,
+  DELIVERY_CONTINUITY_DEFAULTS,
+} from "./platform-configuration/delivery-continuity-policy.js";
 import type { PrismaClient } from "@prisma/client";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import {
@@ -30,7 +34,19 @@ export function createShopifySessionService(
 ) {
   const database = input.database ?? prisma;
   const configuration = input.configuration ?? platformConsumerConfiguration;
+  const timeouts = {
+    readTimeouts: async () => {
+      const { value } = await configuration
+        .read(DELIVERY_CONTINUITY_KEY)
+        .catch(() => ({ value: DELIVERY_CONTINUITY_DEFAULTS }));
+      return {
+        operationTimeoutMs: value.shopifyTokenOperationTimeoutMs,
+        refreshTimeoutMs: value.shopifyTokenRefreshTimeoutMs,
+      };
+    },
+  };
   const provider = createShopifyOfflineTokenProvider({
+    ...timeouts,
     prisma: database as unknown as ShopifyOfflineDatabase,
     readOAuth: async () => {
       const { value } = await configuration.read("shopify.oauth");

@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import { isResumableInitialFundingHold } from "../../domain/deferred-initial-funding.js";
 import type { PrismaClient, RecoveryOutreachAttempt } from "@prisma/client";
 import {
@@ -291,7 +292,11 @@ export class InitialDeliveryRetryExecutionService {
                 selected.admissionToken &&
                 !(await this.ports.template.validateAdmission(
                   selected.admissionToken,
-                  AbortSignal.timeout(15_000),
+                  AbortSignal.timeout(
+                    await readDeliveryTimeout(
+                      "recoveryRetryVerificationTimeoutMs",
+                    ),
+                  ),
                 ))
               )
                 return held("offer-admission-stale");
@@ -314,7 +319,11 @@ export class InitialDeliveryRetryExecutionService {
                 selected.admissionToken &&
                 !(await this.ports.template.validateAdmission(
                   selected.admissionToken,
-                  AbortSignal.timeout(15_000),
+                  AbortSignal.timeout(
+                    await readDeliveryTimeout(
+                      "recoveryRetryVerificationTimeoutMs",
+                    ),
+                  ),
                 ))
               )
                 return held("offer-admission-stale-after-funding");

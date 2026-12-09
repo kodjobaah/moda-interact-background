@@ -1,3 +1,5 @@
+import { DELIVERY_CONTINUITY_DEFAULTS } from "./platform-configuration/delivery-continuity-policy.js";
+import { readDeliveryTimeout } from "./platform-configuration/delivery-timeouts.js";
 import {
   createLogger,
   sanitizeLogFields,
@@ -18,7 +20,8 @@ import type {
 } from "../integration/whatsapp/types.js";
 
 export const DEFAULT_WHATSAPP_API_BASE_URL = "https://graph.facebook.com/v25.0";
-export const WHATSAPP_SEND_TIMEOUT_MS = 30_000;
+export const WHATSAPP_SEND_TIMEOUT_MS =
+  DELIVERY_CONTINUITY_DEFAULTS.whatsappSendTimeoutMs;
 const MAX_PROVIDER_ERROR_TEXT_LENGTH = 512;
 const MAX_PROVIDER_ERROR_DETAIL_ITEMS = 8;
 
@@ -214,9 +217,13 @@ export class WhatsAppService {
           signal: signal
             ? AbortSignal.any([
                 signal,
-                AbortSignal.timeout(WHATSAPP_SEND_TIMEOUT_MS),
+                AbortSignal.timeout(
+                  await readDeliveryTimeout("whatsappSendTimeoutMs"),
+                ),
               ])
-            : AbortSignal.timeout(WHATSAPP_SEND_TIMEOUT_MS),
+            : AbortSignal.timeout(
+                await readDeliveryTimeout("whatsappSendTimeoutMs"),
+              ),
         },
       );
     } catch (error) {
@@ -336,9 +343,13 @@ export class WhatsAppService {
           signal: signal
             ? AbortSignal.any([
                 signal,
-                AbortSignal.timeout(WHATSAPP_SEND_TIMEOUT_MS),
+                AbortSignal.timeout(
+                  await readDeliveryTimeout("whatsappSendTimeoutMs"),
+                ),
               ])
-            : AbortSignal.timeout(WHATSAPP_SEND_TIMEOUT_MS),
+            : AbortSignal.timeout(
+                await readDeliveryTimeout("whatsappSendTimeoutMs"),
+              ),
         },
       );
     } catch (error) {
@@ -507,7 +518,9 @@ export class WhatsAppService {
             type: "template",
             template,
           }),
-          signal: AbortSignal.timeout(WHATSAPP_SEND_TIMEOUT_MS),
+          signal: AbortSignal.timeout(
+            await readDeliveryTimeout("whatsappSendTimeoutMs"),
+          ),
         },
       );
     } catch (error) {

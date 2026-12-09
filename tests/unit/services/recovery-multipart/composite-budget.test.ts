@@ -5,6 +5,15 @@ import {
   compositeReplyEnabled,
 } from "../../../../src/services/recovery-multipart/composite.js";
 import type { CommonLayoutReceipt } from "../../../../src/services/recovery-multipart/common-layout.js";
+const { readRecoveryImageTimeoutMs } = vi.hoisted(() => ({
+  readRecoveryImageTimeoutMs: vi.fn(async () => 5_000),
+}));
+vi.mock(
+  "../../../../src/services/platform-configuration/delivery-timeouts.js",
+  () => ({
+    readRecoveryImageTimeoutMs,
+  }),
+);
 const common = {
   commonRef: { prepared: templateProfile() },
   variables: { "checkout.url": "https://shop.example/checkout" },
@@ -88,6 +97,22 @@ describe("composite original optional budget", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(settings).not.toHaveBeenCalled();
   });
+  it("uses the configured image budget above the previous 5s limit", async () => {
+    fakeClock();
+    vi.setSystemTime(1_000);
+    readRecoveryImageTimeoutMs.mockResolvedValueOnce(12_000);
+    const logoResolver = vi.fn(() => new Promise<null>(() => {}));
+    const result = prepareCompositeReply(
+      { common, presentedPairs: [], deadlineAt: 100_000 },
+      { logoResolver },
+    );
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(AbortSignal.timeout).toHaveBeenCalledWith(12_000);
+    expect(logoResolver).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toBeNull();
+  });
+
   it("uses remaining original lease rather than granting a fresh 5s", async () => {
     fakeClock();
     vi.setSystemTime(1000);

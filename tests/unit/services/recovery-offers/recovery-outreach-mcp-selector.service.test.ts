@@ -118,6 +118,13 @@ function fixture(
   return { service, client, manifest, profile };
 }
 beforeEach(() => vi.restoreAllMocks());
+vi.mock(
+  "../../../../src/services/platform-configuration/delivery-timeouts.js",
+  () => ({
+    readDeliveryTimeout: async () => 10_000,
+  }),
+);
+
 describe("pinned published outreach profiles", () => {
   it("admits a fifth implemented read from profile without name code changes and freezes snapshot", async () => {
     const f = fixture();

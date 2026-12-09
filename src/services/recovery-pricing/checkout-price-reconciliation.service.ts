@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import {
   initialOutreachRecoveryStateAllowed,
   isInitialOutreachIdentity,
@@ -28,7 +29,6 @@ import type {
 
 const MAX_LINES = 100;
 const MAX_CONCURRENCY = 4;
-const READ_BUDGET_MS = 20_000;
 const MAX_SOURCE_ERROR_TEXT_LENGTH = 512;
 const MAX_PROVIDER_ERROR_PAYLOAD_BYTES = 4096;
 const MAX_PROVIDER_ERROR_PAYLOAD_NODES = 32;
@@ -668,9 +668,12 @@ export class CheckoutPriceReconciliationService {
       deadlineController.abort(deadlineError);
       rejectDeadline(deadlineError);
     };
+    const readBudgetMs = await readDeliveryTimeout(
+      "checkoutPriceReadTimeoutMs",
+    );
     const remaining = Math.max(
       0,
-      READ_BUDGET_MS - (this.now().getTime() - startedAtMs),
+      readBudgetMs - (this.now().getTime() - startedAtMs),
     );
     const timer: TimerHandle = this.setTimer(expire, remaining);
     let next = 0;
@@ -682,7 +685,7 @@ export class CheckoutPriceReconciliationService {
         if (failure !== undefined) return;
         const request = requests[next++];
         if (!request) return;
-        if (timedOut || this.now().getTime() - startedAtMs >= READ_BUDGET_MS) {
+        if (timedOut || this.now().getTime() - startedAtMs >= readBudgetMs) {
           expire();
           outcomes.set(request.key, {
             kind: "unavailable",

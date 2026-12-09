@@ -1,3 +1,4 @@
+import { readRecoveryImageTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { createHash } from "node:crypto";
 import type { OutreachCompositeProductSourceV1 } from "@modainteract/moda-interact-shared/commerce/presentation/node";
 import { isInitialOutreachIdentity } from "../../domain/recovery-outreach-identity.js";
@@ -47,7 +48,6 @@ import { normalizeOutreachMerchantSite } from "./merchant-site-segment.js";
 
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 5 * 1024 * 1024;
-const PREPARATION_BUDGET_MS = 30_000;
 const ALLOWED_ATTEMPT_STATUSES = new Set(["PENDING", "CAPACITY_BLOCKED"]);
 const logger = createLogger({
   serviceName: "moda-recovery-worker",
@@ -297,7 +297,7 @@ export class RecoveryProductImageResolver {
   private readonly readR2: NonNullable<
     OutreachProductImageResolverDependencies["readR2"]
   >;
-  private readonly fetcher: SafeFetcher;
+  private readonly fetcher: SafeFetcher | undefined;
   private readonly transformer: OutreachProductImageTransformer;
   private readonly writerFactory: NonNullable<
     OutreachProductImageResolverDependencies["writerFactory"]
@@ -322,9 +322,7 @@ export class RecoveryProductImageResolver {
     this.readPublicMedia =
       dependencies.readPublicMedia ?? readShopBrandPublicMediaConfiguration;
     this.readR2 = dependencies.readR2 ?? readR2Configuration;
-    this.fetcher =
-      dependencies.fetcher ??
-      createSafeImageFetcher({ maxBytes: MAX_SOURCE_BYTES });
+    this.fetcher = dependencies.fetcher;
     this.transformer =
       dependencies.transformer ?? createOutreachProductImageTransformer();
     this.writerFactory =
@@ -352,6 +350,7 @@ export class RecoveryProductImageResolver {
   async prepareForBinding(
     input: OutreachProductImageRequest,
   ): Promise<PreparedOutreachProductMedia> {
+    const timeoutMs = await readRecoveryImageTimeoutMs();
     const started = this.monotonicNow();
     const abortController = new AbortController();
     let timeoutReject: ((error: Error) => void) | undefined;
@@ -361,7 +360,7 @@ export class RecoveryProductImageResolver {
     const timeoutId = setTimeout(() => {
       abortController.abort(new PreparationDeadlineExceeded());
       timeoutReject?.(new PreparationDeadlineExceeded());
-    }, PREPARATION_BUDGET_MS);
+    }, timeoutMs);
     const state: {
       stage: string;
       context?: CurrentMediaContext;
@@ -397,6 +396,7 @@ export class RecoveryProductImageResolver {
         ...(timeoutHit
           ? { timeoutDiagnostic: "TOTAL_MEDIA_PREPARATION_BUDGET_EXCEEDED" }
           : {}),
+        timeoutMs,
         durationMs: Math.max(0, Math.round(this.monotonicNow() - started)),
         ...(error !== undefined ? { diagnostics: safeErrorChain(error) } : {}),
       };
@@ -407,7 +407,12 @@ export class RecoveryProductImageResolver {
 
     try {
       const result = await Promise.race([
-        this.resolveWithinBudget(input, abortController.signal, state),
+        this.resolveWithinBudget(
+          input,
+          abortController.signal,
+          state,
+          timeoutMs,
+        ),
         timeout,
       ]);
       clearTimeout(timeoutId);
@@ -460,6 +465,7 @@ export class RecoveryProductImageResolver {
       contentSha256?: string;
       image?: VerifiedBrandImage;
     },
+    timeoutMs: number,
   ): Promise<PreparedOutreachProductMedia> {
     if (
       !input ||
@@ -512,7 +518,14 @@ export class RecoveryProductImageResolver {
       throw new ShopBrandMediaError("INVALID_INPUT");
     }
     state.stage = "SOURCE_FETCH";
-    const fetched = await this.fetcher.fetch(product.imageUrl, signal);
+    const fetchBudget = { timeoutMs };
+    const fetcher =
+      this.fetcher ??
+      createSafeImageFetcher({
+        maxBytes: MAX_SOURCE_BYTES,
+        ...fetchBudget,
+      });
+    const fetched = await fetcher.fetch(product.imageUrl, signal);
     if (fetched.bytes.length > MAX_SOURCE_BYTES)
       throw new ShopBrandMediaError("SOURCE_TOO_LARGE");
 
@@ -591,6 +604,7 @@ export class RecoveryProductImageResolver {
     }
     const probeFetcher = createSafeImageFetcher({
       maxBytes: MAX_OUTPUT_BYTES - 1,
+      ...fetchBudget,
       maxRedirects: 0,
     });
     await this.probeFactory(probeFetcher).verify(
@@ -881,4 +895,4 @@ export function createProductionRecoveryProductImageResolver() {
   return new RecoveryProductImageResolver();
 }
 
-export { PREPARATION_BUDGET_MS, MAX_SOURCE_BYTES, MAX_OUTPUT_BYTES };
+export { MAX_SOURCE_BYTES, MAX_OUTPUT_BYTES };

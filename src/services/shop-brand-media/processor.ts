@@ -6,6 +6,7 @@ import {
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
 import {
   assertMediaInput,
+  SHOP_BRAND_MAX_SOURCE_BYTES,
   ShopBrandMediaError,
   isShopBrandDomainSegment,
   normalizeShopBrandDomain,
@@ -160,7 +161,19 @@ export function createProductionShopBrandMediaProcessor(): ShopBrandMediaProcess
     serviceName: "moda-background-runtime",
     environment: resolveDeploymentEnvironmentName(),
   });
-  const fetcher = createSafeImageFetcher();
+  const fetcher = {
+    async fetch(
+      ...args: Parameters<ReturnType<typeof createSafeImageFetcher>["fetch"]>
+    ) {
+      const { readRecoveryImageTimeoutMs } =
+        await import("../platform-configuration/delivery-timeouts.js");
+      const options = {
+        maxBytes: SHOP_BRAND_MAX_SOURCE_BYTES,
+        timeoutMs: await readRecoveryImageTimeoutMs(),
+      };
+      return createSafeImageFetcher(options).fetch(...args);
+    },
+  };
   return createShopBrandMediaProcessor({
     // The injectable processor must not instantiate Prisma merely by being imported.
     // Defer the production configuration composition until an actual processing call.

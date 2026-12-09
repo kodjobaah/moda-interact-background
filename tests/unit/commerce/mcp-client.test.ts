@@ -4,6 +4,13 @@ import {
   CommerceMcpClient,
 } from "../../../src/commerce/mcp-client.js";
 
+vi.mock(
+  "../../../src/services/platform-configuration/delivery-timeouts.js",
+  () => ({
+    readDeliveryTimeout: async () => 10_000,
+  }),
+);
+
 const logged = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("@modainteract/moda-interact-shared/logging", () => ({
   createLogger: () => ({ warn: logged.warn }),

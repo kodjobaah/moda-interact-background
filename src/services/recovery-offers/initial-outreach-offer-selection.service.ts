@@ -1,3 +1,4 @@
+import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import { InitialOutreachEvaluationResultSchema } from "@modainteract/moda-interact-shared/commerce/outreach";
 import type { PrismaClient } from "@prisma/client";
 import type { CommerceEnvironment } from "@modainteract/moda-interact-shared/commerce/model";
@@ -247,7 +248,11 @@ export class InitialOutreachOfferSelectionService {
       admissionToken?: CurrentOutreachOfferAdmissionToken;
     }>
   > {
-    const signal = input.signal ?? AbortSignal.timeout(65_000);
+    const signal =
+      input.signal ??
+      AbortSignal.timeout(
+        await readDeliveryTimeout("initialOfferSelectionTimeoutMs"),
+      );
     const productionContext = this.contextBuilder === null;
     const contextBuilder = this.getContextBuilder();
     const revalidator = this.getRevalidator();
