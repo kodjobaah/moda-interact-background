@@ -243,6 +243,7 @@ describe("proactive composite final permit", () => {
   );
   it("allows a claimed merchant follow-up only for its exact attempt", async () => {
     const f = fixture("SHOPIFY", "FOLLOW_UP", "HUMAN");
+    const failures: string[] = [];
     expect(
       await checkOutreachCompositeCurrent(
         f.tx,
@@ -259,8 +260,10 @@ describe("proactive composite final permit", () => {
         bindings,
         { ...f.context, attemptId: "another-attempt" },
         now,
+        (...checks) => failures.push(...checks),
       ),
     ).toBe(false);
+    expect(failures).toEqual(["compositeAttemptMismatch"]);
   });
   it("rejects wrong image link before database reads", async () => {
     const f = fixture("SHOPIFY", "INITIAL");

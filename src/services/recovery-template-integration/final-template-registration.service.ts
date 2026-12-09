@@ -1,3 +1,6 @@
+import { createLogger } from "@modainteract/moda-interact-shared/logging";
+import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
+import { failedChecks } from "./final-check-diagnostics.js";
 import { checkOutreachCompositeCurrent } from "../recovery-product-media/outreach-composite-final-check.js";
 import { decideInitialCheckoutItemsBinding } from "../recovery-template-preparation/initial-checkout-items-policy.js";
 import { formatCheckoutItemsSummary } from "../recovery-template-preparation/recovery-template-items-summary.js";
@@ -66,7 +69,35 @@ export type FinalTemplateEligibility = (
   context?: FinalTemplateContext,
 ) => Promise<FinalTemplateDenial | null>;
 
+const logger = createLogger({
+  serviceName: "moda-recovery-worker",
+  environment: resolveDeploymentEnvironmentName(),
+});
+
 const MAX_APPROVAL_AGE_MS = 60 * 60_000;
+
+export function logFinalTemplateDenial(
+  reasonCode: FinalTemplateDenial,
+  checks: readonly string[],
+  template: FinalTemplateIdentity,
+  context?: Pick<
+    FinalTemplateContext,
+    "recoveryId" | "conversationId" | "attemptId"
+  >,
+): FinalTemplateDenial {
+  logger.warn("recovery_template.final_check.denied", {
+    reasonCode,
+    failedChecks: checks,
+    shopId: template?.shopId,
+    variantId: template?.variantId,
+    registrationId: template?.registrationId,
+    purpose: template?.purpose,
+    recoveryId: context?.recoveryId,
+    conversationId: context?.conversationId,
+    outreachAttemptId: context?.attemptId,
+  });
+  return reasonCode;
+}
 
 type LockedRegistration = {
   localeAst?: unknown;
@@ -119,15 +150,19 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
   now,
   context,
 ) => {
-  if (
-    !template?.shopId ||
-    !template.variantId ||
-    !template.registrationId ||
-    !template.senderWabaId ||
-    !template.providerTemplateId ||
-    !Number.isFinite(now.getTime())
-  )
-    return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+  const deny = (reasonCode: FinalTemplateDenial, checks: readonly string[]) =>
+    logFinalTemplateDenial(reasonCode, checks, template, context);
+  const unavailable = (...checks: string[]) =>
+    deny("TEMPLATE_REGISTRATION_UNAVAILABLE", checks);
+  const inputFailures = failedChecks({
+    shopIdMissing: !template?.shopId,
+    variantIdMissing: !template?.variantId,
+    registrationIdMissing: !template?.registrationId,
+    senderWabaIdMissing: !template?.senderWabaId,
+    providerTemplateIdMissing: !template?.providerTemplateId,
+    permitTimeInvalid: !Number.isFinite(now.getTime()),
+  });
+  if (inputFailures.length) return unavailable(...inputFailures);
 
   const current = await first<LockedRegistration>(
     tx,
@@ -160,52 +195,66 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
     template.registrationId,
   );
 
-  if (
-    !current ||
-    current.variantId !== template.variantId ||
-    current.registrationId !== template.registrationId ||
-    current.shopId !== template.shopId ||
-    current.purpose !== template.purpose ||
-    current.wabaId !== template.senderWabaId ||
-    current.providerTemplateId !== template.providerTemplateId ||
-    current.providerTemplateName !== template.providerTemplateName ||
-    current.providerLanguageCode !== template.providerLanguageCode ||
-    current.variantStatus !== "APPROVED" ||
-    current.enabled !== true ||
-    current.category !== "MARKETING" ||
-    current.definitionId !== template.definitionId ||
-    current.definitionKind !== "META_RECOVERY" ||
-    current.definitionStatus !== "PUBLISHED" ||
-    current.definitionPurpose !==
-      (template.purpose.startsWith("INITIAL_") ? "INITIAL" : "FOLLOW_UP") ||
-    current.definitionOfferType !==
-      template.purpose.replace(/^(INITIAL|FOLLOW_UP)_/, "") ||
-    current.definitionName !== template.providerTemplateName ||
-    current.definitionCategory !== "MARKETING" ||
-    !current.publishedAt ||
-    current.retiredAt ||
-    current.localeStatus !== "REVIEWED" ||
-    current.localeLanguageCode !== template.providerLanguageCode ||
-    current.localeContentHash !== template.submittedContentHash ||
-    current.submittedContentHash !== template.submittedContentHash ||
-    current.submittedContentHash !== template.bindingFingerprint ||
-    !/^[a-f0-9]{64}$/.test(template.bindingFingerprint)
-  ) {
-    return "TEMPLATE_REGISTRATION_UNAVAILABLE";
-  }
+  if (!current) return unavailable("lockedRegistrationMissing");
+  const registrationFailures = failedChecks({
+    variantIdMismatch: current.variantId !== template.variantId,
+    registrationIdMismatch: current.registrationId !== template.registrationId,
+    shopIdMismatch: current.shopId !== template.shopId,
+    purposeMismatch: current.purpose !== template.purpose,
+    senderWabaMismatch: current.wabaId !== template.senderWabaId,
+    providerTemplateIdMismatch:
+      current.providerTemplateId !== template.providerTemplateId,
+    providerTemplateNameMismatch:
+      current.providerTemplateName !== template.providerTemplateName,
+    providerLanguageMismatch:
+      current.providerLanguageCode !== template.providerLanguageCode,
+    variantNotApproved: current.variantStatus !== "APPROVED",
+    variantDisabled: current.enabled !== true,
+    registrationCategoryNotMarketing: current.category !== "MARKETING",
+    definitionIdMismatch: current.definitionId !== template.definitionId,
+    definitionKindNotRecovery: current.definitionKind !== "META_RECOVERY",
+    definitionNotPublished: current.definitionStatus !== "PUBLISHED",
+    definitionStageMismatch:
+      current.definitionPurpose !==
+      (template.purpose.startsWith("INITIAL_") ? "INITIAL" : "FOLLOW_UP"),
+    definitionOfferMismatch:
+      current.definitionOfferType !==
+      template.purpose.replace(/^(INITIAL|FOLLOW_UP)_/, ""),
+    definitionNameMismatch:
+      current.definitionName !== template.providerTemplateName,
+    definitionCategoryNotMarketing: current.definitionCategory !== "MARKETING",
+    definitionPublicationMissing: !current.publishedAt,
+    definitionRetired: !!current.retiredAt,
+    localeNotReviewed: current.localeStatus !== "REVIEWED",
+    localeLanguageMismatch:
+      current.localeLanguageCode !== template.providerLanguageCode,
+    localeContentHashMismatch:
+      current.localeContentHash !== template.submittedContentHash,
+    registrationContentHashMismatch:
+      current.submittedContentHash !== template.submittedContentHash,
+    bindingFingerprintMismatch:
+      current.submittedContentHash !== template.bindingFingerprint,
+    bindingFingerprintInvalid: !/^[a-f0-9]{64}$/.test(
+      template.bindingFingerprint,
+    ),
+  });
+  if (registrationFailures.length) return unavailable(...registrationFailures);
   const actualCommon = readMetaCommonReference(current.localeAst);
   if (actualCommon.kind === "invalid")
-    return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+    return unavailable("localeCommonReferenceInvalid");
   if (actualCommon.kind === "present") {
     const common = readMetaCommonIdentity(
       template.commonLayout,
       template.shopId,
     );
+    if (!common) return unavailable("preparedCommonIdentityInvalid");
+    if (!context) return unavailable("commonContextMissing");
     if (
-      !common ||
-      !context ||
-      canonicalJson(common.reference) !==
-        canonicalJson(actualCommon.reference) ||
+      canonicalJson(common.reference) !== canonicalJson(actualCommon.reference)
+    )
+      return unavailable("commonReferenceMismatch");
+    const parameterFailures: string[] = [];
+    if (
       !commonTemplateParametersMatch(
         common,
         current.parameterBindingsSnapshot,
@@ -213,18 +262,29 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
           header: context.parameters.header,
           body: context.parameters.body,
         },
+        (check) => parameterFailures.push(check),
       )
     )
-      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+      return unavailable(
+        "commonTemplateParametersMismatch",
+        ...parameterFailures,
+      );
+    const boundaryFailures: string[] = [];
     const boundaries = renderCommonLayoutBoundaries(
       common.reference,
       common.variables,
       "Meta recovery parameters",
       template.shopId,
       context.conversationId,
+      {
+        onRefusal: (phase, reason) =>
+          boundaryFailures.push(`${phase}:${reason}`),
+      },
     );
+    if (!boundaries)
+      return unavailable("commonLayoutBoundariesInvalid", ...boundaryFailures);
+    const commonFailures: string[] = [];
     if (
-      !boundaries ||
       !(await currentCommonLayoutMatches(
         tx,
         {
@@ -242,11 +302,12 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
           recoveryId: context.recoveryId,
           now,
         },
+        (...checks) => commonFailures.push(...checks),
       ))
     )
-      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+      return unavailable("commonLayoutNotCurrent", ...commonFailures);
   } else if (template.commonLayout !== undefined)
-    return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+    return unavailable("unexpectedPreparedCommonIdentity");
   const stage = template.purpose.startsWith("INITIAL_")
     ? "INITIAL"
     : "FOLLOW_UP";
@@ -258,20 +319,26 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
     role === "OUTREACH_COMPOSITE" ||
     template.outreachComposite !== undefined
   ) {
+    const compositeInputs = failedChecks({
+      compositeHeaderRoleMismatch: role !== "OUTREACH_COMPOSITE",
+      compositeReceiptMissing: !template.outreachComposite,
+      compositeContextMissing: !context,
+      compositeCommonLayoutMissing: !template.commonLayout,
+    });
+    if (compositeInputs.length) return unavailable(...compositeInputs);
+    if (!context) return unavailable("compositeContextMissing");
+    const compositeFailures: string[] = [];
     if (
-      role !== "OUTREACH_COMPOSITE" ||
-      !template.outreachComposite ||
-      !context ||
-      !template.commonLayout ||
       !(await checkOutreachCompositeCurrent(
         tx,
         template,
         current.parameterBindingsSnapshot,
         context,
         now,
+        (...checks) => compositeFailures.push(...checks),
       ))
     )
-      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+      return unavailable("outreachCompositeNotCurrent", ...compositeFailures);
   }
   // Follow-up is a reminder of the actual owning checkout, not generic copy.
   if (stage === "FOLLOW_UP") {
@@ -279,8 +346,10 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
       stage,
       parameterBindingsSnapshot: current.parameterBindingsSnapshot,
     });
-    if (!decision.ok || decision.bodyPosition === null || !context?.parameters)
-      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+    if (!decision.ok) return unavailable("followUpItemsBindingInvalid");
+    if (decision.bodyPosition === null)
+      return unavailable("followUpItemsBindingMissing");
+    if (!context?.parameters) return unavailable("followUpParametersMissing");
     const basket = await first<{ lineItems: unknown }>(
       tx,
       `SELECT "lineItems" FROM commerce."CheckoutRecovery" WHERE "id"=$1 AND "shopId"=$2 FOR SHARE`,
@@ -290,11 +359,9 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
     const summary =
       basket &&
       formatCheckoutItemsSummary(basket.lineItems, current.localeLanguageTag);
-    if (
-      !summary ||
-      context.parameters.body[decision.bodyPosition - 1] !== summary
-    )
-      return "TEMPLATE_REGISTRATION_UNAVAILABLE";
+    if (!summary) return unavailable("followUpBasketSummaryUnavailable");
+    if (context.parameters.body[decision.bodyPosition - 1] !== summary)
+      return unavailable("followUpBasketSummaryMismatch");
   }
   let expectedObservedHash: string;
   try {
@@ -302,26 +369,41 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
       validatedComponents(current.componentsSnapshot),
     );
   } catch {
-    return "TEMPLATE_PROVIDER_STATUS_UNRESOLVED";
+    return deny("TEMPLATE_PROVIDER_STATUS_UNRESOLVED", [
+      "providerComponentsInvalid",
+    ]);
   }
+  const providerFailures = failedChecks({
+    providerNotApproved: current.providerStatus !== "APPROVED",
+    submissionStateInvalid: !["SUBMITTED", "CONFIRMED", "APPROVED"].includes(
+      current.submissionState,
+    ),
+    providerFailurePresent: current.failureCode !== null,
+    providerDriftDetected: current.driftDetectedAt !== null,
+    observedCategoryNotMarketing: current.lastObservedCategory !== "MARKETING",
+    observedContentHashMismatch:
+      current.lastObservedContentHash !== expectedObservedHash,
+    pendingProviderObservation: current.unresolvedObservation,
+  });
+  if (providerFailures.length)
+    return deny("TEMPLATE_PROVIDER_STATUS_UNRESOLVED", providerFailures);
+
+  const reconciledAt = current.lastReconciledAt;
   if (
-    current.providerStatus !== "APPROVED" ||
-    !["SUBMITTED", "CONFIRMED", "APPROVED"].includes(current.submissionState) ||
-    current.failureCode !== null ||
-    current.driftDetectedAt !== null ||
-    current.lastObservedCategory !== "MARKETING" ||
-    current.lastObservedContentHash !== expectedObservedHash ||
-    current.unresolvedObservation
-  ) {
-    return "TEMPLATE_PROVIDER_STATUS_UNRESOLVED";
-  }
-  if (
-    !(current.lastReconciledAt instanceof Date) ||
-    !Number.isFinite(current.lastReconciledAt.getTime()) ||
-    now.getTime() < current.lastReconciledAt.getTime() ||
-    now.getTime() - current.lastReconciledAt.getTime() > MAX_APPROVAL_AGE_MS
-  ) {
-    return "TEMPLATE_PROVIDER_STATUS_STALE";
-  }
+    !(reconciledAt instanceof Date) ||
+    !Number.isFinite(reconciledAt.getTime())
+  )
+    return deny("TEMPLATE_PROVIDER_STATUS_STALE", [
+      "providerReconciliationTimeInvalid",
+    ]);
+  const ageMs = now.getTime() - reconciledAt.getTime();
+  if (ageMs < 0)
+    return deny("TEMPLATE_PROVIDER_STATUS_STALE", [
+      "providerReconciliationInFuture",
+    ]);
+  if (ageMs > MAX_APPROVAL_AGE_MS)
+    return deny("TEMPLATE_PROVIDER_STATUS_STALE", [
+      "providerReconciliationTooOld",
+    ]);
   return null;
 };

@@ -5,6 +5,24 @@ import {
   type FinalTemplateIdentity,
 } from "../../../../src/services/recovery-template-integration/final-template-registration.service.js";
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock(
+  "@modainteract/moda-interact-shared/logging",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@modainteract/moda-interact-shared/logging")
+      >();
+    return {
+      ...actual,
+      createLogger: (...args: Parameters<typeof actual.createLogger>) => ({
+        ...actual.createLogger(...args),
+        warn,
+      }),
+    };
+  },
+);
+
 const hash = "a".repeat(64);
 const now = new Date("2026-10-26T09:00:00.000Z");
 const identity: FinalTemplateIdentity = {
@@ -69,6 +87,37 @@ const harness = (row: unknown) => {
 };
 
 describe("ARCH-047 final SQL template registration permit", () => {
+  it("logs the failed checks and correlation IDs without logging compared values", async () => {
+    warn.mockClear();
+    const tx = harness({
+      ...approved,
+      enabled: false,
+      wabaId: "different-waba",
+    }).tx;
+    expect(
+      await checkFinalTemplateRegistration(tx, identity, now, {
+        recoveryId: "recovery-1",
+        conversationId: "conversation-1",
+        attemptId: "attempt-1",
+        recipient: "447700900001",
+      }),
+    ).toBe("TEMPLATE_REGISTRATION_UNAVAILABLE");
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "recovery_template.final_check.denied",
+      {
+        reasonCode: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+        failedChecks: ["senderWabaMismatch", "variantDisabled"],
+        shopId: "shop-1",
+        variantId: "variant-1",
+        registrationId: "registration-1",
+        purpose: "INITIAL_NO_OFFER",
+        recoveryId: "recovery-1",
+        conversationId: "conversation-1",
+        outreachAttemptId: "attempt-1",
+      },
+    );
+  });
+
   it("permits the exact approved registration with a fresh verified Meta projection", async () => {
     const f = harness(approved);
     expect(

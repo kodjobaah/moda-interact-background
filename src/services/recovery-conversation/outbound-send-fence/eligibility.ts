@@ -11,7 +11,11 @@ import {
   followUpDue,
 } from "../recovery-follow-up-policy.service.js";
 import { hasLocalNoContact } from "../../whatsapp-contact-opt-out/local-no-contact.js";
-import type { FinalTemplateEligibility } from "../../recovery-template-integration/final-template-registration.service.js";
+import {
+  logFinalTemplateDenial,
+  type FinalTemplateEligibility,
+} from "../../recovery-template-integration/final-template-registration.service.js";
+import { failedChecks } from "../../recovery-template-integration/final-check-diagnostics.js";
 import type {
   DispatchInput,
   FenceClock,
@@ -205,14 +209,22 @@ export async function checkMarketingTemplate(
     } as const;
   if (input.proactive?.templateRegistration) {
     const reg = input.proactive.templateRegistration;
-    if (
-      reg.shopId !== context.shopId ||
-      reg.providerTemplateName !== input.proactive.templateName ||
-      reg.providerLanguageCode !== input.proactive.languageCode
-    ) {
+    const identityFailures = failedChecks({
+      dispatchShopMismatch: reg.shopId !== context.shopId,
+      dispatchTemplateNameMismatch:
+        reg.providerTemplateName !== input.proactive.templateName,
+      dispatchTemplateLanguageMismatch:
+        reg.providerLanguageCode !== input.proactive.languageCode,
+    });
+    if (identityFailures.length) {
       return {
         kind: "suppressed",
-        reason: "TEMPLATE_REGISTRATION_UNAVAILABLE",
+        reason: logFinalTemplateDenial(
+          "TEMPLATE_REGISTRATION_UNAVAILABLE",
+          identityFailures,
+          reg,
+          { recoveryId: context.recoveryId, conversationId: context.id },
+        ),
       } as const;
     }
     const templateDenial = await checkTemplate(

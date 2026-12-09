@@ -88,33 +88,41 @@ export function commonTemplateParametersMatch(
   common: MetaCommonIdentity,
   bindings: unknown,
   actual?: { header: readonly string[]; body: readonly string[] },
+  report?: (check: string) => void,
 ): boolean {
-  if (
-    !actual ||
-    !object(bindings) ||
-    canonicalJson(common.parameters) !== canonicalJson(actual)
-  )
+  const reject = (check: string) => {
+    report?.(check);
     return false;
+  };
+  if (!actual) return reject("commonDispatchParametersMissing");
+  if (!object(bindings)) return reject("commonBindingsInvalid");
+  if (canonicalJson(common.parameters) !== canonicalJson(actual))
+    return reject("commonDispatchParametersDifferFromPrepared");
   const seen: string[] = [];
   for (const section of ["header", "body"] as const) {
     const rows = bindings[section];
-    if (!Array.isArray(rows)) return false;
+    if (!Array.isArray(rows))
+      return reject(`commonBindingsSectionInvalid:${section}`);
     for (const row of rows) {
       if (
         !object(row) ||
         typeof row.variable !== "string" ||
         typeof row.position !== "number"
       )
-        return false;
+        return reject(`commonBindingInvalid:${section}`);
       if (Object.hasOwn(common.variables, row.variable)) {
         const key = row.variable as keyof CommonLayoutVariables;
         if (
           common.parameters[section][row.position - 1] !== common.variables[key]
         )
-          return false;
+          return reject(`commonBoundVariableMismatch:${key}`);
         seen.push(key);
       }
     }
   }
-  return Object.keys(common.variables).every((key) => seen.includes(key));
+  const missing = Object.keys(common.variables).filter(
+    (key) => !seen.includes(key),
+  );
+  missing.forEach((key) => report?.(`commonVariableBindingMissing:${key}`));
+  return missing.length === 0;
 }

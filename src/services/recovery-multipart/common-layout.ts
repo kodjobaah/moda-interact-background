@@ -1,3 +1,4 @@
+import { failedChecks } from "../recovery-template-integration/final-check-diagnostics.js";
 import { readRecoveryCommonReference } from "./common-layout-policy.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
@@ -259,14 +260,17 @@ export async function currentCommonLayoutMatches(
     slotEditVersion?: number;
     now?: Date;
   },
+  report?: (...checks: string[]) => void,
 ): Promise<boolean> {
-  const parsed = readCommonLayoutReceipt(receipt, input.conversationId);
-  if (
-    !parsed ||
-    parsed.shopId !== input.shopId ||
-    commonLayoutBody(parsed) !== body
-  )
+  const reject = (...checks: string[]) => {
+    report?.(...checks);
     return false;
+  };
+  const parsed = readCommonLayoutReceipt(receipt, input.conversationId);
+  if (!parsed) return reject("commonLayoutReceiptInvalid");
+  if (parsed.shopId !== input.shopId) return reject("commonLayoutShopMismatch");
+  if (commonLayoutBody(parsed) !== body)
+    return reject("commonLayoutBodyMismatch");
   const shop = await first<{ domain: string; status: string }>(
     tx,
     `SELECT "domain","status"::text FROM "commerce"."Shop" WHERE "id"=$1 FOR SHARE`,
@@ -302,46 +306,63 @@ export async function currentCommonLayoutMatches(
       policy?.checkoutRecoveryLifetimeDays,
     );
   } catch {
-    return false;
+    return reject("commonLayoutRecoveryLifetimePolicyInvalid");
   }
-  if (
-    !shop ||
-    shop.status !== "ACTIVE" ||
-    !recovery ||
-    (input.recoveryId !== undefined && recovery.id !== input.recoveryId) ||
-    !["DETECTED", "MESSAGE_SENT", "ENGAGED"].includes(recovery.status) ||
-    (recovery.expiredAt && recovery.expiredAt <= now) ||
-    !isCheckoutRecoveryWithinLifetime({
+  if (!shop) return reject("commonLayoutShopMissing");
+  if (shop.status !== "ACTIVE") return reject("commonLayoutShopInactive");
+  if (!recovery) return reject("commonLayoutRecoveryMissing");
+  const recoveryFailures = failedChecks({
+    commonLayoutRecoveryIdMismatch:
+      input.recoveryId !== undefined && recovery.id !== input.recoveryId,
+    commonLayoutRecoveryStatusInvalid: ![
+      "DETECTED",
+      "MESSAGE_SENT",
+      "ENGAGED",
+    ].includes(recovery.status),
+    commonLayoutRecoveryExpired:
+      recovery.expiredAt !== null && recovery.expiredAt <= now,
+    commonLayoutRecoveryOutsideLifetime: !isCheckoutRecoveryWithinLifetime({
       lastExternalActivityAt: recovery.lastExternalActivityAt,
       now,
       checkoutRecoveryLifetimeDays: days,
-    })
-  )
-    return false;
+    }),
+  });
+  if (recoveryFailures.length) return reject(...recoveryFailures);
   const variables = commonLayoutVariables(
     input.shopId,
     shop.domain,
     brand?.brandName,
     trustedHttpsUrl(recovery.checkoutUrl, shop.domain) ?? "",
   );
-  if (
-    !variables ||
-    canonicalJson(variables) !== canonicalJson(parsed.variables)
-  )
-    return false;
+  if (!variables) return reject("commonLayoutCurrentVariablesInvalid");
+  const variableFailures = failedChecks({
+    commonLayoutShopNameMismatch:
+      variables["shop.name"] !== parsed.variables["shop.name"],
+    commonLayoutShopWebsiteMismatch:
+      variables["shop.websiteUrl"] !== parsed.variables["shop.websiteUrl"],
+    commonLayoutCheckoutUrlMismatch:
+      variables["checkout.url"] !== parsed.variables["checkout.url"],
+  });
+  if (variableFailures.length) return reject(...variableFailures);
   return currentCommonReferenceMatches(
     tx,
     parsed.commonRef,
     input.slotEditVersion,
+    report,
   );
 }
 export async function currentCommonReferenceMatches(
   tx: SqlTransaction,
   ref: CommonRecoveryLayoutReference,
   slotEditVersion?: number,
+  report?: (...checks: string[]) => void,
 ): Promise<boolean> {
+  const reject = (...checks: string[]) => {
+    report?.(...checks);
+    return false;
+  };
   const parsedRef = readRecoveryCommonReference(ref);
-  if (parsedRef.kind !== "ok") return false;
+  if (parsedRef.kind !== "ok") return reject("commonReferenceInvalid");
   const active = await first<{
     definitionId: string;
     editVersion: number;
@@ -360,21 +381,22 @@ export async function currentCommonReferenceMatches(
    FROM "whatsapp"."WhatsAppConversationWrapperActiveSlot" slot JOIN "whatsapp"."WhatsAppTemplateDefinition" def ON def."id"=slot."definitionId"
    WHERE slot."audience"='SHARED' FOR SHARE OF slot,def`,
   );
-  if (
-    !active ||
-    active.definitionId !== ref.definitionId ||
-    active.sourceHash !== ref.sourceHash ||
-    active.audience !== "SHARED" ||
-    active.kind !== "MODA_CONVERSATION_WRAPPER" ||
-    active.status !== "PUBLISHED" ||
-    !active.publishedAt ||
-    active.retiredAt ||
-    active.sourceLanguageTag !== "en" ||
-    active.astSchemaVersion !== 1 ||
-    !active.createdByAdminId ||
-    (slotEditVersion !== undefined && active.editVersion !== slotEditVersion)
-  )
-    return false;
+  if (!active) return reject("commonReferenceActiveSlotMissing");
+  const slotFailures = failedChecks({
+    commonReferenceDefinitionMismatch: active.definitionId !== ref.definitionId,
+    commonReferenceSourceHashMismatch: active.sourceHash !== ref.sourceHash,
+    commonReferenceAudienceInvalid: active.audience !== "SHARED",
+    commonReferenceKindInvalid: active.kind !== "MODA_CONVERSATION_WRAPPER",
+    commonReferenceNotPublished: active.status !== "PUBLISHED",
+    commonReferencePublicationMissing: !active.publishedAt,
+    commonReferenceRetired: !!active.retiredAt,
+    commonReferenceSourceLanguageInvalid: active.sourceLanguageTag !== "en",
+    commonReferenceAstVersionInvalid: active.astSchemaVersion !== 1,
+    commonReferenceAuthorMissing: !active.createdByAdminId,
+    commonReferenceSlotVersionMismatch:
+      slotEditVersion !== undefined && active.editVersion !== slotEditVersion,
+  });
+  if (slotFailures.length) return reject(...slotFailures);
   const locale = await first<{
     definitionId: string;
     languageTag: string;
@@ -389,28 +411,35 @@ export async function currentCommonReferenceMatches(
     `SELECT "definitionId","languageTag","contentHash","status"::text,"localeAst","providerLanguageCode","reviewedAt","reviewedByAdminId" FROM "whatsapp"."WhatsAppTemplateLocale" WHERE "id"=$1 FOR SHARE`,
     ref.localeId,
   );
-  if (
-    !locale ||
-    locale.definitionId !== ref.definitionId ||
-    locale.languageTag !== ref.languageTag ||
-    locale.contentHash !== ref.contentHash ||
-    locale.providerLanguageCode !== null ||
-    !(locale.languageTag === "en"
-      ? locale.status === "SOURCE_SAVED"
-      : locale.status === "REVIEWED" &&
-        locale.reviewedAt &&
-        locale.reviewedByAdminId)
-  )
-    return false;
+  if (!locale) return reject("commonReferenceLocaleMissing");
+  const localeFailures = failedChecks({
+    commonReferenceLocaleDefinitionMismatch:
+      locale.definitionId !== ref.definitionId,
+    commonReferenceLocaleLanguageMismatch:
+      locale.languageTag !== ref.languageTag,
+    commonReferenceLocaleHashMismatch: locale.contentHash !== ref.contentHash,
+    commonReferenceLocaleProviderLanguagePresent:
+      locale.providerLanguageCode !== null,
+    commonReferenceLocaleStatusInvalid:
+      locale.languageTag === "en"
+        ? locale.status !== "SOURCE_SAVED"
+        : locale.status !== "REVIEWED",
+    commonReferenceLocaleReviewMissing:
+      locale.languageTag !== "en" &&
+      (!locale.reviewedAt || !locale.reviewedByAdminId),
+  });
+  if (localeFailures.length) return reject(...localeFailures);
   const prepared = readPreparedWrapper(locale.localeAst, locale.contentHash);
-  if (prepared.kind !== "ok") return false;
+  if (prepared.kind !== "ok")
+    return reject("commonReferencePreparedWrapperInvalid");
   const current = readRecoveryCommonReference({
     ...ref,
     sourceHash: active.sourceHash,
     prepared: prepared.prepared,
   });
-  return (
-    current.kind === "ok" &&
-    canonicalJson(current.reference) === canonicalJson(ref)
-  );
+  if (current.kind !== "ok")
+    return reject("commonReferenceCurrentWrapperInvalid");
+  if (canonicalJson(current.reference) !== canonicalJson(ref))
+    return reject("commonReferenceCurrentWrapperMismatch");
+  return true;
 }
