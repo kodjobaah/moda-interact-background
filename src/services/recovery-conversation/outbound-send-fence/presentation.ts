@@ -92,6 +92,7 @@ export async function checkBrandImage(
         input.deliveryPlan,
         context.shopId,
         storedMedia.policyRef,
+        { usePreparedLogo: input.senderType !== "HUMAN" },
       ))
     )
       return {

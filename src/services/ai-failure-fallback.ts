@@ -1,6 +1,8 @@
 import type { PrismaClient } from "@prisma/client";
-import type { CommonRecoveryLayoutReference } from "@modainteract/moda-interact-shared/commerce/presentation";
-import type { ModaSupportedLanguageTag } from "@modainteract/moda-interact-shared/internationalization";
+import {
+  resolveModaConfigurationLocale,
+  type ModaSupportedLanguageTag,
+} from "@modainteract/moda-interact-shared/internationalization";
 import prisma from "../lib/db.js";
 import { CommerceHostError } from "../commerce/mcp-client.js";
 import { PrismaConversationWrapperReadRepository } from "./conversation-wrappers/repository.js";
@@ -204,7 +206,6 @@ export const FAILURE_COPY: Readonly<
 };
 export type AiFailureFallback = Readonly<{
   replyText: string;
-  commonRef: CommonRecoveryLayoutReference;
 }>;
 export type AiFailureFallbackInput = Readonly<{
   conversationId: string;
@@ -240,7 +241,6 @@ export class AiFailureFallbackService {
       await this.wrappers.loadSlots(),
       context,
     );
-    if (!selected) return null;
     const row = await this.db.conversation.findUnique({
       where: { id: input.conversationId },
       select: {
@@ -271,15 +271,16 @@ export class AiFailureFallbackService {
       !["DETECTED", "MESSAGE_SENT", "ENGAGED"].includes(recovery.status)
     )
       return null;
-    const copy =
-      FAILURE_COPY[selected.reference.languageTag as ModaSupportedLanguageTag];
+    const language =
+      selected?.reference.languageTag ??
+      resolveModaConfigurationLocale(
+        context.conversationLanguageTag ?? context.merchantLanguageTag,
+      );
+    const copy = FAILURE_COPY[language as ModaSupportedLanguageTag];
     if (!copy) return null;
     const hasBasket = recovery.lineItems !== null;
     const items = hasBasket
-      ? formatWholeCheckoutItemsSummary(
-          recovery.lineItems,
-          selected.reference.languageTag,
-        )
+      ? formatWholeCheckoutItemsSummary(recovery.lineItems, language)
       : null;
     // Missing/unsafe snapshot facts produce inability-only; identity and checkout
     // authority above remain mandatory. No invented item can enter the body.
@@ -289,7 +290,6 @@ export class AiFailureFallbackService {
       replyText: items
         ? `${copy[0]} ${copy[1]}\n\n${copy[2]}\n${items}`
         : copy[0],
-      commonRef: selected.reference,
     };
   }
 }

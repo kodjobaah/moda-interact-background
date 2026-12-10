@@ -33,6 +33,7 @@ export async function admitMultipartPart(
   context: RecoveryContext,
   now: Date,
   sender: WhatsAppSenderIdentity,
+  readClock: () => Date,
 ): Promise<DispatchPermit> {
   const row = await first<{
     id: string;
@@ -235,15 +236,21 @@ export async function admitMultipartPart(
           source.recoveryShopHeader,
           source.policyRef,
           source.receipt.firstPair,
+          { usePreparedLogo: source.actor === "AGENT" },
         ))
       : await currentBrandPlanMatches(
           tx,
           plan,
           context.shopId,
           source.policyRef ?? undefined,
+          { usePreparedLogo: source.actor === "AGENT" },
         ))
   )
     return { kind: "suppressed", reason: "brand-media-stale" };
+  // The authority checks above may wait on database locks. Recheck the frozen
+  // deadline before recording any permits, even with a longer SQL timeout.
+  if (Date.parse(source.deadlineAt) <= readClock().getTime())
+    return { kind: "suppressed", reason: "multipart-deadline" };
   const rootKey =
     source.actor === "HUMAN"
       ? `arch040-human-${sha256(source.command!.id)}`

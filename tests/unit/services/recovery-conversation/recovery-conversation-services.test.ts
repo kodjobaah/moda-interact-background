@@ -388,6 +388,47 @@ describe("ARCH-040 recovery conversation policies", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [undefined, true, { timeout: 10_000 }],
+    ["15000", true, { timeout: 15_000 }],
+    ["60000", true, { timeout: 10_000 }],
+    ["15000", false, {}],
+  ] as const)(
+    "bounds the transaction budget with setting %s and multipart=%s",
+    async (setting, multipart, expected) => {
+      vi.stubEnv(
+        "RECOVERY_MULTIPART_ADMISSION_TRANSACTION_TIMEOUT_MS",
+        setting,
+      );
+      const { db } = reader(() => []);
+      const transaction = vi.spyOn(db, "$transaction");
+      try {
+        await new OutboundSendFenceService(db, async () => null).admitFinalSend(
+          {
+            senderType: "AGENT",
+            conversationId: "conversation",
+            shopId: "shop",
+            recoveryId: "recovery",
+            expectedControlRevision: 4,
+            messageId: "message",
+            recipient: "+447400123456",
+            now: moment,
+            ...(multipart ? { multipartPartId: "part" } : {}),
+          },
+        );
+        expect(transaction).toHaveBeenCalledExactlyOnceWith(
+          expect.any(Function),
+          {
+            isolationLevel: "ReadCommitted",
+            ...expected,
+          },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("fences resumed old turn before message insertion and provider I/O", async () => {
     const { db, query } = reader((sql) => {
       if (sql.includes('FROM "whatsapp"."Conversation" c'))

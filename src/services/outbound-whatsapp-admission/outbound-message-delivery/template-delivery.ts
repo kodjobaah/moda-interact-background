@@ -2,10 +2,7 @@ import { isPreparedFollowUpDeferral } from "../../../domain/recovery-outreach-fo
 import { isInitialRetryId } from "../../../domain/recovery-outreach-identity.js";
 import { isOriginalInitialModerationDeferral } from "../../../domain/initial-preparation-deferral.js";
 import type { RecoveryLayoutReceipt } from "../../recovery-multipart/common-layout.js";
-import {
-  prepareRecoveryBrandPlan,
-  frozenBrandPlanCurrent,
-} from "../../conversation-brand-media.js";
+import { prepareRecoveryBrandPlan } from "../../conversation-brand-media.js";
 import type { ConversationMediaDeliveryPlan } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { ConversationDeliveryReceipt } from "../../conversation-delivery-plan.js";
 import { prepareAutomatedTemplateInput } from "../../conversation-moderation/automated-template-input.js";
@@ -224,7 +221,7 @@ export async function sendPreparedTemplateInternal(
     }
     outboundText = preparedTerminal.body;
     recoveryShopHeader = preparedTerminal.recoveryShopHeader;
-    if (noticeIdentity)
+    if (noticeIdentity && !preparedTerminal.plainText)
       noticePlan = await prepareRecoveryBrandPlan(
         {
           shopId: admission.shopId,
@@ -263,14 +260,11 @@ export async function sendPreparedTemplateInternal(
         inboundVersion: noticeIdentity.inboundVersion,
         firstPair: null,
       };
-    if (
-      !noticeReceipt ||
-      !(await frozenBrandPlanCurrent(noticePlan, ctx.logoResolver))
-    ) {
+    if (!noticeReceipt) {
       await ctx.failPrepared(admission.messageId);
       return suppressed(
         "conversation-invalid",
-        "BRAND_MEDIA_STALE",
+        "PRESENTATION_BINDING_INVALID",
         "preparation",
       );
     }
@@ -405,6 +399,63 @@ export async function sendPreparedTemplateInternal(
     noticeReceipt,
   };
   const permit = await admitTemplateDispatch(ctx, state);
-  if (permit.kind === "suppressed") return permit;
+  if (permit.kind === "suppressed") {
+    const provenance =
+      input.templateRegistration?.outreachComposite?.image.provenance;
+    if (
+      !retry &&
+      initial &&
+      identity.recoveryId &&
+      identity.attemptId &&
+      provenance &&
+      permit.deliveryOutcome?.reasonCode === "INITIAL_OUTREACH_IMAGE_INVALID" &&
+      permit.deliveryOutcome.providerDispatchState === "NOT_DISPATCHED"
+    ) {
+      const { initialNoOfferFallbackService } =
+        await import("../../recovery-template-integration/initial-no-offer-fallback.service.js");
+      const fallback = await initialNoOfferFallbackService
+        .prepare({
+          shopId: admission.shopId,
+          recoveryId: identity.recoveryId,
+          outreachAttemptId: identity.attemptId,
+          trigger: "IMAGE_UNAVAILABLE",
+          expectedGeneration: provenance.generation,
+          lateImageProduct: provenance.product,
+        })
+        .catch((error: unknown) => {
+          deliveryLogger.warn("outbound.template.image_fallback_failed", {
+            ...identity,
+            sourceError: initialOutreachDiagnostic(error),
+          });
+          return null;
+        });
+      if (
+        fallback?.kind === "PREPARED" &&
+        !fallback.send.imageHeader &&
+        fallback.send.templateRegistration?.purpose === "INITIAL_NO_OFFER" &&
+        !fallback.send.templateRegistration.outreachComposite
+      ) {
+        return sendPreparedTemplateInternal(
+          ctx,
+          admission,
+          {
+            ...fallback.send,
+            to: input.to,
+            ...(input.initialOutreach && {
+              initialOutreach: input.initialOutreach,
+            }),
+            ...(input.recoveryCreditSourceKey && {
+              recoveryCreditSourceKey: input.recoveryCreditSourceKey,
+            }),
+            ...(input.expectedControlRevision === undefined
+              ? {}
+              : { expectedControlRevision: input.expectedControlRevision }),
+          },
+          wooScope,
+        );
+      }
+    }
+    return permit;
+  }
   return dispatchTemplate(ctx, state, permit.sender);
 }

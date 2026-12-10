@@ -1066,28 +1066,28 @@ suite("ARCH075 real PostgreSQL ordered delivery engine", () => {
     }
   }, 120000);
 
-  it("leaves a stale unsent logo unadmitted and cancels at the frozen deadline", async () => {
-    const f = await fixture("stale-unsent-logo", "AGENT", false, true);
+  it("sends the prepared agent logo and answer after the media policy is removed", async () => {
+    const f = await fixture(
+      "prepared-logo-policy-removed",
+      "AGENT",
+      false,
+      true,
+    );
     try {
       await f.db.platformConfiguration.delete({
         where: { id: f.source.policyRef!.id },
       });
-      expect(await f.engine.continue(f.source.messageId)).toBe("waiting");
+      expect(await f.engine.continue(f.source.messageId)).toBe("acknowledged");
       expect((await f.list()).map((part) => part.state)).toEqual([
-        "PREPARED",
+        "ACKNOWLEDGED",
         "PREPARED",
       ]);
-      expect((await f.root()).providerDispatchKey).toBeNull();
-      f.advance(
-        Date.parse(f.source.deadlineAt) - Date.parse(f.source.frozenAt) + 1,
-      );
-      expect(await f.engine.continue(f.source.messageId)).toBe("cancelled");
-      expect((await f.list()).map((part) => part.state)).toEqual([
-        "CANCELLED",
-        "CANCELLED",
-      ]);
-      expect(f.provider.sendWhatsAppImage).not.toHaveBeenCalled();
+      expect(f.provider.sendWhatsAppImage).toHaveBeenCalledOnce();
       expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
+      await f.status(0);
+      expect(await f.engine.continue(f.source.messageId)).toBe("acknowledged");
+      expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
+      expect((await f.root()).status).toBe("SENT");
     } finally {
       await f.close();
     }

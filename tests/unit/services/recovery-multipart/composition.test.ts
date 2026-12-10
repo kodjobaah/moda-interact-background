@@ -380,7 +380,7 @@ describe("one saved common recovery source production composition", () => {
       }),
     ).toMatchObject({ ...result, replayed: true });
   });
-  it("corrupted active common never falls through an AI-specific legacy override", async () => {
+  it("a corrupted shared layout sends verified text without applying a legacy override", async () => {
     const f = harness();
     f.slot.definition.locales[0]!.contentHash = "0".repeat(64);
     const override = {
@@ -396,7 +396,12 @@ describe("one saved common recovery source production composition", () => {
         source: "AI",
         responseBody: "Answer",
       }),
-    ).toEqual({ kind: "rejected", reason: "PREPARED_INVALID" });
+    ).toMatchObject({
+      kind: "no-wrapper",
+      body: expect.stringContaining("Answer"),
+      recoveryCheckoutUrl: checkout,
+    });
+    expect(f.logoResolver).not.toHaveBeenCalled();
   });
   it("records the specific wrapper-body refusal without logging the reply", async () => {
     const f = harness();
@@ -876,7 +881,9 @@ describe("single-bubble composite opt-in", () => {
       expect(f.prepare.mock.calls[0]![0].provenance.headerText).toBe(
         "Shop: Saved Shop\n──────────\n",
       );
-      expect(f.prepare.mock.calls[0]![0].provenance.displayName).toBe("Saved Shop");
+      expect(f.prepare.mock.calls[0]![0].provenance.displayName).toBe(
+        "Saved Shop",
+      );
       expect(f.prepare.mock.calls[0]![0].provenance.headerText).not.toContain(
         "https://",
       );
@@ -951,11 +958,14 @@ describe("single-bubble composite opt-in", () => {
             schemaVersion: 1,
             kind: "IMAGE",
             image: f.image,
-            body: r.commonLayout.boundaries.body + r.commonLayout.boundaries.footer,
+            body:
+              r.commonLayout.boundaries.body + r.commonLayout.boundaries.footer,
           },
         },
       ]);
-      expect(f.mediaDependencies.prepareConversationProductImage).toHaveBeenCalledOnce();
+      expect(
+        f.mediaDependencies.prepareConversationProductImage,
+      ).toHaveBeenCalledOnce();
       const source = prepareFrozenCommonReply({
         common: r.commonLayout,
         preparation: {
@@ -974,12 +984,19 @@ describe("single-bubble composite opt-in", () => {
         messageId: "message",
         recoveryId: "recovery",
         recipient: "447400123456",
-        sender: { providerAccountId: "account", providerPhoneNumberId: "phone" },
+        sender: {
+          providerAccountId: "account",
+          providerPhoneNumberId: "phone",
+        },
         command: null,
         now: new Date(),
       });
       expect(requireFrozenMultipart(source)).toEqual(source);
-      expect(r.multipartPlan.parts.filter((part) => part.plan.body.includes(checkout))).toHaveLength(1);
+      expect(
+        r.multipartPlan.parts.filter((part) =>
+          part.plan.body.includes(checkout),
+        ),
+      ).toHaveLength(1);
     },
   );
   it("keeps the already-prepared product when composite rendering is omitted", async () => {
@@ -994,7 +1011,8 @@ describe("single-bubble composite opt-in", () => {
     const r = await render(f, "AI", true);
     expect(r.compositeReceipt).toBeUndefined();
     expect(r.multipartPlan!.parts.map((part) => part.role)).toEqual([
-      "HEADER", "PRODUCT",
+      "HEADER",
+      "PRODUCT",
     ]);
     expect(r.multipartPlan!.parts[1]!.plan.kind).toBe("IMAGE");
     expect(r.body).toBe(
@@ -1008,8 +1026,10 @@ describe("single-bubble composite opt-in", () => {
     vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = harness(profiles[0]);
     f.mediaDependencies.prepareConversationProductImage.mockResolvedValueOnce({
-      kind: "READY", image: { ...f.image, productId: "different" },
-      stage: "READY", durationMs: 1,
+      kind: "READY",
+      image: { ...f.image, productId: "different" },
+      stage: "READY",
+      durationMs: 1,
     });
     const r = await f.service.renderConversationResponse({
       conversationId: "conversation",
@@ -1021,7 +1041,10 @@ describe("single-bubble composite opt-in", () => {
     });
     if (r.kind !== "rendered") throw Error("fixture");
     expect(r.multipartPlan!.parts).toEqual([
-      { role: "ANSWER", plan: { schemaVersion: 1, kind: "TEXT", body: r.body } },
+      {
+        role: "ANSWER",
+        plan: { schemaVersion: 1, kind: "TEXT", body: r.body },
+      },
     ]);
   });
   it("compacts a sub1024 single reply against the actual saved website and long checkout footer", async () => {
@@ -1393,6 +1416,23 @@ describe("single-bubble composite opt-in", () => {
         r.commonLayout!.boundaries.footer,
     );
     expect(f.prepare).toHaveBeenCalledOnce();
+  });
+  it("uses plain AI text if the shared layout has no composite profile", async () => {
+    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
+    const f = harness();
+    const result = await f.service.renderConversationResponse({
+      conversationId: "conversation",
+      messageIdentity: "message",
+      source: "AI",
+      responseBody: "Exact answer",
+      mediaDeadlineAt: Date.now() + 15000,
+    });
+    expect(result).toMatchObject({
+      kind: "no-wrapper",
+      body: expect.stringContaining("Exact answer"),
+      recoveryCheckoutUrl: checkout,
+    });
+    expect(f.logoResolver).not.toHaveBeenCalled();
   });
   it("refuses new composite composition when the selected saved template has no profile", async () => {
     vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");

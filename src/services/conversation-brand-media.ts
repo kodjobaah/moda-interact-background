@@ -159,16 +159,25 @@ export async function frozenBrandPlanCurrent(
   }
 }
 
-/** DB-only authoritative final check; caller already holds Shop and we share-lock its brand row. */
+/** Verify the prepared logo and, for human sends, recheck current branding. */
 export async function currentBrandPlanMatches(
   tx: SqlTransaction,
   plan: ConversationMediaDeliveryPlan,
   shopId: string,
   policyRef?: BrandMediaPolicyRef,
+  options?: { usePreparedLogo: boolean },
 ): Promise<boolean> {
   if (plan.kind !== "BRAND_IMAGE") return true;
   const policy = readBrandMediaPolicyRef(policyRef);
   if (!policy || policy.publicOrigin !== plan.image.publicOrigin) return false;
+  if (
+    !ConversationPreparedBrandImageSchema.safeParse(plan.image).success ||
+    plan.image.origin.shopId !== shopId ||
+    !["LOGO", "SQUARE_LOGO"].includes(plan.image.origin.role)
+  )
+    return false;
+  // Automated messages use the validated logo and policy saved at preparation.
+  if (options?.usePreparedLogo) return true;
   const config = await first<{ id: string; version: number }>(
     tx,
     `SELECT "id","version" FROM "public"."PlatformConfiguration" WHERE "environment"=$1 AND "key"='shopBrand.publicMedia' FOR SHARE`,
@@ -176,23 +185,18 @@ export async function currentBrandPlanMatches(
   );
   if (!config || config.id !== policy.id || config.version !== policy.version)
     return false;
-  if (
-    !ConversationPreparedBrandImageSchema.safeParse(plan.image).success ||
-    plan.image.origin.shopId !== shopId ||
-    !["LOGO", "SQUARE_LOGO"].includes(plan.image.origin.role)
-  )
-    return false;
   const shop = await first<{ domain: string; status: string }>(
     tx,
     `SELECT "domain","status"::text FROM "commerce"."Shop" WHERE "id"=$1 FOR SHARE`,
     shopId,
   );
+  if (!shop || shop.status !== "ACTIVE") return false;
   const brand = await first<{ whatsAppMedia: unknown }>(
     tx,
     `SELECT "whatsAppMedia" FROM "commerce"."ShopBrand" WHERE "shopId"=$1 FOR SHARE`,
     shopId,
   );
-  if (!shop || shop.status !== "ACTIVE" || !brand) return false;
+  if (!brand) return false;
   const current = verifiedReadyConversationBrandImage({
     shopId,
     domain: shop.domain,

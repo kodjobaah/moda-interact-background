@@ -28,8 +28,8 @@ import type {
  * Narrow adapter between the customer-visible AI turn and BG005. No provider,
  * authoring AST, moderation, billing or checkout access belongs here.
  *
- * A missing active slot is a deliberate unwrapped reply, while a configured
- * slot that cannot be safely rendered must never fall back to raw model text.
+ * The wrapper service can supply a verified unwrapped reply when presentation
+ * is unavailable. This adapter validates the rendered or unwrapped result.
  */
 export type AiOutboundComposition =
   | Readonly<{

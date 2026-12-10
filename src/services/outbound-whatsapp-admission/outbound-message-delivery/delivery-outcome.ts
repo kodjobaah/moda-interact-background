@@ -95,6 +95,7 @@ const dispositions = new Map<string, DeliveryDisposition>([
   ].map((reason) => [reason, "DEFERRED"] as const),
   ...[
     "TEMPLATE_REGISTRATION_UNAVAILABLE",
+    "INITIAL_OUTREACH_IMAGE_INVALID",
     "marketing-template-unverified",
     "invalid-presentation",
     "brand-media-stale",

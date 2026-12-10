@@ -5,10 +5,7 @@ import {
   agentTextRecipientDigest,
   matchesConversationReceipt,
 } from "../../conversation-delivery-plan.js";
-import {
-  prepareRecoveryBrandPlan,
-  frozenBrandPlanCurrent,
-} from "../../conversation-brand-media.js";
+import { prepareRecoveryBrandPlan } from "../../conversation-brand-media.js";
 import { ConversationMediaDeliveryPlanSchema } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { OutboundAdmissionResult } from "../outbound-whatsapp-admission.types.js";
 import {
@@ -250,7 +247,7 @@ export async function sendPreparedConversation(
     }
     outboundText = preparedTerminal.body;
     recoveryShopHeader = preparedTerminal.recoveryShopHeader;
-    if (identity) {
+    if (identity && !preparedTerminal.plainText) {
       plan = await prepareRecoveryBrandPlan(
         {
           shopId,
@@ -370,14 +367,6 @@ export async function sendPreparedConversation(
     )
       await ctx.failPrepared(messageId);
     return moderationRefusal;
-  }
-  if (plan && !(await frozenBrandPlanCurrent(plan, ctx.logoResolver))) {
-    await ctx.failPrepared(messageId);
-    return suppressed(
-      "conversation-invalid",
-      "BRAND_MEDIA_STALE",
-      "preparation",
-    );
   }
   const fenced = await fenceProviderSend(ctx, {
     shopId,

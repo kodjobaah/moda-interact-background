@@ -535,3 +535,26 @@ it("rejects a changed checkout generation before rendering a verified fallback",
   ).toEqual({ kind: "BLOCKED", reason: "INVALID_ATTEMPT" });
   expect(f.preparer.prepare).not.toHaveBeenCalled();
 });
+
+it("requests only an approved text template after late image refusal", async () => {
+  const f = fixture();
+  const product = { productId: "product-1", variantId: null };
+  Object.assign(f.recovery.lineItems[0]!, product);
+  const result = await f.service.prepare({
+    shopId: "shop-1",
+    recoveryId: "recovery-1",
+    outreachAttemptId: "attempt-1",
+    trigger: "IMAGE_UNAVAILABLE",
+    expectedGeneration: f.recovery.generation,
+    lateImageProduct: product,
+  });
+  expect(result.kind).toBe("PREPARED");
+  expect(f.preparer.prepare).toHaveBeenCalledWith(
+    expect.objectContaining({
+      selection: { kind: "CHECKOUT_SNAPSHOT", textOnly: true },
+    }),
+  );
+  expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty(
+    "productImage",
+  );
+});

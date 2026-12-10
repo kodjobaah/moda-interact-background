@@ -237,7 +237,11 @@ integration("Proactive outreach composite delivery boundary", () => {
               imageHeaderUrl: `${publicOrigin}/different.jpg`,
             },
           }),
-        ).toBe("TEMPLATE_REGISTRATION_UNAVAILABLE");
+        ).toBe(
+          stage === "INITIAL"
+            ? "INITIAL_OUTREACH_IMAGE_INVALID"
+            : "TEMPLATE_REGISTRATION_UNAVAILABLE",
+        );
         expect(await check({ ...context, attemptId: "another-attempt" })).toBe(
           "TEMPLATE_REGISTRATION_UNAVAILABLE",
         );

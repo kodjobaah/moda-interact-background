@@ -1,3 +1,4 @@
+import { isOriginalInitialTemplatePermitDeferral } from "../../domain/initial-preparation-deferral.js";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
 import { failedChecks } from "./final-check-diagnostics.js";
@@ -44,6 +45,7 @@ export type FinalTemplateIdentity = Readonly<
 >;
 
 export type FinalTemplateDenial =
+  | "INITIAL_OUTREACH_IMAGE_INVALID"
   | "TEMPLATE_REGISTRATION_UNAVAILABLE"
   | "TEMPLATE_PROVIDER_STATUS_UNRESOLVED"
   | "TEMPLATE_PROVIDER_STATUS_STALE";
@@ -271,7 +273,9 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
           body: context.parameters.body,
         },
         {
-          ...(actualCommon.shopIdentityInImage && { shopIdentityInImage: true }),
+          ...(actualCommon.shopIdentityInImage && {
+            shopIdentityInImage: true,
+          }),
           report: (check) => parameterFailures.push(check),
         },
       )
@@ -344,8 +348,31 @@ export const checkFinalTemplateRegistration: FinalTemplateEligibility = async (
         now,
         (...checks) => compositeFailures.push(...checks),
       ))
-    )
+    ) {
+      const mediaFailures = [
+        "compositeHeaderUrlMismatch",
+        "compositeMediaPolicyMissing",
+        "compositeMediaConfigMissing",
+        "compositeMediaConfigIdMismatch",
+        "compositeMediaConfigVersionMismatch",
+        "compositePublicOriginMismatch",
+        "compositePublicOriginInvalid",
+        "compositeLogoNotReady",
+        "compositeLogoOriginMismatch",
+        "compositeLogoContentMismatch",
+      ];
+      if (
+        stage === "INITIAL" &&
+        isOriginalInitialTemplatePermitDeferral(
+          "INITIAL_OUTREACH_IMAGE_INVALID",
+          context.attemptId,
+        ) &&
+        compositeFailures.length > 0 &&
+        compositeFailures.every((check) => mediaFailures.includes(check))
+      )
+        return deny("INITIAL_OUTREACH_IMAGE_INVALID", compositeFailures);
       return unavailable("outreachCompositeNotCurrent", ...compositeFailures);
+    }
   }
   // Follow-up is a reminder of the actual owning checkout, not generic copy.
   if (stage === "FOLLOW_UP") {

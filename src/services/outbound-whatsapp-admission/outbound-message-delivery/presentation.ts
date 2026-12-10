@@ -20,6 +20,7 @@ export async function prepareRecoveryFreeformBody(
 ): Promise<{
   body: string;
   recoveryShopHeader?: RecoveryLayoutReceipt;
+  plainText?: true;
 } | null> {
   const owner = await ctx.ownership.readTurnOwnership(admission.conversationId);
   if (!owner) return admission.executionScope === "recovery" ? null : { body };
@@ -39,13 +40,6 @@ export async function prepareRecoveryFreeformBody(
     slots && context.checkoutAvailable && context.recoveryShopHeader
       ? selectedCommonLayout(slots, context)
       : null;
-  if (
-    context.checkoutAvailable &&
-    context.recoveryShopHeader &&
-    slots?.some((slot) => slot.audience === "SHARED") &&
-    !selected
-  )
-    return null;
   if (selected) {
     const variables = commonLayoutVariables(
       context.shopId,
@@ -53,6 +47,7 @@ export async function prepareRecoveryFreeformBody(
       context.recoveryShopHeader!.name,
       context.variables["checkout.url"] ?? "",
     );
+    let bodyRefused = false;
     const boundaries = variables
       ? renderCommonLayoutBoundaries(
           selected.reference,
@@ -60,21 +55,35 @@ export async function prepareRecoveryFreeformBody(
           body,
           context.shopId,
           admission.conversationId,
+          {
+            onRefusal: (stage, reason) => {
+              bodyRefused =
+                stage === "WRAPPER_BODY" && reason !== "OUTPUT_TOO_LONG";
+            },
+          },
         )
       : null;
-    if (!variables || !boundaries) return null;
-    const common = {
-      schemaVersion: 2 as const,
-      kind: "RECOVERY_COMMON_LAYOUT" as const,
-      shopId: context.shopId,
-      commonRef: selected.reference,
-      variables,
-      boundaries,
-    };
-    return { body: commonLayoutBody(common), recoveryShopHeader: common };
+    if (bodyRefused) return null;
+    if (variables && boundaries) {
+      const common = {
+        schemaVersion: 2 as const,
+        kind: "RECOVERY_COMMON_LAYOUT" as const,
+        shopId: context.shopId,
+        commonRef: selected.reference,
+        variables,
+        boundaries,
+      };
+      return { body: commonLayoutBody(common), recoveryShopHeader: common };
+    }
   }
+  const plainText =
+    context.checkoutAvailable &&
+    context.recoveryShopHeader &&
+    slots?.some((slot) => slot.audience === "SHARED");
   const prepared = prepareRecoveryReplyBody({ body, source: "AI", context });
-  return prepared.kind === "ready" ? prepared : null;
+  return prepared.kind === "ready"
+    ? { ...prepared, ...(plainText && { plainText: true as const }) }
+    : null;
 }
 
 /** Capture once before new notice formatting/media; never recapture a revised owner for an image. */

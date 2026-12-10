@@ -75,7 +75,7 @@ export type SourceBoundPromotionalProduct = Readonly<{
 /** Internal orchestration preference, never a provider parameter or send permit. */
 export type RecoveryTemplateSelection =
   | Readonly<{ kind: "TEXT_ONLY" }>
-  | Readonly<{ kind: "CHECKOUT_SNAPSHOT" }>
+  | Readonly<{ kind: "CHECKOUT_SNAPSHOT"; textOnly?: true }>
   | Readonly<{ kind: "EXACT"; templateName: string; languageCode: string }>;
 
 export type RecoveryTemplatePreparationInput = Readonly<{

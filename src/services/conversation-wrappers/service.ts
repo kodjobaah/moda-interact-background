@@ -311,30 +311,45 @@ export class ConversationWrapperService {
       ) {
         return this.refuse("rejected", "VARIABLE_UNAVAILABLE", input);
       }
-      const slots = await this.repository.loadSlots();
+      const configuredSlots = await this.repository.loadSlots();
       const common =
         context.checkoutAvailable && context.recoveryShopHeader
-          ? selectedCommonLayout(slots, context, input.languageTag)
+          ? selectedCommonLayout(configuredSlots, context, input.languageTag)
           : null;
-      if (
+      const missingCommon =
         context.checkoutAvailable &&
         context.recoveryShopHeader &&
-        slots.some((slot) => slot.audience === "SHARED") &&
-        !common
-      )
+        configuredSlots.some((slot) => slot.audience === "SHARED") &&
+        !common;
+      if (common) {
+        let formattingUnavailable = false;
+        const rendered = await composeCommonReply(input, context, common, {
+          ...this.dependencies,
+          logger: this.logger,
+          onRefusal: (stage, reason) => {
+            formattingUnavailable =
+              [
+                "VARIABLES",
+                "WRAPPER_PROBE",
+                "WRAPPER_BOUNDARIES",
+                "COMPOSITE_PROFILE",
+              ].includes(stage) ||
+              (stage === "WRAPPER_BODY" && reason === "OUTPUT_TOO_LONG");
+          },
+        });
+        if (rendered) return rendered;
+        if (input.source !== "AI" || !formattingUnavailable)
+          return this.refuse("rejected", "PREPARED_INVALID", input);
+      }
+      const plainText = Boolean(common || missingCommon);
+      if (missingCommon && input.source !== "AI")
         return this.refuse(
           "rejected",
           "PREPARED_INVALID",
           input,
           "COMMON_LAYOUT_SELECTION",
         );
-      if (common)
-        return (
-          (await composeCommonReply(input, context, common, {
-            ...this.dependencies,
-            logger: this.logger,
-          })) ?? this.refuse("rejected", "PREPARED_INVALID", input)
-        );
+      const slots = plainText ? [] : configuredSlots;
       if (input.commercePresentation) {
         const compositionInput = {
           responseStyle: "AGENT" as const,
@@ -456,6 +471,19 @@ export class ConversationWrapperService {
           deadlineAt: input.commercePresentation.deadlineAt ?? Date.now(),
           signal: input.commercePresentation.signal,
         };
+        if (plainText)
+          return {
+            kind: "no-wrapper",
+            body,
+            reason: "NOT_CONFIGURED",
+            ...(footer.recoveryCheckoutUrl && {
+              recoveryCheckoutUrl: footer.recoveryCheckoutUrl,
+            }),
+            ...(footer.recoveryShopHeader && {
+              recoveryShopHeader: footer.recoveryShopHeader,
+            }),
+            presentedPairs,
+          };
         if (!composed.wrapper) {
           const product = await prepareConversationDelivery(
             planInput,
@@ -570,7 +598,7 @@ export class ConversationWrapperService {
       if (slot === "invalid")
         return this.refuse("rejected", "DEFINITION_UNAVAILABLE", input);
       if (!slot) {
-        if (this.dependencies.onMissingSlot === "passthrough") {
+        if (plainText || this.dependencies.onMissingSlot === "passthrough") {
           this.logger.info("conversation_wrapper.passthrough", {
             conversationId: input.conversationId,
             source: input.source,
@@ -583,18 +611,20 @@ export class ConversationWrapperService {
           });
           if (footer.kind === "rejected")
             return this.refuse("rejected", footer.reason, input);
-          const deliveryPlan = await prepareRecoveryBrandPlan(
-            {
-              onPolicy,
-              shopId: context.shopId,
-              body: footer.body,
-              header:
-                input.source === "AI" || input.allowBrandImage
-                  ? footer.recoveryShopHeader
-                  : undefined,
-            },
-            this.dependencies.logoResolver,
-          );
+          const deliveryPlan = plainText
+            ? undefined
+            : await prepareRecoveryBrandPlan(
+                {
+                  onPolicy,
+                  shopId: context.shopId,
+                  body: footer.body,
+                  header:
+                    input.source === "AI" || input.allowBrandImage
+                      ? footer.recoveryShopHeader
+                      : undefined,
+                },
+                this.dependencies.logoResolver,
+              );
           return {
             kind: "no-wrapper",
             ...(deliveryPlan ? { deliveryPlan } : {}),

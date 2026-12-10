@@ -1,3 +1,4 @@
+import { prepareRecoveryFreeformBody } from "../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/presentation.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 
 vi.mock(
@@ -317,7 +318,9 @@ describe("technical-generation failure recovery", () => {
     });
     expect(composed.kind).toBe("ready");
     if (composed.kind !== "ready") return;
-    expect(composed.commonLayout!.commonRef).toEqual(fallback!.commonRef);
+    expect(composed.commonLayout?.commonRef.definitionId).toBe(
+      f.slot.definitionId,
+    );
     expect(
       composed.text.endsWith("https://shop.example/checkouts/current"),
     ).toBe(true);
@@ -338,25 +341,19 @@ describe("technical-generation failure recovery", () => {
     const result = await f.service.prepare(f.input);
     expect(result!.replyText).toBe(FAILURE_COPY.en[0]);
   });
-  it.each([
-    "shop",
-    "customer",
-    "recovery",
-    "completed",
-    "context",
-    "common",
-    "deadline",
-  ])("fails closed on missing authority %s", async (kind) => {
-    const f = fixture();
-    if (kind === "shop") f.row.shopId = "foreign";
-    if (kind === "customer") f.row.checkoutRecovery.customerId = "foreign";
-    if (kind === "recovery") f.row.checkoutRecovery.id = "foreign";
-    if (kind === "completed") f.row.checkoutRecovery.status = "COMPLETED";
-    if (kind === "context") f.context.checkoutAvailable = false;
-    if (kind === "common") f.wrappers.loadSlots.mockResolvedValue([]);
-    if (kind === "deadline") f.input.deadlineAt = 5999;
-    expect(await f.service.prepare(f.input)).toBeNull();
-  });
+  it.each(["shop", "customer", "recovery", "completed", "context", "deadline"])(
+    "fails closed on missing authority %s",
+    async (kind) => {
+      const f = fixture();
+      if (kind === "shop") f.row.shopId = "foreign";
+      if (kind === "customer") f.row.checkoutRecovery.customerId = "foreign";
+      if (kind === "recovery") f.row.checkoutRecovery.id = "foreign";
+      if (kind === "completed") f.row.checkoutRecovery.status = "COMPLETED";
+      if (kind === "context") f.context.checkoutAvailable = false;
+      if (kind === "deadline") f.input.deadlineAt = 5999;
+      expect(await f.service.prepare(f.input)).toBeNull();
+    },
+  );
   it.each([NaN, Infinity, -Infinity])(
     "refuses nonfinite deadline %s",
     async (deadlineAt) => {
@@ -474,11 +471,11 @@ describe("actual processor generation recovery path", () => {
     });
     const prepareFailureFallback = vi.fn(async () => ({
       replyText: FAILURE_COPY.en[0],
-      commonRef: (await f.service.prepare(f.input))!.commonRef,
     }));
     const wrapper = new ConversationWrapperService({
       repository: f.wrappers as never,
       logoResolver: async () => null,
+      onMissingSlot: "passthrough",
     });
     const records: unknown[] = [];
     const logger = createLogger({
@@ -637,18 +634,60 @@ describe("actual processor generation recovery path", () => {
     expect(f.admission.failPrepared).toHaveBeenCalled();
     expect(f.admission.sendPreparedConversation).not.toHaveBeenCalled();
   });
-  it("refuses template changes after snapshot without sending raw fallback", async () => {
-    const f = harness();
-    f.prepareFailureFallback.mockImplementation(async () => {
-      const prepared = await f.f.service.prepare(f.f.input);
-      f.f.wrappers.loadSlots.mockResolvedValue([]);
-      return { replyText: FAILURE_COPY.en[0], commonRef: prepared!.commonRef };
-    });
-    await f.processor.process({
+  it.each([true, false])(
+    "sends the saved basket and verified link when the shared layout is unavailable before preparation: %s",
+    async (missingBeforePreparation) => {
+      const f = harness();
+      f.prepareFailureFallback.mockImplementation(async () => {
+        if (missingBeforePreparation)
+          f.f.wrappers.loadSlots.mockResolvedValue([]);
+        const prepared = await f.f.service.prepare(f.f.input);
+        if (!missingBeforePreparation)
+          f.f.wrappers.loadSlots.mockResolvedValue([]);
+        expect(prepared?.replyText).toContain("2 × Saved board");
+        return prepared!;
+      });
+      await f.processor.process({
+        conversationId: "conversation",
+        observedVersion: 1,
+      });
+      expect(f.admission.sendPreparedConversation).not.toHaveBeenCalled();
+      expect(f.admission.sendPreparedText).toHaveBeenCalledOnce();
+      expect(f.admission.sendPreparedText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringMatching(
+            /2 × Saved board[\s\S]*https:\/\/shop\.example\/checkouts\/current$/u,
+          ),
+        }),
+      );
+    },
+  );
+});
+
+it("prepares the freeform notice with a verified footer when the shared slot is invalid", async () => {
+  const f = fixture();
+  f.wrappers.loadSlots.mockResolvedValue([
+    { ...f.slot, definitionId: "missing" },
+  ]);
+  const result = await prepareRecoveryFreeformBody(
+    {
+      ownership: {
+        readTurnOwnership: vi.fn(async () => ({ shopId: "shop", mode: "AI" })),
+      },
+      recoveryFooterContext: f.wrappers,
+    } as never,
+    {
+      shopId: "shop",
       conversationId: "conversation",
-      observedVersion: 1,
-    });
-    expect(f.admission.sendPreparedConversation).not.toHaveBeenCalled();
-    expect(f.admission.sendPreparedText).not.toHaveBeenCalled();
+      executionScope: "recovery",
+    },
+    "Checkout update",
+  );
+  expect(result).toMatchObject({
+    plainText: true,
+    body: expect.stringMatching(
+      /Checkout update[\s\S]*https:\/\/shop\.example\/checkouts\/current$/u,
+    ),
+    recoveryShopHeader: { schemaVersion: 1, shopId: "shop" },
   });
 });

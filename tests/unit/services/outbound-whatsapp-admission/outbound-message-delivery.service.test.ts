@@ -239,6 +239,126 @@ const wooScope = {
   OutboundMessageDeliveryService["sendPreparedWooInitialTemplate"]
 >[2];
 
+it.each(["SHOPIFY", "WOOCOMMERCE"])(
+  "sends the approved text variant on the original message after a late image refusal (%s)",
+  async (platform) => {
+    const imageHeader = { link: "https://media.example.com/composite.jpg" };
+    const product = { productId: "product-1", variantId: null };
+    const fallbackInput = {
+      ...wooTemplate,
+      templateName: "recovery_text",
+      templateRegistration: {
+        ...wooTemplate.templateRegistration,
+        providerTemplateName: "recovery_text",
+      },
+    };
+    const permit = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: "suppressed",
+        reason: "INITIAL_OUTREACH_IMAGE_INVALID",
+      })
+      .mockResolvedValueOnce({
+        kind: "admitted",
+        sender: {
+          providerAccountId: "waba-1",
+          providerPhoneNumberId: "phone-1",
+        },
+      });
+    const { initialNoOfferFallbackService } =
+      await import("../../../../src/services/recovery-template-integration/initial-no-offer-fallback.service.js");
+    const prepareFallback = vi
+      .spyOn(initialNoOfferFallbackService, "prepare")
+      .mockResolvedValueOnce({
+        kind: "PREPARED",
+        trigger: "IMAGE_UNAVAILABLE",
+        prepared: {} as never,
+        send: fallbackInput as never,
+      });
+    const moderation =
+      await import("../../../../src/services/conversation-moderation/automated-template-input.js");
+    const imageModerationInput = prepareAutomatedTemplateInput({
+      ...wooTemplate,
+      imageHeader,
+    });
+    const prepareModeration = vi
+      .spyOn(moderation, "prepareAutomatedTemplateInput")
+      .mockReturnValueOnce(imageModerationInput);
+    const test = harness({
+      recoveryFence: { admitFinalSend: permit },
+      wooFence: { admitFinalSend: permit },
+      recoveryConsent: {
+        preflight: vi.fn().mockResolvedValue({ kind: "allowed", snapshot: {} }),
+      },
+      ownership: {
+        readTurnOwnership: vi.fn().mockResolvedValue({
+          conversationId: "conversation-1",
+          shopId: "shop-1",
+          mode: "AI",
+          recoveryId: "recovery-1",
+          revision: 0,
+        }),
+      },
+    });
+    const imageInput = {
+      ...wooTemplate,
+      imageHeader,
+      templateRegistration: {
+        ...wooTemplate.templateRegistration,
+        outreachComposite: {
+          image: { provenance: { generation: 7, product } },
+        } as never,
+      },
+      recoveryCreditSourceKey: "fixture-credit",
+    };
+
+    try {
+      const result = await (platform === "WOOCOMMERCE"
+        ? test.service.sendPreparedWooInitialTemplate(
+            admission,
+            imageInput,
+            wooScope,
+          )
+        : test.service.sendPreparedTemplate(
+            { ...admission, executionScope: "recovery" },
+            {
+              ...imageInput,
+              initialOutreach: {
+                shopId: "shop-1",
+                recoveryId: "recovery-1",
+                outreachAttemptId: "attempt-1",
+              },
+            },
+          ));
+      expect(result).toMatchObject({
+        kind: "admitted",
+        messageId: "message-1",
+      });
+      expect(prepareFallback).toHaveBeenCalledOnce();
+      expect(prepareFallback).toHaveBeenCalledWith({
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        outreachAttemptId: "attempt-1",
+        trigger: "IMAGE_UNAVAILABLE",
+        expectedGeneration: 7,
+        lateImageProduct: product,
+      });
+      expect(permit).toHaveBeenCalledTimes(2);
+      for (const [input] of permit.mock.calls)
+        expect(input).toMatchObject({ messageId: "message-1" });
+      expect(test.moderationMock.assessText).toHaveBeenCalledTimes(2);
+      expect(test.providerMock.sendWhatsAppTemplate).toHaveBeenCalledOnce();
+      const [sent] = test.providerMock.sendWhatsAppTemplate.mock.calls[0]!;
+      expect(sent).toMatchObject({ templateName: "recovery_text" });
+      expect(sent).not.toHaveProperty("imageHeader");
+      expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
+    } finally {
+      prepareFallback.mockRestore();
+      prepareModeration.mockRestore();
+    }
+  },
+);
+
 describe("scoped initial template diagnostics", () => {
   const permit = () => ({
     admitFinalSend: vi.fn().mockResolvedValue({

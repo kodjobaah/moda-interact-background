@@ -17,6 +17,7 @@ import {
 import {
   prepareRecoveryBrandPlan,
   frozenBrandPlanCurrent,
+  currentBrandPlanMatches,
 } from "../../../src/services/conversation-brand-media.js";
 import { verifiedReadyConversationBrandImage } from "../../../src/services/shop-brand-media-runtime/resolver.js";
 import {
@@ -208,6 +209,36 @@ describe("ARCH073 verified conversational logo preparation", () => {
       true,
     );
     expect(await frozenBrandPlanCurrent(frozen, async () => null)).toBe(false);
+  });
+  it("checks the saved logo binding without reading current shop or media configuration for automated sends", async () => {
+    const frozen = await plan();
+    const query = vi.fn(async () => []);
+    const tx = { $queryRawUnsafe: query } as unknown as Parameters<
+      typeof currentBrandPlanMatches
+    >[0];
+    const options = { usePreparedLogo: true };
+
+    expect(
+      await currentBrandPlanMatches(tx, frozen, "shop-1", policy, options),
+    ).toBe(true);
+    expect(
+      await currentBrandPlanMatches(tx, frozen, "other-shop", policy, options),
+    ).toBe(false);
+    expect(
+      await currentBrandPlanMatches(
+        tx,
+        frozen,
+        "shop-1",
+        { ...policy, publicOrigin: "https://different.example" },
+        options,
+      ),
+    ).toBe(false);
+    expect(query).not.toHaveBeenCalled();
+
+    expect(await currentBrandPlanMatches(tx, frozen, "shop-1", policy)).toBe(
+      false,
+    );
+    expect(query).toHaveBeenCalledOnce();
   });
   it("rehydrates original MESSAGE authority and rejects raw new plans or tampering", async () => {
     const frozen = freezeBrandMedia(

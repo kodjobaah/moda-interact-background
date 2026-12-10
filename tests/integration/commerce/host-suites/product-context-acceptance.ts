@@ -296,7 +296,7 @@ export function registerProductContextAcceptanceTests() {
       });
       expect(composed).toMatchObject({
         kind: "ready",
-        body: "Shirt 12\nSize: S, M, L",
+        body: "Shirt 12\nSize: S, M, L\nThe listed options do not confirm which variants are in stock.",
       });
       expect(
         JSON.stringify(sized.commercePresentation!.verified),

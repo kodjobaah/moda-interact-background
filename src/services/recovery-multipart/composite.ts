@@ -188,6 +188,7 @@ export async function currentCompositeMatches(
   common: CommonLayoutReceipt,
   policy: BrandMediaPolicyRef | null,
   firstPair: BrandPreparationReceipt["firstPair"],
+  options?: { usePreparedLogo: boolean },
 ): Promise<boolean> {
   const r = readCompositeReceipt(raw);
   return (
@@ -203,6 +204,7 @@ export async function currentCompositeMatches(
       },
       common.shopId,
       policy ?? undefined,
+      options,
     ))
   );
 }

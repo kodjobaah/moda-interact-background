@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { ProductContextAdmissionError } from "../../commerce/product-context-repository.js";
+import { transactionFailureDetails } from "../recovery-delivery-retry/transaction-resilience.js";
 import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbound-provider-failure.service.js";
 import {
   checkDispatchSender,
@@ -67,6 +68,17 @@ const logger = createLogger({
   environment: resolveDeploymentEnvironmentName(),
 });
 
+function multipartAdmissionTimeoutMs(): number {
+  const configured = Number(
+    process.env.RECOVERY_MULTIPART_ADMISSION_TRANSACTION_TIMEOUT_MS,
+  );
+  return Number.isSafeInteger(configured) &&
+    configured >= 5_000 &&
+    configured <= 30_000
+    ? configured
+    : 10_000;
+}
+
 export class OutboundSendFenceService {
   constructor(
     private readonly database: RecoveryDatabase = recoveryDatabase,
@@ -86,6 +98,9 @@ export class OutboundSendFenceService {
     if (!durableEligibility)
       return { kind: "suppressed", reason: "durable-eligibility-unavailable" };
     const senderSnapshot = await readDispatchSenderSnapshot();
+    const timeout = input.multipartPartId
+      ? multipartAdmissionTimeoutMs()
+      : undefined;
     try {
       return await this.database.$transaction(
         async (tx) => {
@@ -229,7 +244,14 @@ export class OutboundSendFenceService {
                 kind: "suppressed",
                 reason: "multipart-invalid-scope",
               } as const;
-            return admitMultipartPart(tx, input, context, permitNow, sender);
+            return admitMultipartPart(
+              tx,
+              input,
+              context,
+              permitNow,
+              sender,
+              readClock,
+            );
           }
           const brandDenial = await checkBrandImage(
             tx,
@@ -290,12 +312,22 @@ export class OutboundSendFenceService {
             followUpPermit,
           );
         },
-        { isolationLevel: "ReadCommitted" },
+        { isolationLevel: "ReadCommitted", ...(timeout && { timeout }) },
       );
     } catch (error) {
       // The transaction has rolled back both permit and context before suppression.
       if (error instanceof ProductContextAdmissionError)
         return { kind: "suppressed", reason: "product-context-conflict" };
+      if (input.multipartPartId) {
+        const details = transactionFailureDetails(error);
+        if (details.transactionFailureKind === "expired")
+          logger.warn("recovery.multipart.sql_permit_expired", {
+            conversationId: input.conversationId,
+            messageId: input.messageId,
+            multipartPartId: input.multipartPartId,
+            ...details,
+          });
+      }
       if (input.scheduledFollowUp)
         logger.error("recovery.follow_up.prepared_sql_permit_failed", {
           recoveryId: input.recoveryId,

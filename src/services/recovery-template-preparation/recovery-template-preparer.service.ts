@@ -128,6 +128,10 @@ export class RecoveryTemplatePreparer {
         return unavailable("INVALID_REQUEST");
       }
       const snapshotOnly = input.selection?.kind === "CHECKOUT_SNAPSHOT";
+      const textOnly =
+        input.selection?.kind === "TEXT_ONLY" ||
+        (input.selection?.kind === "CHECKOUT_SNAPSHOT" &&
+          input.selection.textOnly === true);
       if (
         input.selection &&
         !(
@@ -203,11 +207,11 @@ export class RecoveryTemplatePreparer {
         input.selection.kind === "CHECKOUT_SNAPSHOT";
       const initialImageFirst =
         automatic &&
+        !textOnly &&
         input.stage === "INITIAL" &&
         (snapshotOnly || input.initialImageFirst === true);
       let variants = catalogue.variants;
-      let selectedFormat: "TEXT" | "IMAGE" =
-        input.selection?.kind === "TEXT_ONLY" ? "TEXT" : "IMAGE";
+      let selectedFormat: "TEXT" | "IMAGE" = textOnly ? "TEXT" : "IMAGE";
       if (requested) {
         if (
           catalogue.shop.id !== input.shopId ||
@@ -312,8 +316,9 @@ export class RecoveryTemplatePreparer {
       let imageSelectionFailure: TemplateUnavailableReason | undefined;
       if (
         automatic &&
-        !initialImageFirst &&
-        selected.outcome === "unavailable"
+        !textOnly &&
+        selected.outcome === "unavailable" &&
+        (!initialImageFirst || selected.reason === "NO_APPROVED_ASSIGNMENT")
       ) {
         if (selected.reason === "IDENTITY_MISMATCH")
           return unavailable(selected.reason);
@@ -322,6 +327,7 @@ export class RecoveryTemplatePreparer {
         selectedFormat = "TEXT";
       } else if (
         automatic &&
+        !textOnly &&
         !initialImageFirst &&
         selected.outcome === "selected" &&
         input.conversationLanguageTag &&

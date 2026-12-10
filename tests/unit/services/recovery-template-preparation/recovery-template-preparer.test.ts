@@ -2233,11 +2233,17 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
     },
   );
 
-  it("requires an approved IMAGE assignment before considering TEXT for initial outreach", async () => {
+  it("uses approved TEXT when image-first initial outreach has no approved IMAGE assignment", async () => {
     const text = formatFixture("INITIAL", "TEXT");
     const image = formatFixture("INITIAL", "IMAGE");
     const request = input({ initialImageFirst: true });
-    await unavailable(setup([text]).service, "NO_APPROVED_ASSIGNMENT", request);
+    const onlyText = setup([text]);
+    expect(await onlyText.service.prepare(request)).toMatchObject({
+      outcome: "prepared",
+      variantId: text.id,
+    });
+    expect(onlyText.resolveMedia).not.toHaveBeenCalled();
+    await unavailable(setup([]).service, "NO_APPROVED_ASSIGNMENT", request);
     expect(await setup([image, text]).service.prepare(request)).toMatchObject({
       outcome: "prepared",
       variantId: text.id,
@@ -2307,6 +2313,12 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
       },
     });
     expect(configured.resolveMedia).toHaveBeenCalled();
+    const onlyText = setup([text]);
+    expect(await onlyText.service.prepare(request)).toMatchObject({
+      outcome: "prepared",
+      variantId: text.id,
+    });
+    expect(onlyText.resolveMedia).not.toHaveBeenCalled();
     await unavailable(configured.service, "BINDING_VALUE_UNAVAILABLE", {
       ...request,
       checkoutItems: {

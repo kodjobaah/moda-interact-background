@@ -6,7 +6,6 @@ import {
   type AiFailureFallback,
   type AiFailureFallbackInput,
 } from "./ai-failure-fallback.js";
-import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import type { RecoveryShopHeaderReceipt } from "./conversation-wrappers/recovery-shop-header.js";
 import { presentedProductContext } from "../commerce/product-context-write.js";
 import { CommerceHostError } from "../commerce/mcp-client.js";
@@ -994,7 +993,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
               observedVersion,
               reason: fallback
                 ? "original-budget-exhausted"
-                : "saved-context-or-template-unavailable",
+                : "saved-context-unavailable",
             });
             return undefined;
           }
@@ -1135,22 +1134,6 @@ export class ConversationTurnProcessor<TContext, TResult> {
           : {}),
       });
       if (agentResult.commercePresentation?.signal?.aborted) {
-        await failPrepared(reserved.messageId);
-        await this.finishSuppressedTurn(conversationId, observedVersion);
-        return;
-      }
-      if (
-        result.kind === "fallback" &&
-        (composed.kind !== "ready" ||
-          !composed.commonLayout ||
-          canonicalJson(composed.commonLayout.commonRef) !==
-            canonicalJson(result.fallback.commonRef))
-      ) {
-        this.logger.warn("whatsapp.turn.fallback_refused", {
-          conversationId,
-          observedVersion,
-          reason: "common-reference-changed-or-unwrapped",
-        });
         await failPrepared(reserved.messageId);
         await this.finishSuppressedTurn(conversationId, observedVersion);
         return;

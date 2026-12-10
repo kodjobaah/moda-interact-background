@@ -69,6 +69,7 @@ import { OutboundSendFenceService } from "../../src/services/recovery-conversati
 import { recoveryRuntimeEligibility } from "../../src/services/recovery-conversation/recovery-runtime-eligibility.service.js";
 import { OutboundAdmissionReservationService } from "../../src/services/outbound-whatsapp-admission/outbound-admission-reservation.service.js";
 import { moderationConfig } from "../../src/services/conversation-moderation/moderation-policy.js";
+import { moderationAssessmentService } from "../../src/services/conversation-moderation/moderation-assessment.service.js";
 import { createHumanDispatcherDependencies } from "../../src/services/recovery-conversation/human-command-dispatcher.service.js";
 import { MerchantSendCommandService } from "../../src/services/recovery-conversation/merchant-send-command.service.js";
 const suite =
@@ -458,10 +459,11 @@ async function fixture(
         throw new Error("normal admission refused");
       expect(reserved.executionScope).toBe("general");
       messageId = reserved.messageId;
-      await f.db.conversationMessage.update({
-        where: { id: messageId },
-        data: { content: body },
-      });
+      if (!producer)
+        await f.db.conversationMessage.update({
+          where: { id: messageId },
+          data: { content: body },
+        });
     }
     const plan = buildRecoveryMultipartDeliveryPlan({
       checkoutUrl: url,
@@ -1331,7 +1333,7 @@ suite(
     ] as const)(
       "actual verified logo plus separate product producer %s preserves first-permit product context and one logical usage",
       async (kind) => {
-        const f = await fixture(`media-${kind}`, "AGENT", false, false);
+        const f = await fixture(`media-${kind}`, "AGENT", false, false, true);
         const logo = await readyLogo(f);
         try {
           const consolidated = kind.startsWith("consolidated");
@@ -1585,7 +1587,7 @@ suite(
       },
       120000,
     );
-    it("a revoked active common source refuses new notice preparation instead of falling back to fixed legacy content", async () => {
+    it("a revoked common layout sends the new AI notice as verified text", async () => {
       const f = await fixture("notice-revoked", "AGENT", false, false);
       try {
         await f.db.whatsAppTemplateDefinition.update({
@@ -1628,16 +1630,15 @@ suite(
           expectedControlRevision: 2,
           expectedInboundVersion: 1,
         });
-        expect(result.kind).toBe("suppressed");
-        expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
+        expect(result.kind).toBe("admitted");
+        expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
         expect(f.provider.sendWhatsAppImage).not.toHaveBeenCalled();
-        expect(
-          (
-            await f.db.conversationMessage.findUniqueOrThrow({
-              where: { id: f.source.messageId },
-            })
-          ).providerDispatchKey,
-        ).toBeNull();
+        const message = await f.db.conversationMessage.findUniqueOrThrow({
+          where: { id: f.source.messageId },
+        });
+        expect(message.providerDispatchKey).not.toBeNull();
+        expect(message.content).toContain("New notice");
+        expect(message.content.endsWith(f.source.checkoutUrl)).toBe(true);
       } finally {
         await f.close();
       }
@@ -1920,7 +1921,7 @@ suite(
           "AGENT",
           false,
           false,
-          false,
+          true,
           180000,
           profiles[0],
           true,
@@ -1947,6 +1948,7 @@ suite(
             wrapper = new ConversationWrapperService({
               repository,
               logoResolver: async () => null,
+              onMissingSlot: "passthrough",
             }),
             ownership = new AiTurnOwnershipService(f.db);
           const delivery = new OutboundMessageDeliveryService(
@@ -2051,7 +2053,7 @@ suite(
           await processor
             .process({ conversationId: f.conversationId, observedVersion: 1 })
             .catch((error) => {
-              if (mode !== "missing-common" && mode !== "unknown") throw error;
+              if (mode !== "unknown") throw error;
             });
           expect(runAgent).toHaveBeenCalledOnce();
           expect(reserve).toHaveBeenCalledOnce();
@@ -2061,24 +2063,32 @@ suite(
             }),
           ).toBe(before);
           const parts = await f.list();
-          if (mode === "missing-common" || mode === "revoked") {
+          if (mode === "revoked") {
             expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
             expect(parts).toHaveLength(0);
             return;
           }
-          expect(parts).toHaveLength(1);
-          expect(parts[0]!.payload).toMatchObject({
-            kind: "TEXT",
-            body: expect.stringContaining(
-              "Saved basket snapshot\n2 × Saved basket board",
-            ),
-          });
+          if (mode === "missing-common") {
+            expect(parts).toHaveLength(0);
+          } else {
+            expect(parts).toHaveLength(1);
+            expect(parts[0]!.payload).toMatchObject({
+              kind: "TEXT",
+              body: expect.stringContaining(
+                "Saved basket snapshot\n2 × Saved basket board",
+              ),
+            });
+          }
           const root = await f.db.conversationMessage.findUniqueOrThrow({
             where: { id: f.source.messageId },
           });
+          expect(root.content).toContain(
+            "Saved basket snapshot\n2 × Saved basket board",
+          );
           expect(root.content).not.toMatch(/99999|12345/);
           expect(root.content.endsWith(f.source.checkoutUrl)).toBe(true);
-          await f.engine.continue(f.source.messageId);
+          if (mode !== "missing-common")
+            await f.engine.continue(f.source.messageId);
           await processor
             .process({ conversationId: f.conversationId, observedVersion: 1 })
             .catch(() => {});
@@ -2474,6 +2484,13 @@ suite(
     );
     it("repair waits for the exact current moderation allowance after freeze, then resumes without resetting authority/deadline", async () => {
       const f = await fixture("moderation-gap", "AGENT", true, false);
+      const assess = vi
+        .spyOn(moderationAssessmentService, "assessText")
+        .mockResolvedValueOnce({
+          kind: "retry",
+          assessmentId: "moderation-gap-assessment",
+          retryAt: new Date(Date.now() + 60_000),
+        });
       try {
         const original = (await f.list()).map((p) => ({
           sourceIdentity: p.sourceIdentity,
@@ -2481,6 +2498,9 @@ suite(
           payload: p.payload,
         }));
         expect(await f.engine.continue(f.source.messageId)).toBe("waiting");
+        expect(assess).toHaveBeenCalledWith(
+          expect.objectContaining({ effectiveText: f.source.body }),
+        );
         expect((await f.list()).map((p) => p.state)).toEqual([
           "PREPARED",
           "PREPARED",
@@ -2499,6 +2519,7 @@ suite(
           })),
         ).toEqual(original);
       } finally {
+        assess.mockRestore();
         await f.close();
       }
     }, 120000);
@@ -2923,7 +2944,7 @@ suite("ARCH075 composite existing lifecycle", () => {
           "AGENT",
           false,
           false,
-          false,
+          true,
           180000,
           profiles[0],
           brief,

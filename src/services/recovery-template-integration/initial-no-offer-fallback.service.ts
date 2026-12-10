@@ -27,6 +27,7 @@ import type { PreparedRecoveryTemplate } from "../recovery-template-preparation/
 import { templateSendFields } from "./prepared-template-send.js";
 import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbound-provider-failure.service.js";
 
+import { basketContainsOutreachProduct } from "../recovery-product-media/outreach-composite-product.js";
 import { checkoutImageProduct } from "./checkout-image-product.js";
 
 export type InitialFallbackTrigger =
@@ -74,6 +75,7 @@ export interface InitialNoOfferFallbackPort {
       outreachAttemptId: string;
       expectedGeneration?: number;
       expectedBasketFingerprint?: string;
+      lateImageProduct?: Parameters<typeof basketContainsOutreachProduct>[1];
       outreachEvaluation?: InitialOutreachRenderInput["evaluation"];
       trigger: InitialFallbackTrigger;
     }>,
@@ -162,6 +164,7 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
       outreachAttemptId: string;
       expectedGeneration?: number;
       expectedBasketFingerprint?: string;
+      lateImageProduct?: Parameters<typeof basketContainsOutreachProduct>[1];
       outreachEvaluation?: InitialOutreachRenderInput["evaluation"];
       trigger: InitialFallbackTrigger;
     }>,
@@ -278,20 +281,27 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
           (input.outreachEvaluation.shopId !== recovery.shopId ||
             input.outreachEvaluation.runId !== attempt.id)) ||
         input.expectedGeneration !== recovery.generation ||
-        input.expectedBasketFingerprint !==
-          fingerprintRecoveryPricingBasket({
-            shopId: recovery.shopId,
-            checkoutRecoveryId: recovery.id,
-            generation: recovery.generation,
-            currency: recovery.currency,
-            lineItems: recovery.lineItems,
-          })
+        (input.lateImageProduct
+          ? !basketContainsOutreachProduct(
+              recovery.lineItems,
+              input.lateImageProduct,
+            )
+          : input.expectedBasketFingerprint !==
+            fingerprintRecoveryPricingBasket({
+              shopId: recovery.shopId,
+              checkoutRecoveryId: recovery.id,
+              generation: recovery.generation,
+              currency: recovery.currency,
+              lineItems: recovery.lineItems,
+            }))
       )
         return { kind: "BLOCKED", reason: "INVALID_ATTEMPT" };
       const senderWabaId = await this.senderWaba();
       if (!senderWabaId)
         return { kind: "BLOCKED", reason: "MERCHANT_OR_SENDER_MISMATCH" };
-      const imageProduct = checkoutImageProduct(recovery.lineItems);
+      const imageProduct = input.lateImageProduct
+        ? null
+        : checkoutImageProduct(recovery.lineItems);
       const prepared = await this.preparer.prepare({
         shopId: recovery.shopId,
         ...(input.outreachEvaluation
@@ -300,8 +310,13 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         senderWabaId,
         stage: "INITIAL",
         initialImageFirst: true,
-        ...(!input.outreachEvaluation
-          ? { selection: { kind: "CHECKOUT_SNAPSHOT" as const } }
+        ...(!input.outreachEvaluation || input.lateImageProduct
+          ? {
+              selection: {
+                kind: "CHECKOUT_SNAPSHOT" as const,
+                ...(input.lateImageProduct && { textOnly: true as const }),
+              },
+            }
           : {}),
         ...(imageProduct
           ? {

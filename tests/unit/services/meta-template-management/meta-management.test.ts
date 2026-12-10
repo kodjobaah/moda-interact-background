@@ -986,10 +986,15 @@ describe("BG003 server-side Meta Graph API adapter", () => {
       async () => new Response("private-provider-503-detail", { status: 503 }),
     );
     const client = new MetaGraphTemplateAdapter(request as typeof fetch);
-    await expect(client.create(claim)).rejects.toMatchObject({
+    const failure = await client.create(claim).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
       code: "META_HTTP_503",
       disposition: "uncertain",
     });
+    expect(safeMetaError(failure)).toMatchObject({ httpStatus: 503 });
+    expect(JSON.stringify(safeMetaError(failure))).not.toContain(
+      "private-provider-503-detail",
+    );
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0]).toBeDefined();
   });

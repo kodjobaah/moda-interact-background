@@ -257,11 +257,7 @@ export class MetaGraphTemplateAdapter implements MetaTemplateProvider {
       })();
       const details = source?.error;
       const sourceMessage =
-        typeof details?.message === "string"
-          ? details.message
-          : !details && rawBody
-            ? rawBody
-            : undefined;
+        typeof details?.message === "string" ? details.message : undefined;
       const message = sourceMessage
         ? redactSource(sourceMessage, config.accessToken, 512, sensitiveValues)
         : undefined;
@@ -311,7 +307,6 @@ export class MetaGraphTemplateAdapter implements MetaTemplateProvider {
           : {}),
         ...(message ? { providerErrorMessage: message.value } : {}),
         ...(detailsText ? { providerErrorDetails: detailsText.value } : {}),
-        ...(!details && message ? { providerErrorBody: message.value } : {}),
         ...(requestId ? { providerRequestId: requestId.value } : {}),
         reasonCode: code,
         redactionApplied:

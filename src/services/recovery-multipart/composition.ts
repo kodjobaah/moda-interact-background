@@ -106,9 +106,11 @@ export async function composeCommonReply(
     logger?: import("@modainteract/moda-interact-shared/logging").StructuredLogger;
     mediaDependencies?: Parameters<typeof prepareConversationDelivery>[1];
     compositeDependencies?: CompositeDependencies;
+    onRefusal?: (stage: string, reason: string) => void;
   } = {},
 ): Promise<WrappedResult | null> {
   const refuse = (stage: string, reason: string) => {
+    deps.onRefusal?.(stage, reason);
     try {
       deps.logger?.warn("conversation_wrapper.common_preparation_refused", {
         conversationId: input.conversationId,
@@ -253,7 +255,9 @@ export async function composeCommonReply(
         ...(deps.logger ? { logger: deps.logger } : {}),
         ...(deps.mediaDependencies && !deps.compositeDependencies?.product
           ? {
-              product: (mediaInput: Parameters<typeof prepareConversationDelivery>[0]) =>
+              product: (
+                mediaInput: Parameters<typeof prepareConversationDelivery>[0],
+              ) =>
                 prepareConversationDelivery(mediaInput, deps.mediaDependencies),
             }
           : {}),
