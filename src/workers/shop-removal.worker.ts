@@ -4,6 +4,7 @@ import {
   SHOP_REMOVAL_HEARTBEAT_MS,
   SHOP_REMOVAL_JOB,
   SHOP_REMOVAL_QUEUE,
+  ShopPurgeBlocked,
   type ShopRemovalExecutor,
   type ShopRemovalJob,
 } from "../services/shop-removal/contracts.js";
@@ -54,7 +55,10 @@ export async function processShopRemoval(
     if (controller.signal.aborted || error instanceof ShopRemovalOwnershipLost)
       return;
     try {
-      await claims.fail(claim);
+      await claims.fail(
+        claim,
+        error instanceof ShopPurgeBlocked ? error.code : undefined,
+      );
     } catch (failure) {
       if (failure instanceof ShopRemovalOwnershipLost) return;
       throw failure;

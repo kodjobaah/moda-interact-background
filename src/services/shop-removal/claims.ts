@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient, type ShopRemoval } from "@prisma/client";
 import {
   SHOP_REMOVAL_LEASE_MS,
   type ShopRemovalClaim,
+  type ShopRemovalFailureCode,
   type ShopRemovalJob,
 } from "./contracts.js";
 
@@ -122,7 +123,10 @@ export class ShopRemovalClaims {
     });
   }
 
-  async fail(claim: ShopRemovalClaim): Promise<void> {
+  async fail(
+    claim: ShopRemovalClaim,
+    failureCode: ShopRemovalFailureCode = "PURGE_EXECUTOR_FAILED",
+  ): Promise<void> {
     await this.withOwnership(claim, async (tx, now) => {
       const attempts = await tx.shopRemovalEvent.count({
         where: {
@@ -149,7 +153,7 @@ export class ShopRemovalClaims {
           deduplicationKey: `removal-failed:${claim.removalAttemptId}`,
           occurredAt: now,
           removalAttemptId: claim.removalAttemptId,
-          failureCode: "PURGE_EXECUTOR_FAILED",
+          failureCode,
         },
       });
     });

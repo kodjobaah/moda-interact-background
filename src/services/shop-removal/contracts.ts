@@ -27,3 +27,18 @@ export type ShopRemovalExecutor = (context: {
 export function shopRemovalJobId(job: ShopRemovalJob): string {
   return `shop-removal-${job.shopRemovalId}-g${job.installationGeneration}`;
 }
+
+export type ShopRemovalBlockerCode =
+  | "PURGE_SHOP_SCOPE_UNVERIFIED"
+  | "PURGE_CREDITS_UNSETTLED"
+  | "PURGE_CREDIT_HISTORY_UNVERIFIED"
+  | "PURGE_EXTERNAL_NOT_VERIFIED";
+
+export class ShopPurgeBlocked extends Error {
+  constructor(readonly code: ShopRemovalBlockerCode) {
+    super(code);
+  }
+}
+
+export type ShopRemovalFailureCode =
+  ShopRemovalBlockerCode | "PURGE_EXECUTOR_FAILED";

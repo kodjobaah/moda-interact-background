@@ -20,3 +20,11 @@ This inventory records the verified ownership paths and the checks still needed 
 | Permanent removal ledger | `commerce.ShopRemoval` and `ShopRemovalEvent` are retained. `ShopRemovalCleanupStep` is temporary and scoped by removal ID, generation and deterministic step key. | Only the agreed permanent identity, lifecycle audit and credit information remain. Successful finalization deletes the cleanup work list. |
 
 A live purge needs a database-owned, claim-scoped deletion path for immutable history, plus verified queue and bucket adapters. The Admin reset utility changes trigger state and cannot serve that role. Before rollout, run the schema and purge against disposable data with two shops sharing a recipient, routing thread or object reference, and exercise a failed external step followed by a retry. Do not record removal complete solely because the operational shop row is missing.
+
+## Worker progress and verification
+
+The executor writes a generation-scoped cleanup plan and settled lifetime balance in the transaction that removes database children. The operational shop survives this transaction so the same stable Shopify ID and domain can be verified again before finalization. Any reserved or ambiguous usage, a reserved or refunding counter, or contradictory grant history blocks preparation. It records completion only after every recorded external step is confirmed and database-child absence is checked again. The completed audit and retained balance survive the deletion of the operational shop.
+
+Merchant Knowledge has an exact adapter for the configured bucket and the shop's upload namespace. A still-valid upload link blocks cleanup until expiry. This adapter verifies absence by a successful delete followed by a missing-object response. It does not delete recovery or shared brand media. The Redis adapter covers exact jobs whose payload carries the matching shop ID. It leaves active jobs and jobs owned by another shop alone and confirms the selected job is gone.
+
+Production wiring still requires the database-owned deletion path for immutable history, complete Redis coverage for jobs linked by indirect IDs, and shared-media reference reconciliation. Unit tests exercise the executor and the two external adapters. Their test doubles do not verify live PostgreSQL trigger behaviour, Redis jobs, or R2 objects.
