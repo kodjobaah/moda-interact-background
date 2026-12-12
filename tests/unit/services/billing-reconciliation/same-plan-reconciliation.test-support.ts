@@ -1,3 +1,4 @@
+import { shopRemovalBillingFixture } from "../shop-removal/billing.test-support.js";
 import { vi } from "vitest";
 import type { PartnerSubscription } from "../../../../src/providers/shopify-partner-billing.provider.js";
 import type { SamePlanRolloverPlan } from "../../../../src/services/same-plan-billing-period-rollover.service.js";
@@ -68,7 +69,10 @@ export function existingSubscription(
 export function currentCycleTransaction(
   existing: SamePlanExistingSubscription,
 ) {
+  const lifecycle = shopRemovalBillingFixture();
   return {
+    ...lifecycle,
+    shop: { findUnique: lifecycle.shopIdentity },
     $queryRaw: vi.fn().mockResolvedValue([]),
     merchantPricingPlan: {
       findUnique: vi.fn().mockResolvedValue({
@@ -111,6 +115,9 @@ export function currentCycleTransaction(
       create: vi.fn(),
     },
     shopEntitlementCounter: {
+      create: vi
+        .fn()
+        .mockResolvedValue({ id: "lifetime-1", grantedQuantity: 7 }),
       findUnique: vi.fn().mockResolvedValue({ id: "lifetime-1" }),
       upsert: vi.fn(),
     },

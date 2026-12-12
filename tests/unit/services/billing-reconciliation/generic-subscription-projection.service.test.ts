@@ -62,9 +62,9 @@ describe("GenericSubscriptionProjectionService", () => {
         }),
       );
       if (plan.kind === "FREE") {
-        expect(transaction.shopEntitlementCounter.upsert).toHaveBeenCalledWith(
+        expect(transaction.shopEntitlementCounter.create).toHaveBeenCalledWith(
           expect.objectContaining({
-            create: expect.objectContaining({ grantedQuantity: 5 }),
+            data: expect.objectContaining({ grantedQuantity: 5 }),
           }),
         );
         expect(

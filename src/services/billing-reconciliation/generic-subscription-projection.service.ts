@@ -1,3 +1,4 @@
+import { lockInstalledShop } from "../shop-removal/lifetime-credits.js";
 import { Prisma, SubscriptionProjectionStatus } from "@prisma/client";
 import { BillingPlanMaterializationService } from "../billing-plan-materialization.service.js";
 import type { PrismaClient } from "@prisma/client";
@@ -244,6 +245,8 @@ export class GenericSubscriptionProjectionService {
       input;
     const result = await this.database.$transaction(
       async (transaction: Prisma.TransactionClient) => {
+        const installation = await lockInstalledShop(transaction, shopId);
+        if (installation === null) return { kind: "stale" as const };
         const current = await readLockedGenericSubscription(
           transaction,
           shopId,
@@ -260,6 +263,7 @@ export class GenericSubscriptionProjectionService {
           await ensureLifetimeFreeCounterForMappedSubscription(
             transaction,
             shopId,
+            installation,
           );
         if (lifetimeCounter.kind === "history-conflict") {
           await transaction.subscription.update({

@@ -1,3 +1,4 @@
+import { shopRemovalBillingFixture } from "../shop-removal/billing.test-support.js";
 import { vi } from "vitest";
 
 import type { PartnerSubscription } from "../../../../src/providers/shopify-partner-billing.provider.js";
@@ -68,7 +69,10 @@ export function emptySubscription(
 export function transactionHarness(
   current: GenericExistingSubscription = emptySubscription(),
 ) {
+  const lifecycle = shopRemovalBillingFixture();
   return {
+    ...lifecycle,
+    shop: { findUnique: lifecycle.shopIdentity },
     $queryRaw: vi.fn().mockResolvedValue([]),
     billingPlan: { findUnique: vi.fn().mockResolvedValue(null) },
     merchantPricingPlan: { findUnique: vi.fn().mockResolvedValue(null) },
@@ -89,10 +93,14 @@ export function transactionHarness(
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     usageReservation: {
+      findFirst: lifecycle.usageReservation.findFirst,
       aggregate: vi.fn().mockResolvedValue({ _sum: { quantity: 0 } }),
       updateMany: vi.fn(),
     },
     shopEntitlementCounter: {
+      create: vi
+        .fn()
+        .mockResolvedValue({ id: "lifetime-1", grantedQuantity: 7 }),
       findUnique: vi.fn().mockResolvedValue({ id: "lifetime-1" }),
       upsert: vi.fn(),
     },

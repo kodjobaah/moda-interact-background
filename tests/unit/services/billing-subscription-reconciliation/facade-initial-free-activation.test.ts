@@ -155,10 +155,9 @@ describe("BillingSubscriptionReconciliationService", () => {
         }),
       }),
     );
-    expect(test.transaction.shopEntitlementCounter.upsert).toHaveBeenCalledWith(
+    expect(test.transaction.shopEntitlementCounter.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        update: {},
-        create: expect.objectContaining({
+        data: expect.objectContaining({
           shopId: "shop-1",
           counter: "LIFETIME_FREE_RECOVERY_CREDITS",
           grantedQuantity: 7,
@@ -226,7 +225,7 @@ describe("BillingSubscriptionReconciliationService", () => {
     expect(test.transaction.$queryRaw).toHaveBeenCalledTimes(3);
     expect(test.transaction.billingPeriod.upsert).not.toHaveBeenCalled();
     expect(
-      test.transaction.shopEntitlementCounter.upsert,
+      test.transaction.shopEntitlementCounter.create,
     ).not.toHaveBeenCalled();
     expect(test.transaction.subscription.update).not.toHaveBeenCalled();
     expect(test.transaction.shop.update).not.toHaveBeenCalled();
@@ -255,7 +254,7 @@ describe("BillingSubscriptionReconciliationService", () => {
       test.transaction.platformBillingPolicy.findUnique,
     ).not.toHaveBeenCalled();
     expect(
-      test.transaction.shopEntitlementCounter.upsert,
+      test.transaction.shopEntitlementCounter.create,
     ).not.toHaveBeenCalled();
     expect(test.transaction.subscription.update).toHaveBeenCalled();
   });
@@ -365,7 +364,7 @@ describe("BillingSubscriptionReconciliationService", () => {
     });
     await test.service.reconcileJob(payload);
     expect(
-      test.transaction.shopEntitlementCounter.upsert,
+      test.transaction.shopEntitlementCounter.create,
     ).not.toHaveBeenCalled();
     expect(test.transaction.billingPeriod.findUnique).toHaveBeenCalled();
     expect(existingCounter).toEqual({
@@ -407,7 +406,7 @@ describe("BillingSubscriptionReconciliationService", () => {
       test.transaction.platformBillingPolicy.findUnique,
     ).not.toHaveBeenCalled();
     expect(
-      test.transaction.shopEntitlementCounter.upsert,
+      test.transaction.shopEntitlementCounter.create,
     ).not.toHaveBeenCalled();
     expect(existingCounter).toEqual({
       id: "lifetime-1",

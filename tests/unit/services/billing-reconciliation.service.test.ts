@@ -1,3 +1,4 @@
+import { shopRemovalBillingFixture } from "./shop-removal/billing.test-support.js";
 import { describe, expect, it, vi } from "vitest";
 import { ShopPlatform } from "@prisma/client";
 
@@ -52,7 +53,10 @@ function harness({
   queue,
 } = {}) {
   const subscriptionUpsert = vi.fn();
+  const lifecycle = shopRemovalBillingFixture();
   const transaction = {
+    ...lifecycle,
+    shop: { findUnique: lifecycle.shopIdentity },
     $queryRaw: vi.fn().mockResolvedValue([]),
     billingPlan: { findUnique: vi.fn().mockResolvedValue(plan) },
     merchantPricingPlan: { findUnique: vi.fn().mockResolvedValue(null) },
@@ -72,7 +76,9 @@ function harness({
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     shopEntitlementCounter: {
-      findUnique: vi.fn().mockResolvedValue({ id: "lifetime-1" }),
+      findUnique: vi
+        .fn()
+        .mockResolvedValue({ id: "lifetime-1", grantedQuantity: 5 }),
       upsert: vi.fn(),
     },
     platformBillingPolicy: {
@@ -694,9 +700,11 @@ describe("BillingReconciliationService", () => {
         nextReconcileAt: new Date("2026-09-12T12:00:00.000Z"),
         billingPeriodId: null,
       });
+      const lifecycle = shopRemovalBillingFixture();
       const transaction = {
+        ...lifecycle,
         $queryRaw: vi.fn().mockResolvedValue([]),
-        shop: { update: vi.fn() },
+        shop: { findUnique: lifecycle.shopIdentity, update: vi.fn() },
         shopSettings: {
           findUnique: vi.fn().mockResolvedValue({ onboardingCompleted }),
           update: vi.fn(),
@@ -737,7 +745,9 @@ describe("BillingReconciliationService", () => {
           upsert: vi.fn(),
         },
         shopEntitlementCounter: {
-          findUnique: vi.fn().mockResolvedValue({ id: "lifetime-1" }),
+          findUnique: vi
+            .fn()
+            .mockResolvedValue({ id: "lifetime-1", grantedQuantity: 5 }),
           create: vi.fn(),
         },
         platformBillingPolicy: { findUnique: vi.fn() },
@@ -900,9 +910,11 @@ describe("BillingReconciliationService", () => {
       async (callback: (value: typeof activationTransaction) => unknown) =>
         callback(activationTransaction),
     );
+    const lifecycle = shopRemovalBillingFixture();
     const activationTransaction = {
+      ...lifecycle,
       $queryRaw: vi.fn().mockResolvedValue([]),
-      shop: { update: vi.fn() },
+      shop: { findUnique: lifecycle.shopIdentity, update: vi.fn() },
       shopSettings: {
         findUnique: vi.fn().mockResolvedValue({ onboardingCompleted: false }),
         update: vi.fn(),
@@ -938,7 +950,9 @@ describe("BillingReconciliationService", () => {
         upsert: vi.fn(),
       },
       shopEntitlementCounter: {
-        findUnique: vi.fn().mockResolvedValue({ id: "lifetime-1" }),
+        findUnique: vi
+          .fn()
+          .mockResolvedValue({ id: "lifetime-1", grantedQuantity: 5 }),
         create: vi.fn(),
       },
       platformBillingPolicy: { findUnique: vi.fn() },

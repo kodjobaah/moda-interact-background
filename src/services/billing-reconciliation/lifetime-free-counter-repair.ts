@@ -1,5 +1,10 @@
 import { UsageMetric } from "@prisma/client";
 import type { Prisma } from "@prisma/client";
+import { ShopifyLifetimeRecoveryCreditGrantError } from "@modainteract/moda-interact-shared/billing/node";
+import {
+  ensureActivationLifetimeCredits,
+  type InstalledShop,
+} from "../shop-removal/lifetime-credits.js";
 
 export type LifetimeFreeCounterRepair =
   { kind: "present" | "created" } | { kind: "history-conflict" };
@@ -7,6 +12,7 @@ export type LifetimeFreeCounterRepair =
 export async function ensureLifetimeFreeCounterForMappedSubscription(
   transaction: Prisma.TransactionClient,
   shopId: string,
+  installation: InstalledShop | undefined,
 ): Promise<LifetimeFreeCounterRepair> {
   const existing = await transaction.shopEntitlementCounter.findUnique({
     where: {
@@ -18,6 +24,7 @@ export async function ensureLifetimeFreeCounterForMappedSubscription(
     select: { id: true },
   });
   if (existing) return { kind: "present" };
+  if (!installation) return { kind: "history-conflict" };
 
   // A missing counter can be repaired automatically only while there is no
   // historical recovery usage. Once a recovery conversation has been recorded,
@@ -28,6 +35,43 @@ export async function ensureLifetimeFreeCounterForMappedSubscription(
   });
   if (historicalRecoveryUsage > 0) return { kind: "history-conflict" };
 
+  const activeReservation = await transaction.usageReservation.findFirst({
+    where: { shopId, status: { in: ["RESERVED", "AMBIGUOUS"] } },
+    select: { id: true },
+  });
+  if (activeReservation) return { kind: "history-conflict" };
+
+  try {
+    const grant = await ensureActivationLifetimeCredits(
+      transaction,
+      shopId,
+      installation,
+    );
+    return { kind: grant.created ? "created" : "present" };
+  } catch (error) {
+    if (
+      !(error instanceof ShopifyLifetimeRecoveryCreditGrantError) ||
+      error.code !== "REPAIR_REQUIRED"
+    )
+      throw error;
+  }
+
+  if (
+    installation.lastRemovalCompletedAt ||
+    installation.remainingLifetimeCredits !== null
+  )
+    return { kind: "history-conflict" };
+  const recordedGrant = await transaction.shopRemovalEvent.findFirst({
+    where: {
+      shopRemovalId: installation.id,
+      type: "LIFETIME_CREDITS_ASSIGNED",
+    },
+    select: { id: true },
+  });
+  if (recordedGrant) return { kind: "history-conflict" };
+
+  // Legacy mapped subscriptions predate the grant audit. Preserve their
+  // repair path only when there is no removal, grant, usage or reservation.
   const policy = await transaction.platformBillingPolicy.findUnique({
     where: { id: "default" },
     select: { lifetimeFreeRecoveryAllowance: true },

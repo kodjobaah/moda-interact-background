@@ -20,6 +20,11 @@ import {
 import type { InitialActivationPlan, OtherCurrentPlan } from "./types.js";
 import { resolveShopifyUsageEventMapping } from "../billing-reconciliation/shopify-usage-event-mapping.js";
 
+import {
+  ensureActivationLifetimeCredits,
+  lockInstalledShop,
+} from "../shop-removal/lifetime-credits.js";
+
 type ReconciliationQueuePublisher = {
   publishNext(
     shopId: string,
@@ -151,6 +156,8 @@ export class InitialActivationReconciliationService {
     }
     const committed = await this.database.$transaction(
       async (transaction: Prisma.TransactionClient) => {
+        const installation = await lockInstalledShop(transaction, shopId);
+        if (!installation) return { kind: "stale" as const };
         await lockShop(transaction, shopId);
         await lockShopSettings(transaction, shopId);
         await lockSubscription(transaction, subscriptionId);
@@ -183,26 +190,6 @@ export class InitialActivationReconciliationService {
           provider.planHandle,
           provider.usageEventHandles,
         );
-        const lifetimeCounter =
-          await transaction.shopEntitlementCounter.findUnique({
-            where: {
-              shopId_counter: {
-                shopId,
-                counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-              },
-            },
-            select: { id: true },
-          });
-        const policy = lifetimeCounter
-          ? null
-          : await transaction.platformBillingPolicy.findUnique({
-              where: { id: "default" },
-              select: { lifetimeFreeRecoveryAllowance: true },
-            });
-        if (!lifetimeCounter && !policy)
-          throw new Error(
-            "PlatformBillingPolicy.default is required for first lifetime Free grant",
-          );
         const billingPeriod = await ensureCurrentBillingPeriodProjection(
           transaction,
           {
@@ -235,6 +222,11 @@ export class InitialActivationReconciliationService {
           });
           return { kind: "conflict" as const, nextReconcileAt };
         }
+        await ensureActivationLifetimeCredits(
+          transaction,
+          shopId,
+          installation,
+        );
         await transaction.subscription.update({
           where: { id: subscriptionId },
           data: {
@@ -269,26 +261,6 @@ export class InitialActivationReconciliationService {
           where: { shopId },
           data: { onboardingCompleted: true },
         });
-        if (!lifetimeCounter) {
-          if (!policy)
-            throw new Error(
-              "PlatformBillingPolicy.default is required for first lifetime Free grant",
-            );
-          await transaction.shopEntitlementCounter.upsert({
-            where: {
-              shopId_counter: {
-                shopId,
-                counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-              },
-            },
-            update: {},
-            create: {
-              shopId,
-              counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-              grantedQuantity: policy.lifetimeFreeRecoveryAllowance,
-            },
-          });
-        }
         return { kind: "committed" as const };
       },
     );
@@ -353,6 +325,8 @@ export class InitialActivationReconciliationService {
     );
     const committed = await this.database.$transaction(
       async (transaction: Prisma.TransactionClient) => {
+        const installation = await lockInstalledShop(transaction, shopId);
+        if (!installation) return false;
         await lockShop(transaction, shopId);
         await lockShopSettings(transaction, shopId);
         await lockSubscription(transaction, subscriptionId);
@@ -490,32 +464,11 @@ export class InitialActivationReconciliationService {
             forfeitedQuantity: 0,
           },
         });
-        const lifetimeCounter =
-          await transaction.shopEntitlementCounter.findUnique({
-            where: {
-              shopId_counter: {
-                shopId,
-                counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-              },
-            },
-          });
-        if (!lifetimeCounter) {
-          const policy = await transaction.platformBillingPolicy.findUnique({
-            where: { id: "default" },
-            select: { lifetimeFreeRecoveryAllowance: true },
-          });
-          if (!policy)
-            throw new Error(
-              "PlatformBillingPolicy.default is required for first lifetime Free grant",
-            );
-          await transaction.shopEntitlementCounter.create({
-            data: {
-              shopId,
-              counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-              grantedQuantity: policy.lifetimeFreeRecoveryAllowance,
-            },
-          });
-        }
+        await ensureActivationLifetimeCredits(
+          transaction,
+          shopId,
+          installation,
+        );
         await transaction.subscription.update({
           where: { id: subscriptionId },
           data: {

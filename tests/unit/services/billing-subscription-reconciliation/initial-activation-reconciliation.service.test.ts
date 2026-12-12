@@ -1,3 +1,4 @@
+import { shopRemovalBillingFixture } from "../shop-removal/billing.test-support.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   BillingPlanKind,
@@ -57,7 +58,10 @@ function harness({
   periodCounter = null,
   lifetimeCounter = null,
 } = {}) {
+  const lifecycle = shopRemovalBillingFixture();
   const transaction = {
+    ...lifecycle,
+    usageEvent: { count: vi.fn().mockResolvedValue(0) },
     $queryRaw: vi.fn().mockResolvedValue([]),
     subscription: {
       findUnique: vi.fn().mockResolvedValue(current),
@@ -81,7 +85,11 @@ function harness({
       upsert: vi.fn().mockResolvedValue({}),
     },
     shopEntitlementCounter: {
-      findUnique: vi.fn().mockResolvedValue(lifetimeCounter),
+      findUnique: vi
+        .fn()
+        .mockResolvedValue(
+          lifetimeCounter && { grantedQuantity: 7, ...lifetimeCounter },
+        ),
       create: vi.fn().mockResolvedValue({}),
       upsert: vi.fn().mockResolvedValue({}),
     },
@@ -90,7 +98,10 @@ function harness({
         .fn()
         .mockResolvedValue({ lifetimeFreeRecoveryAllowance: 7 }),
     },
-    shop: { update: vi.fn().mockResolvedValue({}) },
+    shop: {
+      findUnique: lifecycle.shopIdentity,
+      update: vi.fn().mockResolvedValue({}),
+    },
     shopSettings: { update: vi.fn().mockResolvedValue({}) },
   };
   const database = {
@@ -311,7 +322,7 @@ describe("InitialActivationReconciliationService", () => {
       }),
     );
     expect(
-      test.transaction.shopEntitlementCounter.upsert,
+      test.transaction.shopEntitlementCounter.create,
     ).toHaveBeenCalledOnce();
     expect(test.discountPublisher.publishDiscountSync).toHaveBeenCalledWith(
       "shop-1",

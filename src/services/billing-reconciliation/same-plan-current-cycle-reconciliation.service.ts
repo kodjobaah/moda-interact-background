@@ -1,3 +1,4 @@
+import { lockInstalledShop } from "../shop-removal/lifetime-credits.js";
 import { Prisma, SubscriptionProjectionStatus } from "@prisma/client";
 import type { PrismaClient } from "@prisma/client";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
@@ -44,6 +45,8 @@ export class SamePlanCurrentCycleReconciliationService {
       input;
     const projection = await this.database.$transaction(
       async (transaction: Prisma.TransactionClient) => {
+        const installation = await lockInstalledShop(transaction, shopId);
+        if (installation === null) return { kind: "stale" as const };
         await transaction.$queryRaw(Prisma.sql`
         SELECT "id"
         FROM "billing"."Subscription"
@@ -86,6 +89,7 @@ export class SamePlanCurrentCycleReconciliationService {
           await ensureLifetimeFreeCounterForMappedSubscription(
             transaction,
             shopId,
+            installation,
           );
         if (lifetimeCounter.kind === "history-conflict") {
           await transaction.subscription.update({

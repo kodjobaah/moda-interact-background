@@ -214,7 +214,9 @@ describe("BillingSubscriptionReconciliationService", () => {
       findUnique: vi.fn().mockResolvedValue(null),
       upsert: vi.fn(),
     };
-    test.transaction.shopEntitlementCounter.create = vi.fn();
+    test.transaction.shopEntitlementCounter.create = vi
+      .fn()
+      .mockResolvedValue({ id: "lifetime-counter", grantedQuantity: 7 });
     test.queue.add.mockRejectedValueOnce(new Error("Redis unavailable"));
 
     await expect(

@@ -1,3 +1,7 @@
+import {
+  installation,
+  shopRemovalBillingFixture,
+} from "../shop-removal/billing.test-support.js";
 import { expect, vi } from "vitest";
 import {
   BillingSubscriptionReconciliationService,
@@ -37,7 +41,14 @@ export function harness({
   };
   const subscriptionUpdate = vi.fn();
   const queue = { add: vi.fn().mockResolvedValue({}) };
+  const lifecycle = shopRemovalBillingFixture();
+  lifecycle.shopRemoval.findUnique.mockResolvedValue({
+    ...installation,
+    shopifyShopId: "1",
+  });
   const transaction = {
+    ...lifecycle,
+    usageEvent: { count: vi.fn().mockResolvedValue(0) },
     $queryRaw: vi.fn().mockResolvedValue([]),
     billingPeriod: {
       findUnique: vi.fn().mockResolvedValue(null),
@@ -74,15 +85,24 @@ export function harness({
     },
     shopSettings: { update: vi.fn() },
     shop: {
-      findUnique: vi.fn(async ({ select }: any) => selectFields(row, select)),
+      findUnique: vi.fn(async ({ select }: any) =>
+        selectFields({ platform: "SHOPIFY", ...row }, select),
+      ),
       update: vi.fn(),
     },
     platformBillingPolicy: {
       findUnique: vi.fn().mockResolvedValue(policy),
     },
     shopEntitlementCounter: {
-      findUnique: vi.fn().mockResolvedValue(lifetimeCounter),
-      create: vi.fn(),
+      findUnique: vi
+        .fn()
+        .mockResolvedValue(
+          lifetimeCounter && { grantedQuantity: 7, ...lifetimeCounter },
+        ),
+      create: vi.fn(async ({ data }) => ({
+        id: "lifetime-counter",
+        grantedQuantity: data.grantedQuantity,
+      })),
       upsert: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),

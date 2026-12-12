@@ -40,7 +40,9 @@ describe("BillingSubscriptionReconciliationService", () => {
       findUnique: vi.fn().mockResolvedValue(null),
       upsert: vi.fn(),
     };
-    test.transaction.shopEntitlementCounter.create = vi.fn();
+    test.transaction.shopEntitlementCounter.create = vi
+      .fn()
+      .mockResolvedValue({ id: "lifetime-counter", grantedQuantity: 7 });
 
     await test.service.reconcileJob({
       ...payload,
@@ -78,11 +80,12 @@ describe("BillingSubscriptionReconciliationService", () => {
     });
     expect(test.transaction.shopEntitlementCounter.create).toHaveBeenCalledWith(
       {
-        data: {
+        data: expect.objectContaining({
           shopId: "shop-1",
           counter: "LIFETIME_FREE_RECOVERY_CREDITS",
           grantedQuantity: 7,
-        },
+        }),
+        select: { id: true, grantedQuantity: true },
       },
     );
     expect(test.transaction.subscription.update).toHaveBeenCalledWith(
