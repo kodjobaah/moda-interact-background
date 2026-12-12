@@ -13,11 +13,15 @@ export type DynamicLeasedSchedulerOptions = {
   leaseName: Parameters<BackgroundRuntimeLeaseService["tryAcquire"]>[0];
   intervalMs: number;
   runImmediately?: boolean;
+  fixedCadence?: boolean;
   getIntervalMs?: (snapshot: BackgroundRuntimeConfigSnapshot) => number;
   run: (
     snapshot: BackgroundRuntimeConfigSnapshot,
     handle: BackgroundLeaseHandle,
   ) => Promise<void>;
+  getLeaseCadenceSeconds?: (
+    snapshot: BackgroundRuntimeConfigSnapshot,
+  ) => number;
   onLeaseSkipped?: () => void;
   onError?: (error: unknown) => void;
 };
@@ -46,6 +50,7 @@ export async function startDynamicLeasedScheduler(
   };
   const cycle = async (): Promise<void> => {
     if (stopped) return;
+    const startedAt = Date.now();
     running = (async () => {
       const result = await options.lease.runWithLease(
         options.leaseName,
@@ -53,6 +58,11 @@ export async function startDynamicLeasedScheduler(
           const snapshot = await options.config.getFresh();
           await options.run(snapshot, handle);
         },
+        ...(options.getLeaseCadenceSeconds
+          ? ([
+              options.getLeaseCadenceSeconds(options.config.current()),
+            ] as const)
+          : []),
       );
       if (result.kind === "skipped") options.onLeaseSkipped?.();
     })()
@@ -60,12 +70,24 @@ export async function startDynamicLeasedScheduler(
       .finally(() => {
         running = undefined;
         if (stopped) resolveStop();
-        else schedule(intervalFor(options.config.current()));
+        else {
+          const elapsedMs = options.fixedCadence ? Date.now() - startedAt : 0;
+          schedule(
+            Math.max(0, intervalFor(options.config.current()) - elapsedMs),
+          );
+        }
       });
     await running;
   };
-  const unsubscribe = options.config.subscribe((snapshot) => {
-    if (!running) schedule(intervalFor(snapshot));
+  const unsubscribe = options.config.subscribe((snapshot, previous) => {
+    if (
+      !running &&
+      (!options.fixedCadence ||
+        !previous ||
+        intervalFor(snapshot) !== intervalFor(previous))
+    ) {
+      schedule(intervalFor(snapshot));
+    }
   });
   if (options.runImmediately) void cycle();
   else schedule(intervalFor(options.config.current()));

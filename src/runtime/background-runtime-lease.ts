@@ -1,12 +1,15 @@
 import {
   Prisma,
-  type BackgroundRuntimeLeaseName,
+  type BackgroundRuntimeLeaseName as PrismaLeaseName,
   type PrismaClient,
 } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 
 import prisma from "../lib/db.js";
+
+type BackgroundRuntimeLeaseName =
+  PrismaLeaseName | "SHOP_REMOVAL_RECONCILIATION" | "SHOP_REMOVAL_DISPATCH";
 
 export const LEASE_DURATION_MS = 120_000;
 export const LEASE_HEARTBEAT_MS = 30_000;
@@ -28,10 +31,14 @@ export class BackgroundRuntimeLeaseService {
 
   async tryAcquire(
     name: BackgroundRuntimeLeaseName,
+    cadenceSeconds?: number,
   ): Promise<BackgroundLeaseHandle | null> {
-    const rows = await this.database.$queryRaw<LeaseRow[]>(Prisma.sql`
-      WITH runtime_config AS (
-        SELECT CASE ${name}::"BackgroundRuntimeLeaseName"
+    const cadence =
+      name === "SHOP_REMOVAL_DISPATCH"
+        ? Prisma.sql`0`
+        : name === "SHOP_REMOVAL_RECONCILIATION"
+          ? Prisma.sql`${cadenceSeconds ?? 3600}::integer`
+          : Prisma.sql`CASE ${name}::"BackgroundRuntimeLeaseName"
           WHEN 'BILLING_RECONCILIATION'::"BackgroundRuntimeLeaseName" THEN "billingReconciliationIntervalSeconds"
           WHEN 'RECOVERY_CAPACITY_REPAIR'::"BackgroundRuntimeLeaseName" THEN "recoveryRepairIntervalSeconds"
           WHEN 'CHECKOUT_RECOVERY_EXPIRY'::"BackgroundRuntimeLeaseName" THEN 3600
@@ -41,7 +48,10 @@ export class BackgroundRuntimeLeaseService {
           WHEN 'MERCHANT_KNOWLEDGE_UPLOAD_CLEANUP'::"BackgroundRuntimeLeaseName" THEN 3600
           WHEN 'MERCHANT_KNOWLEDGE_ENTITLEMENT_RECONCILIATION'::"BackgroundRuntimeLeaseName" THEN 300
           WHEN 'WOO_COUPON_SYNC_DISPATCH'::"BackgroundRuntimeLeaseName" THEN 60
-        END AS "cadenceSeconds"
+        END`;
+    const rows = await this.database.$queryRaw<LeaseRow[]>(Prisma.sql`
+      WITH runtime_config AS (
+        SELECT ${cadence} AS "cadenceSeconds"
         FROM "public"."BackgroundRuntimeConfig"
         WHERE "id" = 'default'
       )
@@ -103,10 +113,11 @@ export class BackgroundRuntimeLeaseService {
   async runWithLease<T>(
     name: BackgroundRuntimeLeaseName,
     work: (handle: BackgroundLeaseHandle) => Promise<T>,
+    cadenceSeconds?: number,
   ): Promise<
     { kind: "skipped" } | { kind: "completed"; value: T; leaseLost: boolean }
   > {
-    const handle = await this.tryAcquire(name);
+    const handle = await this.tryAcquire(name, cadenceSeconds);
     if (!handle) return { kind: "skipped" };
     let leaseLost = false;
     let closed = false;

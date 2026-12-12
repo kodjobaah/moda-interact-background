@@ -7,13 +7,24 @@ import { resolveDeploymentEnvironmentName } from "./deployment-environment.js";
 
 import prisma from "../lib/db.js";
 
-export type BackgroundRuntimeConfigSnapshot = BackgroundRuntimeConfig;
+export type BackgroundRuntimeConfigSnapshot = BackgroundRuntimeConfig & {
+  shopRemovalPolicy?: Readonly<{
+    removalDelaySeconds: number;
+    schedulerIntervalMinutes: number;
+  }>;
+};
 export type RuntimeConfigListener = (
   current: BackgroundRuntimeConfigSnapshot,
   previous: BackgroundRuntimeConfigSnapshot | null,
 ) => void | Promise<void>;
 
-type ConfigDatabase = Pick<PrismaClient, "backgroundRuntimeConfig">;
+type ConfigDatabase = Pick<PrismaClient, "backgroundRuntimeConfig"> &
+  Partial<Pick<PrismaClient, "shopRemovalPolicy">>;
+
+export const DEFAULT_SHOP_REMOVAL_POLICY = Object.freeze({
+  removalDelaySeconds: 29 * 24 * 60 * 60,
+  schedulerIntervalMinutes: 60,
+});
 
 const REFRESH_INTERVAL_MS = 5_000;
 const NUMERIC_BOUNDS: Record<string, readonly [number, number]> = {
@@ -360,19 +371,41 @@ export class BackgroundRuntimeConfigService {
     if (this.refreshInFlight) return this.refreshInFlight;
     this.refreshInFlight = (async () => {
       try {
-        const row = await this.database.backgroundRuntimeConfig.findUnique({
-          where: { id: "default" },
-        });
+        const [row, policy] = await Promise.all([
+          this.database.backgroundRuntimeConfig.findUnique({
+            where: { id: "default" },
+          }),
+          this.database.shopRemovalPolicy?.findUnique({
+            where: { id: "default" },
+            select: {
+              removalDelaySeconds: true,
+              schedulerIntervalMinutes: true,
+            },
+          }),
+        ]);
         if (!row) {
           if (startup || !this.snapshot)
             throw new Error("Background runtime configuration is missing.");
           throw new Error("Background runtime configuration is missing.");
         }
         const next = validateConfig(row);
+        const shopRemovalPolicy = Object.freeze(
+          policy ?? DEFAULT_SHOP_REMOVAL_POLICY,
+        );
         const previous = this.snapshot;
-        if (!previous || next.version > previous.version) {
-          this.snapshot = next;
-          if (previous) await this.notify(next, previous);
+        if (
+          !previous ||
+          next.version > previous.version ||
+          shopRemovalPolicy.schedulerIntervalMinutes !==
+            previous.shopRemovalPolicy?.schedulerIntervalMinutes ||
+          shopRemovalPolicy.removalDelaySeconds !==
+            previous.shopRemovalPolicy?.removalDelaySeconds
+        ) {
+          const config =
+            previous && previous.version >= next.version ? previous : next;
+          const snapshot = Object.freeze({ ...config, shopRemovalPolicy });
+          this.snapshot = snapshot;
+          if (previous) await this.notify(snapshot, previous);
         }
         return this.current();
       } catch (error) {
