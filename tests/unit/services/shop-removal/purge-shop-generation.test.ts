@@ -52,7 +52,11 @@ function setup() {
     );
   }
   const tx = {
-    $queryRaw: vi.fn(),
+    $queryRaw: vi.fn(async (query: TemplateStringsArray) =>
+      query.join("").includes("purge_shop_immutable_history")
+        ? [{ purged: true }]
+        : [],
+    ),
     shopRemoval: {
       findUniqueOrThrow: vi.fn().mockResolvedValue({
         activeShopId: "shop-A",
@@ -188,6 +192,22 @@ describe("shop purge executor", () => {
     });
     expect(test.steps).toHaveLength(0);
     expect([...sharedObject]).toEqual(["shop-B"]);
+  });
+
+  it("stops before deleting operational children if the database rejects the history claim", async () => {
+    const test = setup();
+    const rejected = new Error(
+      "Shop removal history requires a current authenticated claim",
+    );
+    test.tx.$queryRaw.mockImplementation(async (query) => {
+      if (query.join("").includes("purge_shop_immutable_history"))
+        throw rejected;
+      return [];
+    });
+    await expect(test.run()).rejects.toBe(rejected);
+    expect(test.operations.purgeChildren).not.toHaveBeenCalled();
+    expect(test.operations.removeExternal).not.toHaveBeenCalled();
+    expect(test.tx.shop.delete).not.toHaveBeenCalled();
   });
 
   it("stops before finalizing when another attempt takes ownership", async () => {

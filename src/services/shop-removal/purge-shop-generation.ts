@@ -11,6 +11,7 @@ import {
   readCleanupLocator,
   type CleanupLocator,
 } from "./cleanup-steps.js";
+import { purgeShopImmutableHistory } from "./immutable-history.js";
 
 export type ShopPurgeScope = Readonly<{
   shopId: string;
@@ -201,6 +202,7 @@ export function createShopPurgeExecutor(
           where: { id: where.shopRemovalId },
           data: { remainingLifetimeCredits },
         });
+        await purgeShopImmutableHistory(tx, claim);
         await operations.purgeChildren(tx, state.scope, claim);
         await operations.verifyChildrenAbsent(tx, state.scope);
         await tx.shopRemovalCleanupStep.create({

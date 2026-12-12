@@ -5,7 +5,10 @@ import {
   ShopRemovalOwnershipLost,
   shopRemovalRetryDelayMs,
 } from "../../../../src/services/shop-removal/claims.js";
-import { shopRemovalJobId } from "../../../../src/services/shop-removal/contracts.js";
+import {
+  SHOP_REMOVAL_LEASE_MS,
+  shopRemovalJobId,
+} from "../../../../src/services/shop-removal/contracts.js";
 import {
   dispatchShopRemovals,
   getShopRemovalHealth,
@@ -53,13 +56,18 @@ function setup() {
       ),
     },
   };
+  const transaction = vi.fn(
+    (work: (db: typeof tx) => unknown, _options?: { timeout: number }) =>
+      work(tx),
+  );
   const repository = new ShopRemovalClaims({
-    $transaction: (work: (db: typeof tx) => unknown) => work(tx),
+    $transaction: transaction,
   } as unknown as Pick<PrismaClient, "$transaction">);
   return {
     data,
     events,
     repository,
+    transaction,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
     },
@@ -67,6 +75,17 @@ function setup() {
 }
 
 describe("shop removal claims", () => {
+  it("gives owned purge work more than Prisma's default timeout and less than the lease", async () => {
+    const { repository, transaction } = setup();
+    const claim = (await repository.claim(JOB))!;
+    const work = vi.fn(async () => "done");
+
+    await expect(repository.withOwnership(claim, work)).resolves.toBe("done");
+    const timeout = transaction.mock.lastCall?.[1]?.timeout ?? 0;
+    expect(timeout).toBeGreaterThan(5_000);
+    expect(timeout).toBeLessThan(SHOP_REMOVAL_LEASE_MS);
+  });
+
   it("requires the recorded redact, due time, and current installation generation", async () => {
     const { data, repository } = setup();
     data.redactReceivedAt = null;

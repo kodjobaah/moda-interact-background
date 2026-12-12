@@ -9,6 +9,10 @@ import {
 
 type RemovalDatabase = Pick<PrismaClient, "$transaction">;
 
+// Inventory, tenant-scoped deletes, and their verification commit together.
+// Allow more time than Prisma's default while keeping the lock below the lease.
+const SHOP_REMOVAL_OWNED_TRANSACTION_TIMEOUT_MS = 30_000;
+
 export class ShopRemovalOwnershipLost extends Error {
   constructor() {
     super("Shop removal claim is no longer owned by this attempt.");
@@ -90,24 +94,27 @@ export class ShopRemovalClaims {
     claim: ShopRemovalClaim,
     work: (tx: Prisma.TransactionClient, now: Date) => Promise<T>,
   ): Promise<T> {
-    return this.database.$transaction(async (tx) => {
-      const { row, now } = await this.lockAndRead(
-        tx,
-        claim,
-        claim.shopifyShopId,
-      );
-      if (
-        !row ||
-        row.status !== "REMOVING" ||
-        row.installationGeneration !== claim.installationGeneration ||
-        row.removalAttemptId !== claim.removalAttemptId ||
-        !row.removalLeaseExpiresAt ||
-        row.removalLeaseExpiresAt <= now
-      )
-        throw new ShopRemovalOwnershipLost();
+    return this.database.$transaction(
+      async (tx) => {
+        const { row, now } = await this.lockAndRead(
+          tx,
+          claim,
+          claim.shopifyShopId,
+        );
+        if (
+          !row ||
+          row.status !== "REMOVING" ||
+          row.installationGeneration !== claim.installationGeneration ||
+          row.removalAttemptId !== claim.removalAttemptId ||
+          !row.removalLeaseExpiresAt ||
+          row.removalLeaseExpiresAt <= now
+        )
+          throw new ShopRemovalOwnershipLost();
 
-      return work(tx, now);
-    });
+        return work(tx, now);
+      },
+      { timeout: SHOP_REMOVAL_OWNED_TRANSACTION_TIMEOUT_MS },
+    );
   }
 
   async renew(claim: ShopRemovalClaim): Promise<void> {
