@@ -56,6 +56,22 @@ describe("canonical recovery consent merchant notice formatter", () => {
     );
   });
 
+  it("explains the missing Shopify phone without including customer details", () => {
+    expect(
+      formatRecoveryConsentMerchantNotice({
+        ...first,
+        reason: "SHOPIFY_CHECKOUT_PHONE_MISSING",
+        context: { customerName: "Ada", customerEmail: "ada@example.test" },
+      }),
+    ).toBe(
+      [
+        "Checkout recovery skipped",
+        "Shopify returned no usable phone number for this checkout.",
+        "No WhatsApp recovery message was sent.",
+      ].join("\n"),
+    );
+  });
+
   it("formats the fixed heading, optional context, reason and operation in exact order", () => {
     const input: RecoveryConsentNoticeInput = {
       ...first,

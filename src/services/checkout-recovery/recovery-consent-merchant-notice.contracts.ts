@@ -2,6 +2,7 @@
 export type RecoveryConsentNoticePlatform = "SHOPIFY" | "WOOCOMMERCE";
 export type RecoveryConsentNoticeReason =
   | "NO_VERIFIED_OPT_IN"
+  | "SHOPIFY_CHECKOUT_PHONE_MISSING"
   | "RECIPIENT_UNVERIFIED"
   | "RECIPIENT_AMBIGUOUS"
   | "VERIFICATION_UNAVAILABLE";

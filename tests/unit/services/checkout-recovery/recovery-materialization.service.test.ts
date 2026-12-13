@@ -34,7 +34,7 @@ const checkout: NormalizedAbandonedCheckout = {
   completedAt: null,
   shopifyPlus: false,
   consentReceiptAttribute: { kind: "MISSING" },
-  billingPhone: null,
+  billingPhone: "+12025550125",
   shippingPhone: null,
   currencyCode: "GBP",
   totalPrice: "42.00",
@@ -155,6 +155,9 @@ function createHarness(
       return "15551234567" as string | null;
     }),
   };
+  const merchantNotices = {
+    notify: vi.fn(async () => "created" as const),
+  };
   const initiate = vi.fn(async () => {
     order.push("initiate");
   });
@@ -172,6 +175,7 @@ function createHarness(
     snapshotBuilder,
     recipientResolver,
     consentReceipt,
+    merchantNotices,
     ...(options.continueProgress ? { continueInitialOutreach } : {}),
     initiate,
   });
@@ -188,6 +192,7 @@ function createHarness(
     snapshotBuilder,
     recipientResolver,
     consentReceipt,
+    merchantNotices,
     initiate,
   };
 }
@@ -470,6 +475,31 @@ describe("RecoveryMaterializationService", () => {
     },
   );
 
+  it.each([null, "invalid"])(
+    "discards a Shopify checkout with no usable phone (%s) even when Moda has a stored number",
+    async (billingPhone) => {
+      const harness = createHarness({
+        lookupOutcome: { kind: "found", checkout: { ...checkout, billingPhone } },
+      });
+
+      await expect(harness.service.materialize(candidate)).resolves.toEqual({
+        outcome: "discarded-no-shopify-phone",
+        checkoutToken: candidate.checkoutToken,
+      });
+      expect(harness.merchantNotices.notify).toHaveBeenCalledExactlyOnceWith({
+        shopId: candidate.shopId,
+        platform: "SHOPIFY",
+        checkoutToken: candidate.checkoutToken,
+        reason: "SHOPIFY_CHECKOUT_PHONE_MISSING",
+        blockedOperation: "CREATE_FIRST_RECOVERY",
+      });
+      expect(harness.snapshotBuilder.build).not.toHaveBeenCalled();
+      expect(harness.consentReceipt.materialize).not.toHaveBeenCalled();
+      expect(storedPhone).not.toHaveBeenCalled();
+      expect(harness.initiate).not.toHaveBeenCalled();
+    },
+  );
+
   it("defers a missing recipient without initiating recovery", async () => {
     const harness = createHarness();
     storedPhone.mockResolvedValueOnce(null);
@@ -490,6 +520,7 @@ describe("RecoveryMaterializationService", () => {
       "Abandoned checkout provider error while materializing candidate: Shopify unavailable",
     );
     expect(harness.snapshotBuilder.build).not.toHaveBeenCalled();
+    expect(harness.merchantNotices.notify).not.toHaveBeenCalled();
     expect(harness.initiate).not.toHaveBeenCalled();
   });
 

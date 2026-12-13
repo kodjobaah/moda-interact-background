@@ -9,6 +9,8 @@ import type {
 const reasonCopy: Record<RecoveryConsentNoticeReason, string> = {
   NO_VERIFIED_OPT_IN:
     "Verified WhatsApp marketing permission is not available for this customer.",
+  SHOPIFY_CHECKOUT_PHONE_MISSING:
+    "Shopify returned no usable phone number for this checkout.",
   RECIPIENT_UNVERIFIED:
     "Moda could not verify the exact customer and WhatsApp recipient for this checkout.",
   RECIPIENT_AMBIGUOUS:
@@ -209,6 +211,13 @@ export function formatRecoveryConsentMerchantNotice(
   input: RecoveryConsentNoticeInput,
 ): string {
   validateRecoveryConsentNoticeInput(input);
+  if (input.reason === "SHOPIFY_CHECKOUT_PHONE_MISSING") {
+    return [
+      "Checkout recovery skipped",
+      reasonCopy[input.reason],
+      "No WhatsApp recovery message was sent.",
+    ].join("\n");
+  }
   const context = input.context;
   const optional: string[] = [];
   const name = nameLine(context?.customerName, input.checkoutToken);

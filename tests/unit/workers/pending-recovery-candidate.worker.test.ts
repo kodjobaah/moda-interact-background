@@ -275,34 +275,41 @@ describe("pending recovery candidate worker", () => {
     hoisted.deferMarketing.mockReset();
   });
 
-  it("cleans up an inactive matured candidate in finally", async () => {
-    const job = {
-      name: EVALUATE_PENDING_RECOVERY_JOB,
-      id: "job-1",
-      data: { shopId: "shop_1", checkoutToken: "checkout_1" },
-      attemptsMade: 0,
-      failedReason: "",
-    };
+  it.each(["discarded-shop-unavailable", "discarded-no-shopify-phone"])(
+    "cleans up a matured candidate with outcome %s",
+    async (outcome) => {
+      hoisted.materialize.mockResolvedValueOnce({
+        outcome,
+        checkoutToken: "checkout_1",
+      });
+      const job = {
+        name: EVALUATE_PENDING_RECOVERY_JOB,
+        id: "job-1",
+        data: { shopId: "shop_1", checkoutToken: "checkout_1" },
+        attemptsMade: 0,
+        failedReason: "",
+      };
 
-    await hoisted.processor?.(job);
+      await hoisted.processor?.(job);
 
-    expect(hoisted.materialize).toHaveBeenCalledWith(job.data, {
-      jobId: job.id,
-      retrySuppressionAdmission: false,
-    });
-    expect(hoisted.cleanup).toHaveBeenCalledWith(job.data, job.id);
-    expect(hoisted.records).toContainEqual(
-      expect.objectContaining({
-        event: "recovery.pending_candidate.materialization_completed",
-        data: expect.objectContaining({
-          shopId: "shop_1",
-          jobId: job.id,
-          outcome: "discarded-shop-unavailable",
-          candidateIndexCleanup: "completed",
+      expect(hoisted.materialize).toHaveBeenCalledWith(job.data, {
+        jobId: job.id,
+        retrySuppressionAdmission: false,
+      });
+      expect(hoisted.cleanup).toHaveBeenCalledWith(job.data, job.id);
+      expect(hoisted.records).toContainEqual(
+        expect.objectContaining({
+          event: "recovery.pending_candidate.materialization_completed",
+          data: expect.objectContaining({
+            shopId: "shop_1",
+            jobId: job.id,
+            outcome,
+            candidateIndexCleanup: "completed",
+          }),
         }),
-      }),
-    );
-  });
+      );
+    },
+  );
 
   it.each(["discarded-not-found", "deferred-lookup-unavailable"])(
     "defers Shopify %s without cleanup or consuming normal error attempts",
@@ -575,6 +582,7 @@ describe("pending recovery candidate worker", () => {
       totalPrice: "42.00",
       abandonedCheckoutUrl: "https://checkout/current",
       consentReceiptAttribute: { kind: "MISSING" as const },
+      billingPhone: "+12025550125",
       customer: {
         shopifyCustomerId: null,
         phone: "15551234567",

@@ -26,7 +26,12 @@ import {
   shopifyCheckoutConsentMaterializationService,
   type ShopifyCheckoutConsentMaterialization,
 } from "../shopify-checkout-consent-materialization.service.js";
-import { selectStoredShopifyCheckoutPhone } from "../shopify-whatsapp-consent/phone-resolution.js";
+import {
+  collectShopifyCheckoutPhones,
+  selectStoredShopifyCheckoutPhone,
+} from "../shopify-whatsapp-consent/phone-resolution.js";
+import type { RecoveryConsentMerchantNotifier } from "./recovery-consent-merchant-notice.contracts.js";
+import { recoveryConsentMerchantNoticeService } from "./recovery-consent-merchant-notice.service.js";
 
 export type MaturedCandidateMaterializationResult =
   | { outcome: "recovery-created"; checkoutToken: string; recoveryId?: string }
@@ -57,6 +62,7 @@ export type MaturedCandidateMaterializationResult =
       reason: string;
     }
   | { outcome: "deferred-no-recipient"; checkoutToken: string }
+  | { outcome: "discarded-no-shopify-phone"; checkoutToken: string }
   | { outcome: "discarded-admission-denied"; checkoutToken: string }
   | { outcome: "no-op-existing"; checkoutToken: string; status: string }
   | { outcome: "discarded-terminal"; checkoutToken: string; status: string }
@@ -115,6 +121,7 @@ type RecoveryMaterializationDependencies = {
     recipient: string,
     customerId?: string,
   ) => Promise<unknown>;
+  merchantNotices?: RecoveryConsentMerchantNotifier;
   noticeMissingRecipient?: (
     shopId: string,
     checkoutToken: string,
@@ -285,6 +292,24 @@ export class RecoveryMaterializationService {
         if (checkout.completedAt != null) {
           return {
             outcome: "discarded-not-recoverable",
+            checkoutToken: candidate.checkoutToken,
+          } as const;
+        }
+
+        if (collectShopifyCheckoutPhones(checkout).valid.length === 0) {
+          await (
+            this.dependencies.merchantNotices ?? recoveryConsentMerchantNoticeService
+          ).notify({
+            shopId: candidate.shopId,
+            platform: "SHOPIFY",
+            checkoutToken: candidate.checkoutToken,
+            reason: "SHOPIFY_CHECKOUT_PHONE_MISSING",
+            blockedOperation: existing
+              ? "SEND_INITIAL_RECOVERY"
+              : "CREATE_FIRST_RECOVERY",
+          });
+          return {
+            outcome: "discarded-no-shopify-phone",
             checkoutToken: candidate.checkoutToken,
           } as const;
         }
