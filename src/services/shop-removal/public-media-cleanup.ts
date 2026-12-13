@@ -16,7 +16,7 @@ function strings(value: unknown): string[] {
 
 export function publicMediaKeyOwner(
   key: string,
-  scope: ShopPurgeScope,
+  scope: Pick<ShopPurgeScope, "shopId" | "domain">,
 ): string | null {
   const parts = key.split("/");
   const tenantHash = createHash("sha256").update(scope.shopId).digest("hex");
@@ -75,23 +75,37 @@ export function publicMediaKeyOwner(
 }
 
 export async function inventoryPublicMedia(
-  tx: Prisma.TransactionClient,
-  scope: ShopPurgeScope,
+  tx: Pick<
+    Prisma.TransactionClient,
+    | "shopBrand"
+    | "conversationMessage"
+    | "conversationDeliveryPart"
+    | "commerceConversationProductContext"
+    | "recoveryOutreachAttempt"
+  >,
+  scope: Pick<ShopPurgeScope, "shopId" | "domain">,
   config: PublicMediaConfiguration,
+  customerScope?: {
+    recovery: Prisma.CheckoutRecoveryWhereInput;
+    conversation: Prisma.ConversationWhereInput;
+  },
 ): Promise<CleanupLocator[]> {
   const where = { shopId: scope.shopId };
-  const conversation = ownedConversations(scope.shopId);
+  const conversation =
+    customerScope?.conversation ?? ownedConversations(scope.shopId);
   const [brand, presentations, parts, productContexts, attempts] =
     await Promise.all([
-      tx.shopBrand.findUnique({
-        where,
-        select: {
-          logoUrl: true,
-          squareLogoUrl: true,
-          coverImageUrl: true,
-          whatsAppMedia: true,
-        },
-      }),
+      customerScope
+        ? null
+        : tx.shopBrand.findUnique({
+            where,
+            select: {
+              logoUrl: true,
+              squareLogoUrl: true,
+              coverImageUrl: true,
+              whatsAppMedia: true,
+            },
+          }),
       tx.conversationMessage.findMany({
         where: { conversation },
         select: { outboundPresentation: true },
@@ -101,11 +115,11 @@ export async function inventoryPublicMedia(
         select: { payload: true, sourceIdentity: true },
       }),
       tx.commerceConversationProductContext.findMany({
-        where,
+        where: { ...where, ...(customerScope ? { conversation } : {}) },
         select: { references: true },
       }),
       tx.recoveryOutreachAttempt.findMany({
-        where: { checkoutRecovery: where },
+        where: { checkoutRecovery: customerScope?.recovery ?? where },
         select: { id: true, offerSnapshot: true },
       }),
     ]);

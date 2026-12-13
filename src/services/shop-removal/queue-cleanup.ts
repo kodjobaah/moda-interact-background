@@ -7,11 +7,20 @@ import { queuePayloadDigest } from "./external-cleanup.js";
 import type { ShopPurgeScope } from "./purge-shop-generation.js";
 
 export async function inventoryShopQueueJobs(
-  tx: Prisma.TransactionClient,
-  scope: ShopPurgeScope,
+  tx: Pick<
+    Prisma.TransactionClient,
+    "checkoutRecovery" | "recoveryOutreachAttempt" | "conversation"
+  >,
+  scope: Pick<ShopPurgeScope, "shopId" | "domain">,
   queues: ReadonlyMap<string, Pick<Queue, "getJobs">>,
+  customerScope?: {
+    recovery: Prisma.CheckoutRecoveryWhereInput;
+    conversation: Prisma.ConversationWhereInput;
+    checkoutTokens: readonly string[];
+    customerId: string;
+  },
 ): Promise<CleanupLocator[]> {
-  const where = { shopId: scope.shopId };
+  const where = customerScope?.recovery ?? { shopId: scope.shopId };
   const [recoveries, attempts, conversations] = await Promise.all([
     tx.checkoutRecovery.findMany({ where, select: { id: true } }),
     tx.recoveryOutreachAttempt.findMany({
@@ -19,13 +28,14 @@ export async function inventoryShopQueueJobs(
       select: { id: true },
     }),
     tx.conversation.findMany({
-      where: ownedConversations(scope.shopId),
+      where: customerScope?.conversation ?? ownedConversations(scope.shopId),
       select: { id: true },
     }),
   ]);
   const recoveriesById = new Set(recoveries.map(({ id }) => id));
   const attemptsById = new Set(attempts.map(({ id }) => id));
   const conversationsById = new Set(conversations.map(({ id }) => id));
+  const checkoutTokens = new Set(customerScope?.checkoutTokens);
   const locators: CleanupLocator[] = [];
   const pageSize = 200;
   const states: JobType[] = [
@@ -55,15 +65,24 @@ export async function inventoryShopQueueJobs(
         if (data.shopDomain !== undefined && data.shopDomain !== scope.domain)
           continue;
 
-        const ownsJob =
-          data.shopId === scope.shopId ||
-          data.shopDomain === scope.domain ||
+        const shopMatches =
+          data.shopId === scope.shopId || data.shopDomain === scope.domain;
+        const linkedEntity =
           (typeof data.checkoutRecoveryId === "string" &&
             recoveriesById.has(data.checkoutRecoveryId)) ||
+          (typeof data.recoveryId === "string" &&
+            recoveriesById.has(data.recoveryId)) ||
           (typeof data.outreachAttemptId === "string" &&
             attemptsById.has(data.outreachAttemptId)) ||
           (typeof data.conversationId === "string" &&
             conversationsById.has(data.conversationId));
+        const ownsJob = customerScope
+          ? linkedEntity ||
+            (shopMatches &&
+              (data.customerId === customerScope.customerId ||
+                (typeof data.checkoutToken === "string" &&
+                  checkoutTokens.has(data.checkoutToken))))
+          : shopMatches || linkedEntity;
         if (!ownsJob) continue;
         if (!job.id || (await job.getState()) === "active") {
           throw new ShopPurgeBlocked("PURGE_EXTERNAL_NOT_VERIFIED");

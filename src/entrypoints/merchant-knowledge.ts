@@ -7,6 +7,7 @@ import prisma from "../lib/db.js";
 import { startQueuePerformanceTelemetry } from "../observability/queue-performance.js";
 import { backgroundRuntimeConfigService } from "../runtime/background-runtime-config.js";
 import { backgroundRuntimeLeaseService } from "../runtime/background-runtime-lease.js";
+import { startCustomerErasureRuntime } from "../runtime/customer-erasure.js";
 import { startShopRemovalRuntime } from "../runtime/shop-removal.js";
 import { startDynamicLeasedScheduler } from "../runtime/dynamic-leased-scheduler.js";
 import { createMerchantKnowledgeWorker } from "../workers/merchant-knowledge.worker.js";
@@ -125,13 +126,14 @@ void startReadyWorkerProcess({
     const shopRemovalRuntime = await startShopRemovalRuntime(logger, {
       enablePurge: process.env.SHOP_REMOVAL_PURGE_ENABLED === "true",
     });
+    const customerErasureRuntime = startCustomerErasureRuntime(logger);
     const closeQueuePerformanceTelemetry = startQueuePerformanceTelemetry({
       connection: connectionRedis,
       queueNames: ["merchant-knowledge"],
     });
 
     return {
-      workers: [worker, shopRemovalRuntime],
+      workers: [worker, shopRemovalRuntime, customerErasureRuntime],
       closeResources: [
         ...closeMerchantKnowledgeResources,
         stopPendingReconciliation,

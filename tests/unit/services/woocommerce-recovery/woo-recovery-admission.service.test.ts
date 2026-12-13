@@ -142,6 +142,7 @@ function fixtures() {
     return args;
   });
   const queryRaw = vi.fn(async () => fence);
+  let erasurePending = false;
   const db = {
     shop: {
       findUnique: vi.fn(async () => ({
@@ -174,7 +175,19 @@ function fixtures() {
       run({
         checkoutRecovery: { findFirst, create, update },
         checkoutRecoveryStatusHistory: { create: historyCreate },
-        $queryRaw: queryRaw,
+        $queryRaw: (sql: unknown, ...values: unknown[]) => {
+          if (
+            Array.isArray(sql) &&
+            sql.join("").includes("lock_customer_erasure_shop")
+          )
+            return Promise.resolve([{ locked: true }]);
+          if (
+            Array.isArray(sql) &&
+            sql.join("").includes('commerce."CustomerErasure"')
+          )
+            return Promise.resolve([{ blocked: erasurePending }]);
+          return Reflect.apply(queryRaw, undefined, [sql, ...values]);
+        },
       }),
     ),
   };
@@ -250,6 +263,9 @@ function fixtures() {
   });
   return {
     service,
+    markErasurePending: () => {
+      erasurePending = true;
+    },
     db,
     rows,
     created,
@@ -281,6 +297,16 @@ function fixtures() {
 }
 
 describe("ARCH-048-BACKGROUND-003 Woo first-recovery admission", () => {
+  it("blocks a new recovery while erasure is pending", async () => {
+    const f = fixtures();
+    f.markErasurePending();
+    expect(await f.service.evaluateMatured(candidate())).toEqual({
+      kind: "denied",
+      reason: "CUSTOMER_ERASURE_PENDING",
+    });
+    expect(f.created).toHaveLength(0);
+  });
+
   it("inserts exactly one DETECTED recovery plus initial history, with correct tenant/customer/basket; never sends", async () => {
     const f = fixtures();
     expect(

@@ -1,3 +1,4 @@
+import { isRecoveryErasurePending } from "../customer-erasure/recovery-fence.js";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import {
   buildWooRecoveryUrl,
@@ -569,6 +570,17 @@ export class WooRecoveryAdmissionService implements WooRecoveryAdmissionEvaluato
 
           const result: WooAdmissionOutcome = await this.database.$transaction(
             async (tx): Promise<WooAdmissionOutcome> => {
+              if (
+                await isRecoveryErasurePending(
+                  tx,
+                  ref.shopId,
+                  "WOOCOMMERCE",
+                  snapshot.customerId,
+                  installation.id,
+                )
+              )
+                return { kind: "denied", reason: "CUSTOMER_ERASURE_PENDING" };
+
               await tx.$queryRaw(Prisma.sql`
           SELECT "id" FROM "commerce"."CheckoutRecovery"
           WHERE "shopId" = ${ref.shopId} AND "checkoutToken" = ${ref.checkoutToken}

@@ -1,3 +1,4 @@
+import { isRecoveryErasurePending } from "../customer-erasure/recovery-fence.js";
 import { configuredInitialPreparationDeferral } from "../platform-configuration/delivery-continuity.js";
 import { readRecoveryExecutionPolicy } from "../platform-configuration/consumers.js";
 import {
@@ -117,6 +118,7 @@ interface RecoveryInitiationPorts {
   upsertRecovery: (
     event: RecoveryCheckoutSeed,
     generation: number,
+    customerId?: string | null,
   ) => Promise<Recovery | null>;
   resolveRecipient: (event: RecoveryCheckoutSeed) => string;
   markRecoveryCapacityBlocked: (recoveryId: string) => Promise<unknown>;
@@ -433,30 +435,47 @@ export class RecoveryInitiationService {
     }
   }
 
-  async upsertRecovery(event: RecoveryCheckoutSeed, generation = 1) {
+  async upsertRecovery(
+    event: RecoveryCheckoutSeed,
+    generation = 1,
+    customerId: string | null = null,
+  ) {
     const shop = await prisma.shop.findUniqueOrThrow({
       where: { domain: event.shop },
       select: { id: true },
     });
     try {
-      return await prisma.checkoutRecovery.create({
-        data: {
-          shopId: shop.id,
-          checkoutToken: event.checkoutToken,
-          cartToken: event.cartToken,
-          status: "DETECTED",
-          generation,
-          currency: event.currency,
-          totalPrice: event.totalPrice !== null ? event.totalPrice : null,
-          checkoutUrl: event.checkoutUrl,
-          lineItems: event.lineItems,
-          detectedAt: new Date(event.detectedAt),
-          lastExternalActivityAt: new Date(
-            event.lastExternalActivityAt ?? event.detectedAt,
-          ),
-          completedAt:
-            event.completedAt !== null ? new Date(event.completedAt) : null,
-        },
+      return await prisma.$transaction(async (tx) => {
+        if (await isRecoveryErasurePending(tx, shop.id, "SHOPIFY", customerId))
+          return null;
+        if (
+          customerId &&
+          !(await tx.customer.findFirst({
+            where: { id: customerId, shopId: shop.id },
+            select: { id: true },
+          }))
+        )
+          return null;
+        return tx.checkoutRecovery.create({
+          data: {
+            shopId: shop.id,
+            ...(customerId ? { customerId } : {}),
+            checkoutToken: event.checkoutToken,
+            cartToken: event.cartToken,
+            status: "DETECTED",
+            generation,
+            currency: event.currency,
+            totalPrice: event.totalPrice !== null ? event.totalPrice : null,
+            checkoutUrl: event.checkoutUrl,
+            lineItems: event.lineItems,
+            detectedAt: new Date(event.detectedAt),
+            lastExternalActivityAt: new Date(
+              event.lastExternalActivityAt ?? event.detectedAt,
+            ),
+            completedAt:
+              event.completedAt !== null ? new Date(event.completedAt) : null,
+          },
+        });
       });
     } catch (error) {
       if (!isUniqueConflict(error)) throw error;
@@ -612,12 +631,12 @@ export class RecoveryInitiationService {
       }
     }
 
-    let recovery = await this.ports!.upsertRecovery(event, generation);
-    if (!recovery) {
-      throw new Error(
-        `Recovery generation was not materialized for ${event.checkoutToken}`,
-      );
-    }
+    let recovery = await this.ports!.upsertRecovery(
+      event,
+      generation,
+      customer?.id ?? previous?.customerId ?? null,
+    );
+    if (!recovery) return null;
 
     if (customer === undefined)
       customer = resolvedCustomerId

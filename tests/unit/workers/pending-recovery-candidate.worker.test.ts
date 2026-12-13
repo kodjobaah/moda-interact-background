@@ -135,6 +135,12 @@ vi.mock("../../../src/lib/db.js", () => ({
     customer: {
       findFirst: vi.fn(async () => ({ id: "customer-1", shopId: "shop_1" })),
     },
+    $transaction: (run: (tx: unknown) => Promise<unknown>) =>
+      run({
+        $queryRaw: vi.fn(async () => [{ blocked: false }]),
+        customer: { findFirst: vi.fn(async () => ({ id: "customer-1" })) },
+        checkoutRecovery: { create: hoisted.createRecovery },
+      }),
     checkoutRecovery: {
       create: hoisted.createRecovery,
       findFirst: hoisted.findLatestRecovery,
@@ -561,8 +567,8 @@ describe("pending recovery candidate worker", () => {
       billing,
       { ensureScheduledInitialFollowUp: vi.fn() } as never,
       {
-        upsertRecovery: (event, generation) =>
-          initiation.upsertRecovery(event, generation),
+        upsertRecovery: (event, generation, customerId) =>
+          initiation.upsertRecovery(event, generation, customerId),
         resolveRecipient: (event) => event.customer.phone ?? "",
         markRecoveryCapacityBlocked: vi.fn(),
       },
