@@ -27,7 +27,7 @@ The executor writes a generation-scoped cleanup plan and settled lifetime balanc
 
 Merchant Knowledge has an exact adapter for the configured bucket and the shop's upload namespace. A still-valid upload link blocks cleanup until expiry. This adapter verifies absence by a successful delete followed by a missing-object response. It does not delete recovery or shared brand media. The Redis adapter covers exact jobs whose payload carries the matching shop ID. It leaves active jobs and jobs owned by another shop alone and confirms the selected job is gone.
 
-The Background entrypoint can start the purge worker with `SHOP_REMOVAL_PURGE_ENABLED=true`. The scheduler and reconciliation run regardless of that setting. Keep the switch off in deployed environments until the disposable database and Redis test passes with the new incident-history migration and the remaining storage and queue ownership paths are verified.
+The Merchant Knowledge worker starts the shop-removal dispatcher, reconciliation scheduler, and purge consumer together. The consumer claims eligible removal requests from the queue.
 
 The public media adapter plans deletion using the shop-specific namespace or a verified attempt ID. A surviving exact object key in a brand record, delivery part, message, conversation product context or outreach offer causes the object to be retained. Identity is established by the storage key, independent of the underlying image bytes or customer phone number. The queue adapter uses the authenticated shop identity or an exact persisted recovery, attempt or conversation ID. Active or changed jobs block verified removal.
 

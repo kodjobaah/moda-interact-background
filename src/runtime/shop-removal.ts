@@ -8,7 +8,6 @@ import { connectionRedis } from "../lib/redis.js";
 import { ShopRemovalClaims } from "../services/shop-removal/claims.js";
 import {
   SHOP_REMOVAL_QUEUE,
-  type ShopRemovalExecutor,
   type ShopRemovalJob,
 } from "../services/shop-removal/contracts.js";
 import {
@@ -33,10 +32,7 @@ import { backgroundRuntimeLeaseService } from "./background-runtime-lease.js";
 import { startDynamicLeasedScheduler } from "./dynamic-leased-scheduler.js";
 
 const DISPATCH_INTERVAL_MS = 60_000;
-export async function startShopRemovalRuntime(
-  logger: StructuredLogger,
-  options: { enablePurge: boolean; execute?: ShopRemovalExecutor },
-) {
+export async function startShopRemovalRuntime(logger: StructuredLogger) {
   const dispatchConnection = connectionRedis.duplicate({
     enableOfflineQueue: false,
     maxRetriesPerRequest: 0,
@@ -85,66 +81,56 @@ export async function startShopRemovalRuntime(
   });
 
   const cleanupQueues = new Map<string, Queue>();
-  if (options.enablePurge && !options.execute) {
-    const names = new Set([
-      ...CONTROLLED_QUEUE_DEFINITIONS.map(([name]) => name),
-      SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.SHOPIFY_DISCOUNT_SYNC.queueName,
-      MERCHANT_KNOWLEDGE_QUEUE_NAME,
-    ]);
-    for (const name of names) {
-      const cleanupQueue = new Queue(name, { connection: dispatchConnection });
-      cleanupQueue.on("error", () =>
-        logger.warn("shop_removal.cleanup_queue.unavailable", { queue: name }),
-      );
-      cleanupQueues.set(name, cleanupQueue);
-    }
-  }
-  const execute =
-    options.execute ??
-    createShopPurgeExecutor(
-      createShopPurgeOperations({
-        db: prisma,
-        queues: cleanupQueues,
-        async openStorage() {
-          const [config, publicMedia] = await Promise.all([
-            readR2Configuration(),
-            readShopBrandPublicMediaConfiguration(),
-          ]);
-          const client = new S3Client({
-            endpoint: config.endpoint,
-            region: "auto",
-            forcePathStyle: true,
-            credentials: {
-              accessKeyId: config.accessKeyId,
-              secretAccessKey: config.secretAccessKey,
-            },
-          });
-          return {
-            bucket: config.bucket,
-            environment: resolveDeploymentEnvironmentName(),
-            publicMedia,
-            client,
-            close: () => client.destroy(),
-          };
-        },
-      }),
+  const names = new Set([
+    ...CONTROLLED_QUEUE_DEFINITIONS.map(([name]) => name),
+    SHOPIFY_WEBHOOK_QUEUE_CONTRACTS.SHOPIFY_DISCOUNT_SYNC.queueName,
+    MERCHANT_KNOWLEDGE_QUEUE_NAME,
+  ]);
+  for (const name of names) {
+    const cleanupQueue = new Queue(name, { connection: dispatchConnection });
+    cleanupQueue.on("error", () =>
+      logger.warn("shop_removal.cleanup_queue.unavailable", { queue: name }),
     );
-  const worker =
-    options.enablePurge &&
-    createShopRemovalWorker({
-      connection: connectionRedis,
-      claims: new ShopRemovalClaims(prisma),
-      execute,
-      onError: () => logger.warn("shop_removal.worker.failed"),
-    });
+    cleanupQueues.set(name, cleanupQueue);
+  }
+  const execute = createShopPurgeExecutor(
+    createShopPurgeOperations({
+      db: prisma,
+      queues: cleanupQueues,
+      async openStorage() {
+        const [config, publicMedia] = await Promise.all([
+          readR2Configuration(),
+          readShopBrandPublicMediaConfiguration(),
+        ]);
+        const client = new S3Client({
+          endpoint: config.endpoint,
+          region: "auto",
+          forcePathStyle: true,
+          credentials: {
+            accessKeyId: config.accessKeyId,
+            secretAccessKey: config.secretAccessKey,
+          },
+        });
+        return {
+          bucket: config.bucket,
+          environment: resolveDeploymentEnvironmentName(),
+          publicMedia,
+          client,
+          close: () => client.destroy(),
+        };
+      },
+    }),
+  );
+  const worker = createShopRemovalWorker({
+    connection: connectionRedis,
+    claims: new ShopRemovalClaims(prisma),
+    execute,
+    onError: () => logger.warn("shop_removal.worker.failed"),
+  });
 
   return {
     async close() {
-      await Promise.all([
-        stopDispatch(),
-        stopReconciliation(),
-        worker ? worker.close() : undefined,
-      ]);
+      await Promise.all([stopDispatch(), stopReconciliation(), worker.close()]);
       try {
         await Promise.all([
           queue.close(),

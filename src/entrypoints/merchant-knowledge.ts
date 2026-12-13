@@ -123,9 +123,7 @@ void startReadyWorkerProcess({
           error,
         }),
     });
-    const shopRemovalRuntime = await startShopRemovalRuntime(logger, {
-      enablePurge: process.env.SHOP_REMOVAL_PURGE_ENABLED === "true",
-    });
+    const shopRemovalRuntime = await startShopRemovalRuntime(logger);
     const customerErasureRuntime = startCustomerErasureRuntime(logger);
     const closeQueuePerformanceTelemetry = startQueuePerformanceTelemetry({
       connection: connectionRedis,
