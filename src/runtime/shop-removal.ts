@@ -54,13 +54,20 @@ export async function startShopRemovalRuntime(logger: StructuredLogger) {
     leaseName: "SHOP_REMOVAL_DISPATCH",
     run: async () => {
       if (dispatchConnection.status !== "ready") {
-        throw new Error("Shop removal queue is unavailable.");
+        logger.warn("shop_removal.dispatch.redis_not_ready", {
+          redisStatus: dispatchConnection.status,
+        });
+        return;
       }
       await dispatchShopRemovals(prisma, (job, wakeupAt) =>
         enqueueShopRemoval(queue, dispatchConnection, job, wakeupAt),
       );
     },
-    onError: () => logger.warn("shop_removal.dispatch.failed"),
+    onError: (error) =>
+      logger.warn("shop_removal.dispatch.failed", {
+        errorName: error instanceof Error ? error.name : "unknown",
+        redisStatus: dispatchConnection.status,
+      }),
   });
   const stopReconciliation = await startDynamicLeasedScheduler({
     ...schedulerOptions,
