@@ -96,6 +96,18 @@ export function createWooRecoveryOutreachService(input: {
           recipient,
           policy,
         }),
+      async setCapacityBlocked(attemptId, blocked) {
+        await prisma.recoveryOutreachAttempt.updateMany({
+          where: {
+            id: attemptId,
+            sequence: 1,
+            sentAt: null,
+            outboundMessageId: null,
+            status: blocked ? "PENDING" : "CAPACITY_BLOCKED",
+          },
+          data: { status: blocked ? "CAPACITY_BLOCKED" : "PENDING" },
+        });
+      },
       async markFailed(attemptId, reason) {
         const updated = await prisma.recoveryOutreachAttempt.updateMany({
           where: {

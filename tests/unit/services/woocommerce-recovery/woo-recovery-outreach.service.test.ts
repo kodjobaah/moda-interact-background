@@ -218,6 +218,11 @@ function makeFixture() {
         return attempt;
       },
       markFailed,
+      setCapacityBlocked: vi.fn(async (_attemptId, blocked) => {
+        if (attempt) {
+          attempt.status = blocked ? "CAPACITY_BLOCKED" : "PENDING";
+        }
+      }),
     },
     consent: {
       evaluateStoredRecipient: consent,
@@ -330,6 +335,22 @@ function sharedLogger(f: ReturnType<typeof makeFixture>) {
 }
 
 describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {
+  it("records credit exhaustion and clears the block when credit can be reserved", async () => {
+    const f = makeFixture();
+    vi.mocked(f.deps.billing.admit).mockResolvedValueOnce({ kind: "blocked", reason: "capacity-exhausted" });
+
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
+      kind: "deferred",
+      reason: "capacity-exhausted",
+    });
+    expect(f.attempt?.status).toBe("CAPACITY_BLOCKED");
+    expect(f.send).not.toHaveBeenCalled();
+
+    await f.service.processInitial("recovery-1");
+    expect(f.deps.attempts.setCapacityBlocked).toHaveBeenLastCalledWith("attempt-1", false);
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
   });

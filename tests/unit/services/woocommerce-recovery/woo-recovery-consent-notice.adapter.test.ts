@@ -76,6 +76,7 @@ const matrix: readonly [
   RecoveryConsentNoticeReason | null,
 ][] = [
   ["CONSENT_NOT_GRANTED", "NO_VERIFIED_OPT_IN"],
+  ["CONSENT_RECIPIENT_NOT_FOUND", "WOO_CHECKOUT_OPT_IN_RECORD_MISSING"],
   ["CONSENT_AMBIGUOUS", "RECIPIENT_AMBIGUOUS"],
   ["RECIPIENT_MISSING", "RECIPIENT_UNVERIFIED"],
   ["RECIPIENT_INVALID", "RECIPIENT_UNVERIFIED"],
@@ -154,6 +155,7 @@ describe("ARCH-046-BACKGROUND-002 Woo first-recovery merchant notices", () => {
     "RECIPIENT_MISSING",
     "RECIPIENT_INVALID",
     "RECIPIENT_IDENTITY_MISMATCH",
+    "CONSENT_RECIPIENT_NOT_FOUND",
     "CONSENT_RECIPIENT_UNVERIFIED",
   ] as const)(
     "never represents unverified contact as an identified customer (%s)",

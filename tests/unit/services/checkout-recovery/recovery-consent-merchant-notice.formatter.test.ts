@@ -108,9 +108,25 @@ describe("canonical recovery consent merchant notice formatter", () => {
       formatRecoveryConsentMerchantNotice(input)
         .replace("Platform: Shopify", "Platform: WooCommerce")
         .replace(
+          reasons.NO_VERIFIED_OPT_IN,
+          "Moda matched the checkout phone number to a customer, but there is no current, verified WhatsApp opt-in for that number. The shopper can opt in using the WhatsApp consent checkbox at checkout.",
+        )
+        .replace(
           "Outcome: No checkout recovery was created, and no WhatsApp recovery message was sent.",
           "Outcome: The initial WhatsApp recovery message was not sent at this check. An existing recovery may remain.",
         ),
+    );
+  });
+
+  it("explains a missing WooCommerce opt-in record without claiming to know the checkbox state", () => {
+    expect(
+      formatRecoveryConsentMerchantNotice({
+        ...first,
+        platform: "WOOCOMMERCE",
+        reason: "WOO_CHECKOUT_OPT_IN_RECORD_MISSING",
+      }),
+    ).toContain(
+      "Reason: Moda found no WhatsApp opt-in record for the phone number entered at checkout. This can happen when a guest leaves the WhatsApp consent checkbox unchecked.",
     );
   });
 

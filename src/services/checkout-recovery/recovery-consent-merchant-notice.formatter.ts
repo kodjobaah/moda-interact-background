@@ -9,6 +9,8 @@ import type {
 const reasonCopy: Record<RecoveryConsentNoticeReason, string> = {
   NO_VERIFIED_OPT_IN:
     "Verified WhatsApp marketing permission is not available for this customer.",
+  WOO_CHECKOUT_OPT_IN_RECORD_MISSING:
+    "Moda found no WhatsApp opt-in record for the phone number entered at checkout. This can happen when a guest leaves the WhatsApp consent checkbox unchecked.",
   SHOPIFY_CHECKOUT_PHONE_MISSING:
     "Shopify returned no usable phone number for this checkout.",
   RECIPIENT_UNVERIFIED:
@@ -27,6 +29,12 @@ const operationCopy: Record<RecoveryConsentBlockedOperation, string> = {
 const platformCopy: Record<RecoveryConsentNoticePlatform, string> = {
   SHOPIFY: "Shopify",
   WOOCOMMERCE: "WooCommerce",
+};
+const wooReasonCopy: Partial<Record<RecoveryConsentNoticeReason, string>> = {
+  NO_VERIFIED_OPT_IN:
+    "Moda matched the checkout phone number to a customer, but there is no current, verified WhatsApp opt-in for that number. The shopper can opt in using the WhatsApp consent checkbox at checkout.",
+  RECIPIENT_UNVERIFIED:
+    "Moda could not verify the checkout phone number and its WhatsApp consent. If the shopper opted in, check that they entered a valid phone number in the checkout.",
 };
 
 /** Validation failures contain field names only, never checkout/customer values. */
@@ -241,6 +249,9 @@ export function formatRecoveryConsentMerchantNotice(
     input.checkoutToken,
   );
   if (reference) optional.push(`Checkout reference: ${reference}`);
+  const reason =
+    (input.platform === "WOOCOMMERCE" && wooReasonCopy[input.reason]) ||
+    reasonCopy[input.reason];
 
   function render() {
     return [
@@ -251,7 +262,7 @@ export function formatRecoveryConsentMerchantNotice(
         : [
             "Customer / checkout details: Not available from the recorded checkout.",
           ]),
-      `Reason: ${reasonCopy[input.reason]}`,
+      `Reason: ${reason}`,
       `Outcome: ${operationCopy[input.blockedOperation]}`,
     ].join("\n");
   }

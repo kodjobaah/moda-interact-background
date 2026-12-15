@@ -700,6 +700,11 @@ describe("ARCH-048-BACKGROUND-003 Woo first-recovery admission", () => {
     [
       { status: "NOT_AUTHORISED", reason: "ACTIVE_RECIPIENT_NOT_FOUND" },
       "denied",
+      "CONSENT_RECIPIENT_NOT_FOUND",
+    ],
+    [
+      { status: "NOT_AUTHORISED", reason: "RECIPIENT_NOT_VERIFIED" },
+      "denied",
       "CONSENT_RECIPIENT_UNVERIFIED",
     ],
     [

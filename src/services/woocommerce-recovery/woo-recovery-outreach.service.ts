@@ -146,6 +146,7 @@ export interface WooOutreachDependencies {
       recipient: string;
       policy: RecoveryPolicySnapshot;
     }): Promise<WooInitialAttempt>;
+    setCapacityBlocked(attemptId: string, blocked: boolean): Promise<void>;
     /** Only a provider-confirmed rejection or pre-permit denial can fail an attempt. */
     markFailed(attemptId: string, reason: string): Promise<void>;
   };
@@ -766,7 +767,18 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
                 dueAtMs: Date.now() + 60_000,
               };
             }
+            if (billing.reason === "capacity-exhausted") {
+              await this.deps.attempts.setCapacityBlocked(attempt.id, true);
+            }
             return this.dispatchOutcome(state, "deferred", billing.reason);
+          }
+          if (attempt.status === "CAPACITY_BLOCKED") {
+            try {
+              await this.deps.attempts.setCapacityBlocked(attempt.id, false);
+            } catch (error) {
+              await this.releaseOrThrow(billing.admission, error, state);
+              throw error;
+            }
           }
 
           // Everything up to the provider's durable final permit is reversible.
