@@ -173,6 +173,7 @@ function fixture(
       }: {
         trigger:
           | "MERCHANT_MODE_NONE"
+          | "OUTREACH_BUDGET_EXHAUSTED"
           | "NO_VERIFIED_PROMOTION"
           | "AI_UNAVAILABLE"
           | "MCP_UNAVAILABLE"
@@ -1596,7 +1597,7 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
         reasonCode: "OUTREACH_EVALUATION_BUDGET_EXHAUSTED",
         retryable: true,
       },
-      "AI_UNAVAILABLE",
+      "OUTREACH_BUDGET_EXHAUSTED",
     ],
     [
       {

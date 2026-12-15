@@ -211,8 +211,8 @@ export class RecoveryOutreachMcpSelectorService {
         (this.input.maxProductDetailReads ?? MAX_PRODUCT_DETAIL_READS)
     ) {
       throw new CommerceHostError(
-        "UNAVAILABLE",
-        true,
+        "BUDGET_EXHAUSTED",
+        false,
         undefined,
         new Error("OUTREACH_PRODUCT_READ_BUDGET_EXHAUSTED"),
       );

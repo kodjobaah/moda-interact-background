@@ -598,7 +598,7 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
     expect(selector.call).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["UNAVAILABLE", "DENIED"])(
+  it.each(["UNAVAILABLE", "DENIED", "BUDGET_EXHAUSTED"])(
     "does not create neutral evidence when exact product access returns %s",
     async (code) => {
       const { graph, selector, requests } = fixture([], {
@@ -610,7 +610,8 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
       const result = (await graph.invoke()).finalDecision;
       expect(result).toMatchObject({
         kind: "FAILURE",
-        retryable: code === "UNAVAILABLE",
+        code,
+        retryable: code !== "DENIED",
       });
       expect(result).not.toHaveProperty("evaluation");
       expect(selector.call).toHaveBeenCalledTimes(1);
@@ -921,7 +922,7 @@ describe("checkout-only ports reject unrelated generic outreach reads", () => {
     const result = (await graph.invoke()).finalDecision;
     expect(result).toMatchObject({
       kind: "FAILURE",
-      reasonCode: "OUTREACH_EVALUATION_INVALID_RESULT",
+      reasonCode: "OUTREACH_EVALUATION_RESULT_TOO_LARGE",
     });
     expect(result).not.toHaveProperty("evaluation");
   });

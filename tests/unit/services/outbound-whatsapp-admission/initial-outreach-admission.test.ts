@@ -66,6 +66,23 @@ function harness() {
 }
 
 describe("initial outreach admission evidence", () => {
+  it("allows template preparation before the recovery conversation exists", async () => {
+    const { service, tx } = harness();
+    tx.conversation.findUnique.mockResolvedValue(null);
+    tx.usageEvent.findUnique.mockResolvedValueOnce(null);
+    await expect(
+      service.inspectInitialOutreachAdmission(scope),
+    ).resolves.toEqual({
+      kind: "absent",
+    });
+    await expect(
+      service.inspectInitialOutreachAdmission(scope),
+    ).resolves.toEqual({
+      kind: "held",
+      reason: "lineage-conflict",
+    });
+  });
+
   it("finds only the original prepared message and canonical usage identity", async () => {
     const { service, tx } = harness();
     await expect(

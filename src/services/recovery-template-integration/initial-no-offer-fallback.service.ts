@@ -32,6 +32,7 @@ import { checkoutImageProduct } from "./checkout-image-product.js";
 
 export type InitialFallbackTrigger =
   | "ENRICHMENT_TOO_LARGE"
+  | "OUTREACH_BUDGET_EXHAUSTED"
   | "MERCHANT_MODE_NONE"
   | "NO_VERIFIED_PROMOTION"
   | "AI_UNAVAILABLE"
@@ -299,7 +300,10 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
       const senderWabaId = await this.senderWaba();
       if (!senderWabaId)
         return { kind: "BLOCKED", reason: "MERCHANT_OR_SENDER_MISMATCH" };
-      const imageProduct = input.lateImageProduct
+      const textOnly =
+        Boolean(input.lateImageProduct) ||
+        input.trigger === "OUTREACH_BUDGET_EXHAUSTED";
+      const imageProduct = textOnly
         ? null
         : checkoutImageProduct(recovery.lineItems);
       const prepared = await this.preparer.prepare({
@@ -310,11 +314,11 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         senderWabaId,
         stage: "INITIAL",
         initialImageFirst: true,
-        ...(!input.outreachEvaluation || input.lateImageProduct
+        ...(!input.outreachEvaluation || textOnly
           ? {
               selection: {
                 kind: "CHECKOUT_SNAPSHOT" as const,
-                ...(input.lateImageProduct && { textOnly: true as const }),
+                ...(textOnly && { textOnly: true as const }),
               },
             }
           : {}),

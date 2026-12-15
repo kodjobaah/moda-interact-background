@@ -360,7 +360,11 @@ export class InitialOutreachOfferSelectionService {
       return {
         result: {
           kind: "FAILURE",
-          code: "UNAVAILABLE",
+          code:
+            result.kind === "FAILURE" &&
+            result.reasonCode === revalidated.reasonCode
+              ? result.code
+              : "UNAVAILABLE",
           reasonCode: revalidated.reasonCode,
           retryable: revalidated.retryable,
         },

@@ -280,6 +280,31 @@ describe("InitialNoOfferFallbackService", () => {
     );
   });
 
+  it("prepares a text reminder from saved basket items when enrichment runs out of reads", async () => {
+    const f = fixture();
+    await expect(
+      f.service.prepare({
+        shopId: "shop-1",
+        recoveryId: "recovery-1",
+        outreachAttemptId: "attempt-1",
+        trigger: "OUTREACH_BUDGET_EXHAUSTED",
+        outreachEvaluation: undefined,
+      }),
+    ).resolves.toMatchObject({
+      kind: "PREPARED",
+      send: { recoveryPromise: { kind: "NO_OFFER" } },
+    });
+    expect(f.preparer.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selection: { kind: "CHECKOUT_SNAPSHOT", textOnly: true },
+        checkoutItems: { shopId: "shop-1", lineItems: f.recovery.lineItems },
+      }),
+    );
+    expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty(
+      "productImage",
+    );
+  });
+
   it("blocks an empty or malformed saved basket before template preparation", async () => {
     const f = fixture();
     f.recovery.lineItems = [];

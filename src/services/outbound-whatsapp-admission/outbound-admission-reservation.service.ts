@@ -210,6 +210,19 @@ export class OutboundAdmissionReservationService {
           where: { checkoutRecoveryId: scope.recoveryId },
           select: { id: true, type: true, shopId: true },
         });
+        const eligible =
+          (attempt.status === "PENDING" ||
+            attempt.status === "CAPACITY_BLOCKED") &&
+          (attempt.checkoutRecovery.status === "DETECTED" ||
+            (retry && attempt.checkoutRecovery.status === "MESSAGE_SENT")) &&
+          !attempt.sentAt &&
+          !attempt.outboundMessageId &&
+          !attempt.followUpDueAt &&
+          !attempt.closedAt;
+        // WooCommerce selects the initial template before creating the conversation.
+        if (!conversation && !retry && eligible && !usage) {
+          return { kind: "absent" };
+        }
         if (
           !conversation ||
           conversation.type !== "RECOVERY" ||
@@ -232,15 +245,6 @@ export class OutboundAdmissionReservationService {
             throw error;
           }
         }
-        const eligible =
-          (attempt.status === "PENDING" ||
-            attempt.status === "CAPACITY_BLOCKED") &&
-          (attempt.checkoutRecovery.status === "DETECTED" ||
-            (retry && attempt.checkoutRecovery.status === "MESSAGE_SENT")) &&
-          !attempt.sentAt &&
-          !attempt.outboundMessageId &&
-          !attempt.followUpDueAt &&
-          !attempt.closedAt;
         const messageId = usage?.sourceId ?? attempt.outboundMessageId;
         if (!messageId) {
           if (!eligible) return conflict;

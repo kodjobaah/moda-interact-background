@@ -454,6 +454,12 @@ export class AutomatedRecoveryTemplateService {
       if (failure.reasonCode === "OUTREACH_DISCOUNT_MODEL_INVALID") {
         return "AI_UNAVAILABLE";
       }
+      if (
+        failure.code === "BUDGET_EXHAUSTED" &&
+        failure.reasonCode === "OUTREACH_EVALUATION_BUDGET_EXHAUSTED"
+      ) {
+        return "OUTREACH_BUDGET_EXHAUSTED";
+      }
       if (!failure.retryable) return null;
       if (
         failure.code === "UNAVAILABLE" &&
@@ -480,10 +486,7 @@ export class AutomatedRecoveryTemplateService {
       }
       if (
         failure.code === "BUDGET_EXHAUSTED" &&
-        [
-          "MODEL_STEP_BUDGET_EXHAUSTED",
-          "OUTREACH_EVALUATION_BUDGET_EXHAUSTED",
-        ].includes(failure.reasonCode)
+        failure.reasonCode === "MODEL_STEP_BUDGET_EXHAUSTED"
       ) {
         return "AI_UNAVAILABLE";
       }
