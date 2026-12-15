@@ -197,6 +197,8 @@ function fixture(
     toolError?: { name: string; error: Error };
     maxMcpCalls?: number;
     platform?: "SHOPIFY" | "WOOCOMMERCE";
+    mode?: "NONE";
+    productCurrency?: string | null;
     incompleteDiscountOptions?: boolean;
     availableTools?: OutreachMcpToolDescriptor[];
     genericData?: Record<string, unknown>;
@@ -209,6 +211,7 @@ function fixture(
   } = {},
 ) {
   const trustedContext = context();
+  if (options.mode) trustedContext.mode = options.mode;
   if (options.platform === "WOOCOMMERCE") {
     trustedContext.platform = "WOOCOMMERCE";
     trustedContext.basket.items[0]!.productId = "1";
@@ -260,7 +263,10 @@ function fixture(
             productId: trustedContext.basket.items[0]!.productId,
             variantId: trustedContext.basket.items[0]!.variantId,
             unitPrice: "12.00",
-            currency: "GBP",
+            currency:
+              options.productCurrency === undefined
+                ? "GBP"
+                : options.productCurrency,
           },
           ...(options.genericData ?? {}),
         });
@@ -311,6 +317,27 @@ function fixture(
 }
 
 describe("InitialOutreachOffer shared evaluator facade", () => {
+  it.each([null, "EUR"])(
+    "uses the WooCommerce product amount with source currency %s",
+    async (productCurrency) => {
+      const { graph } = fixture([], {
+        mode: "NONE",
+        platform: "WOOCOMMERCE",
+        productCurrency,
+      });
+      const result = await graph.invoke();
+      expect(result.finalDecision).toMatchObject({
+        evaluation: {
+          kind: "ready",
+          currentMerchandiseSubtotal: {
+            amountDecimal: "12.00",
+            currency: "GBP",
+          },
+        },
+      });
+    },
+  );
+
   it("records the discount result and empty model call array before evaluator validation", async () => {
     const events: Array<{ event: string; payload: unknown }> = [];
     const { graph } = fixture(
