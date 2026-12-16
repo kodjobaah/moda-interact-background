@@ -1,4 +1,5 @@
 import {
+  canonicalJson,
   finalResponseSchema,
   verifyResponseContract,
   type CommerceManifest,
@@ -51,15 +52,42 @@ export function createRecoveryModel({
           modelBridgeIdentifiers,
           "production_model_invoke",
         );
+        const modelRequest = recoveryTerminalModelRequest(
+          request,
+          manifest.responseContract,
+        );
+        const traceKnowledge =
+          modelBridgeIdentifiers.conversationId ===
+          process.env.COMMERCE_MERCHANT_KNOWLEDGE_TRACE_CONVERSATION_ID;
+        if (traceKnowledge) {
+          try {
+            const observations = modelRequest.messages.filter(
+              (message): message is { tool: string; result: unknown } =>
+                typeof message === "object" &&
+                message !== null &&
+                "tool" in message &&
+                typeof message.tool === "string" &&
+                "result" in message,
+            );
+            const knowledgeResults = observations.filter(
+              ({ tool }) => tool === "merchant_knowledge_lookup",
+            );
+            logger.info("commerce.merchant_knowledge.model_request", {
+              ...modelBridgeIdentifiers,
+              observedToolNames: observations.map(({ tool }) => tool),
+              knowledgeResultDigests: knowledgeResults.map(({ result }) =>
+                digest(canonicalJson(result)),
+              ),
+            });
+          } catch {
+            // Diagnostics must not alter model invocation.
+          }
+        }
         const step = await observeCommerceModelBridgePhase(
           logger,
           modelBridgeIdentifiers,
           "production_model_invoke",
-          () =>
-            model.invoke(
-              recoveryTerminalModelRequest(request, manifest.responseContract),
-              modelSignal,
-            ),
+          () => model.invoke(modelRequest, modelSignal),
         );
         logFinalSelectionShape(
           logger,

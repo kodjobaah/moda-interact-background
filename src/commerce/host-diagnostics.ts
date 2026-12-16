@@ -282,6 +282,10 @@ const explanations = {
     action:
       "Inspect the correlated commerce.turn.failed event and runner diagnostic.",
   },
+  HOST_UNSAFE_MODEL_REPLY: {
+    message: "The generated Commerce reply included internal processing content.",
+    action: "Check the response formatting and reasoning separation for the model.",
+  },
   HOST_CANCELLED: {
     message: "The Commerce host operation was cancelled by its caller.",
     action: "Inspect the caller cancellation and shutdown lifecycle.",

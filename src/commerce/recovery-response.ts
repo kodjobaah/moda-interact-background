@@ -43,6 +43,7 @@ import { readRecommendationSelection } from "./recommendations/disposition.js";
 import { verifyRecoveryRecommendations } from "./recommendations/verify-recovery.js";
 import type { RecoveryVerificationContext } from "./recommendations/refresh-recovery-facts.js";
 import { renderStoreReferral } from "./referral.js";
+import { containsInternalReplyContent } from "./reply-content.js";
 
 export async function composeRecoveryResponse({
   result,
@@ -100,6 +101,13 @@ export async function composeRecoveryResponse({
     observeMcp,
   } = verification;
   let envelope = result.result;
+  if (containsInternalReplyContent(envelope.replyText)) {
+    throw new CommerceHostError(
+      "INVALID_FINAL",
+      false,
+      hostDiagnostic("host.runner_result", "HOST_UNSAFE_MODEL_REPLY"),
+    );
+  }
   let usedCalls = result.usage.remoteCalls;
   if (envelope.answerKind === "ANSWER" && envelope.evidenceIds.length > 0) {
     const refresh = await evidence.refresh(envelope.evidenceIds, {

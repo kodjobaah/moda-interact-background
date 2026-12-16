@@ -61,7 +61,20 @@ export function registerGrantHostTests() {
         "Search the current shop's configured Merchant Knowledge.";
       descriptor.inputSchema = {
         type: "object",
-        properties: { query: { type: "string", minLength: 1, maxLength: 1000 } },
+        properties: {
+          query: { type: "string", minLength: 1, maxLength: 1000 },
+          purposes: {
+            type: "array",
+            items: {
+              type: "string",
+              minLength: 1,
+              maxLength: 64,
+              enum: ["FAQ", "PRODUCT_INFORMATION"],
+            },
+            minItems: 1,
+            maxItems: 2,
+          },
+        },
         required: ["query"],
         additionalProperties: false,
       };
@@ -75,12 +88,23 @@ export function registerGrantHostTests() {
       f.db.shopFeaturePreference.findFirst.mockResolvedValue({
         id: "knowledge-enabled",
       });
+      const giftNote = {
+        sourceId: "demo-checkout-faq",
+        sourceRevisionId: "demo-checkout-faq-v1",
+        sourceName: "Demo checkout FAQ",
+        purpose: "PRODUCT_INFORMATION",
+        dataFormat: "CSV",
+        languageTag: "en",
+        chunkOrdinal: 0,
+        content:
+          "Gift notes go in Add a note to your order. Start with GIFT NOTE: and keep the message to 80 characters or fewer.",
+      };
       f.toolResults = {
         merchant_knowledge_lookup: {
           contractVersion: "commerce.v1",
           status: "OK",
-          data: { matches: [] },
-          renderedText: "Gift notes go in Add a note to your order, prefixed GIFT NOTE:, up to 80 characters.",
+          data: { trust: "UNTRUSTED_REFERENCE", matches: [giftNote] },
+          renderedText: "",
         },
       };
 
@@ -93,6 +117,13 @@ export function registerGrantHostTests() {
               description: descriptor.description,
             }),
           );
+          expect(request.instructions).toEqual(
+            expect.arrayContaining([
+              expect.stringContaining("Merchant checkout help is in scope"),
+              expect.stringContaining("omit the optional purposes field by default"),
+              expect.stringContaining("explicitly limits which source category"),
+            ]),
+          );
           return {
             calls: [
               { name: descriptor.name, arguments: { query: "gift note" } },
@@ -101,7 +132,15 @@ export function registerGrantHostTests() {
           };
         }
         expect(request.messages).toEqual([
-          expect.objectContaining({ tool: descriptor.name }),
+          {
+            tool: descriptor.name,
+            result: {
+              contractVersion: "commerce.v1",
+              status: "OK",
+              data: { trust: "UNTRUSTED_REFERENCE", matches: [giftNote] },
+              renderedText: "",
+            },
+          },
         ]);
         return f.final({
           answerKind: "ANSWER",
@@ -127,6 +166,24 @@ export function registerGrantHostTests() {
         capabilityKeys: [capability.key],
       });
     });
+
+    it.each(["plain text", "finalResponse"])(
+      "rejects internal model narration in %s before delivery",
+      async (format) => {
+        const replyText =
+          "Let me check what the customer's latest message is. The trusted context shows the checkout status is MESSAGE_SENT.\n\nHi Gill, how can I help?";
+        await expect(
+          f.run(async () =>
+            format === "finalResponse"
+              ? f.final({ answerKind: "ANSWER", referralReason: null, replyText })
+              : { calls: [], text: replyText, outputTokens: 55 },
+          ),
+        ).rejects.toMatchObject({
+          code: "INVALID_FINAL",
+          diagnostic: { reasonCode: "HOST_UNSAFE_MODEL_REPLY" },
+        });
+      },
+    );
 
     it("rejects a replacement tool revision advertised for an existing capability", async () => {
       await f.run(async () => f.final());

@@ -287,6 +287,17 @@ describe("technical-generation failure recovery", () => {
     f.row.customerId = null as never;
     expect(await f.service.prepare(f.input)).not.toBeNull();
   });
+  it("uses application-owned fallback copy when the model exposes internal content", () => {
+    expect(
+      eligibleGenerationFailure(
+        new CommerceHostError(
+          "INVALID_FINAL",
+          false,
+          hostDiagnostic("host.runner_result", "HOST_UNSAFE_MODEL_REPLY"),
+        ),
+      ),
+    ).toBe(true);
+  });
   it("does not classify arbitrary errors or missing diagnostic as generation", () => {
     expect(eligibleGenerationFailure(Error("no"))).toBe(false);
     expect(
@@ -296,16 +307,16 @@ describe("technical-generation failure recovery", () => {
   it("has complete application copy for twenty locales", () => {
     expect(Object.keys(FAILURE_COPY)).toHaveLength(20);
     for (const copy of Object.values(FAILURE_COPY))
-      expect(copy.every((text) => text.length > 0)).toBe(true);
+      expect(copy.trim().length).toBeGreaterThan(0);
   });
-  it("renders snapshot quantities only through the same saved common and text media fallback", async () => {
+  it("keeps the checkout footer without exposing unillustrated basket items", async () => {
     vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = fixture(),
       fallback = await f.service.prepare(f.input);
-    expect(fallback!.replyText).toContain(
-      "Saved basket snapshot\n2 × Saved board",
+    expect(fallback!.replyText).toBe(FAILURE_COPY.en);
+    expect(fallback!.replyText).not.toMatch(
+      /Saved basket snapshot|Saved board|12345|999/,
     );
-    expect(fallback!.replyText).not.toMatch(/12345|999/);
     const wrapper = new ConversationWrapperService({
       repository: f.wrappers as never,
       logoResolver: async () => null,
@@ -339,7 +350,7 @@ describe("technical-generation failure recovery", () => {
     const f = fixture();
     f.row.checkoutRecovery.lineItems = items as never;
     const result = await f.service.prepare(f.input);
-    expect(result!.replyText).toBe(FAILURE_COPY.en[0]);
+    expect(result!.replyText).toBe(FAILURE_COPY.en);
   });
   it.each(["shop", "customer", "recovery", "completed", "context", "deadline"])(
     "fails closed on missing authority %s",
@@ -470,7 +481,7 @@ describe("actual processor generation recovery path", () => {
       throw Error("fallback must not use model-result extraction");
     });
     const prepareFailureFallback = vi.fn(async () => ({
-      replyText: FAILURE_COPY.en[0],
+      replyText: FAILURE_COPY.en,
     }));
     const wrapper = new ConversationWrapperService({
       repository: f.wrappers as never,
@@ -541,7 +552,7 @@ describe("actual processor generation recovery path", () => {
       f.admission.sendPreparedConversation.mock.calls[0]![0],
     ).toMatchObject({
       messageId: "message",
-      text: expect.stringContaining(FAILURE_COPY.en[0]),
+      text: expect.stringContaining(FAILURE_COPY.en),
     });
     expect(f.getResult).not.toHaveBeenCalled();
     expect(f.conversation.applyDetectedLanguage).not.toHaveBeenCalled();
@@ -635,7 +646,7 @@ describe("actual processor generation recovery path", () => {
     expect(f.admission.sendPreparedConversation).not.toHaveBeenCalled();
   });
   it.each([true, false])(
-    "sends the saved basket and verified link when the shared layout is unavailable before preparation: %s",
+    "sends the fallback and verified link when the shared layout is unavailable before preparation: %s",
     async (missingBeforePreparation) => {
       const f = harness();
       f.prepareFailureFallback.mockImplementation(async () => {
@@ -644,7 +655,7 @@ describe("actual processor generation recovery path", () => {
         const prepared = await f.f.service.prepare(f.f.input);
         if (!missingBeforePreparation)
           f.f.wrappers.loadSlots.mockResolvedValue([]);
-        expect(prepared?.replyText).toContain("2 × Saved board");
+        expect(prepared?.replyText).toBe(FAILURE_COPY.en);
         return prepared!;
       });
       await f.processor.process({
@@ -656,7 +667,7 @@ describe("actual processor generation recovery path", () => {
       expect(f.admission.sendPreparedText).toHaveBeenCalledWith(
         expect.objectContaining({
           text: expect.stringMatching(
-            /2 × Saved board[\s\S]*https:\/\/shop\.example\/checkouts\/current$/u,
+            /unable to answer your question[\s\S]*https:\/\/shop\.example\/checkouts\/current$/u,
           ),
         }),
       );

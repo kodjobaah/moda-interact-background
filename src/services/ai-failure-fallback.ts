@@ -8,7 +8,6 @@ import { CommerceHostError } from "../commerce/mcp-client.js";
 import { PrismaConversationWrapperReadRepository } from "./conversation-wrappers/repository.js";
 import type { WrapperReadPort } from "./conversation-wrappers/contracts.js";
 import { selectedCommonLayout } from "./recovery-multipart/composition.js";
-import { formatWholeCheckoutItemsSummary } from "./recovery-template-preparation/recovery-template-items-summary.js";
 
 export const AI_FAILURE_DELIVERY_RESERVE_MS = 15_000;
 export const AI_FAILURE_MIN_PREPARATION_SEND_MS = 10_000;
@@ -81,10 +80,11 @@ export function eligibleGenerationFailure(error: unknown): boolean {
     return diagnostic.reasonCode === "HOST_DEADLINE_EXCEEDED";
   if (diagnostic.stage === "host.runner_result")
     return (
-      diagnostic.reasonCode === "HOST_RUNNER_FAILURE" &&
-      !/DENIED|CANCEL|STALE|AUTHORIZ|LEASE/u.test(
-        diagnostic.runnerDiagnostic?.reasonCode ?? "",
-      )
+      diagnostic.reasonCode === "HOST_UNSAFE_MODEL_REPLY" ||
+      (diagnostic.reasonCode === "HOST_RUNNER_FAILURE" &&
+        !/DENIED|CANCEL|STALE|AUTHORIZ|LEASE/u.test(
+          diagnostic.runnerDiagnostic?.reasonCode ?? "",
+        ))
     );
   // Only actual tool execution/transport failures, never authentication or grants.
   return (
@@ -101,108 +101,28 @@ export function eligibleGenerationFailure(error: unknown): boolean {
 // Application-owned copy. The locale is the selected saved common locale, never
 // a failed model's language guess. Entries describe a historical saved snapshot.
 export const FAILURE_COPY: Readonly<
-  Record<ModaSupportedLanguageTag, readonly [string, string, string]>
+  Record<ModaSupportedLanguageTag, string>
 > = {
-  en: [
-    "Unfortunately, I’m unable to answer your question right now.",
-    "Here are the details of your abandoned basket.",
-    "Saved basket snapshot",
-  ],
-  fr: [
-    "Malheureusement, je ne peux pas répondre à votre question pour le moment.",
-    "Voici les détails de votre panier abandonné.",
-    "Panier enregistré",
-  ],
-  de: [
-    "Leider kann ich Ihre Frage gerade nicht beantworten.",
-    "Hier sind die Details Ihres verlassenen Warenkorbs.",
-    "Gespeicherter Warenkorb",
-  ],
-  es: [
-    "Lamentablemente, no puedo responder a tu pregunta en este momento.",
-    "Estos son los detalles de tu carrito abandonado.",
-    "Carrito guardado",
-  ],
-  it: [
-    "Purtroppo non riesco a rispondere alla tua domanda in questo momento.",
-    "Ecco i dettagli del tuo carrello abbandonato.",
-    "Carrello salvato",
-  ],
-  nl: [
-    "Helaas kan ik je vraag momenteel niet beantwoorden.",
-    "Hier zijn de gegevens van je achtergelaten winkelmandje.",
-    "Opgeslagen winkelmandje",
-  ],
-  da: [
-    "Desværre kan jeg ikke besvare dit spørgsmål lige nu.",
-    "Her er oplysningerne om din forladte kurv.",
-    "Gemt kurv",
-  ],
-  fi: [
-    "Valitettavasti en voi vastata kysymykseesi juuri nyt.",
-    "Tässä ovat hylätyn ostoskorisi tiedot.",
-    "Tallennettu ostoskori",
-  ],
-  nb: [
-    "Dessverre kan jeg ikke svare på spørsmålet ditt akkurat nå.",
-    "Her er detaljene for den forlatte handlekurven din.",
-    "Lagret handlekurv",
-  ],
-  sv: [
-    "Tyvärr kan jag inte besvara din fråga just nu.",
-    "Här är uppgifterna om din övergivna varukorg.",
-    "Sparad varukorg",
-  ],
-  cs: [
-    "Bohužel teď nemohu odpovědět na vaši otázku.",
-    "Zde jsou podrobnosti o vašem opuštěném košíku.",
-    "Uložený košík",
-  ],
-  pl: [
-    "Niestety nie mogę teraz odpowiedzieć na Twoje pytanie.",
-    "Oto szczegóły Twojego porzuconego koszyka.",
-    "Zapisany koszyk",
-  ],
-  "pt-BR": [
-    "Infelizmente, não consigo responder à sua pergunta agora.",
-    "Aqui estão os detalhes do seu carrinho abandonado.",
-    "Carrinho salvo",
-  ],
-  "pt-PT": [
-    "Infelizmente, não consigo responder à sua pergunta neste momento.",
-    "Aqui estão os detalhes do seu carrinho abandonado.",
-    "Carrinho guardado",
-  ],
-  tr: [
-    "Ne yazık ki şu anda sorunuzu yanıtlayamıyorum.",
-    "İşte terk ettiğiniz sepetinizin ayrıntıları.",
-    "Kaydedilmiş sepet",
-  ],
-  ja: [
-    "申し訳ありませんが、現在ご質問にお答えできません。",
-    "放棄されたカートの詳細をご案内します。",
-    "保存されたカート",
-  ],
-  ko: [
-    "죄송하지만 지금은 질문에 답변할 수 없습니다.",
-    "남겨 두신 장바구니의 내역입니다.",
-    "저장된 장바구니",
-  ],
-  "zh-Hans": [
-    "很抱歉，我现在无法回答您的问题。",
-    "以下是您未完成购物车的详情。",
-    "已保存的购物车快照",
-  ],
-  "zh-Hant": [
-    "很抱歉，我現在無法回答您的問題。",
-    "以下是您未完成購物車的詳情。",
-    "已儲存的購物車快照",
-  ],
-  th: [
-    "ขออภัย ขณะนี้ฉันไม่สามารถตอบคำถามของคุณได้",
-    "นี่คือรายละเอียดตะกร้าสินค้าที่คุณยังไม่ได้ดำเนินการต่อ",
-    "ข้อมูลตะกร้าที่บันทึกไว้",
-  ],
+  en: "Unfortunately, I’m unable to answer your question right now.",
+  fr: "Malheureusement, je ne peux pas répondre à votre question pour le moment.",
+  de: "Leider kann ich Ihre Frage gerade nicht beantworten.",
+  es: "Lamentablemente, no puedo responder a tu pregunta en este momento.",
+  it: "Purtroppo non riesco a rispondere alla tua domanda in questo momento.",
+  nl: "Helaas kan ik je vraag momenteel niet beantwoorden.",
+  da: "Desværre kan jeg ikke besvare dit spørgsmål lige nu.",
+  fi: "Valitettavasti en voi vastata kysymykseesi juuri nyt.",
+  nb: "Dessverre kan jeg ikke svare på spørsmålet ditt akkurat nå.",
+  sv: "Tyvärr kan jag inte besvara din fråga just nu.",
+  cs: "Bohužel teď nemohu odpovědět na vaši otázku.",
+  pl: "Niestety nie mogę teraz odpowiedzieć na Twoje pytanie.",
+  "pt-BR": "Infelizmente, não consigo responder à sua pergunta agora.",
+  "pt-PT": "Infelizmente, não consigo responder à sua pergunta neste momento.",
+  tr: "Ne yazık ki şu anda sorunuzu yanıtlayamıyorum.",
+  ja: "申し訳ありませんが、現在ご質問にお答えできません。",
+  ko: "죄송하지만 지금은 질문에 답변할 수 없습니다.",
+  "zh-Hans": "很抱歉，我现在无法回答您的问题。",
+  "zh-Hant": "很抱歉，我現在無法回答您的問題。",
+  th: "ขออภัย ขณะนี้ฉันไม่สามารถตอบคำถามของคุณได้",
 };
 export type AiFailureFallback = Readonly<{
   replyText: string;
@@ -253,7 +173,6 @@ export class AiFailureFallbackService {
             shopId: true,
             customerId: true,
             status: true,
-            lineItems: true,
           },
         },
       },
@@ -278,18 +197,10 @@ export class AiFailureFallbackService {
       );
     const copy = FAILURE_COPY[language as ModaSupportedLanguageTag];
     if (!copy) return null;
-    const hasBasket = recovery.lineItems !== null;
-    const items = hasBasket
-      ? formatWholeCheckoutItemsSummary(recovery.lineItems, language)
-      : null;
-    // Missing/unsafe snapshot facts produce inability-only; identity and checkout
-    // authority above remain mandatory. No invented item can enter the body.
+    // A failed turn has no verified product presentation. Keep the saved
+    // checkout available through the normal footer without listing products.
     if (input.deadlineAt - this.now() < AI_FAILURE_MIN_PREPARATION_SEND_MS)
       return null;
-    return {
-      replyText: items
-        ? `${copy[0]} ${copy[1]}\n\n${copy[2]}\n${items}`
-        : copy[0],
-    };
+    return { replyText: copy };
   }
 }
