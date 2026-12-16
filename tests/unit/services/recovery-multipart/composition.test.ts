@@ -195,6 +195,25 @@ function presentation(
   };
 }
 describe("one saved common recovery source production composition", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it.each(["false", "true"])("keeps all fallback basket text and sends one product image with composite %s", async (enabled) => {
+    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", enabled);
+    const { service, mediaDependencies } = harness(enabled === "true" ? profiles[0] : undefined);
+    const basket = "Saved basket snapshot\n1 × Verified Product\n1 × Beanie\n1 × Album";
+    const result = await service.renderConversationResponse({
+      conversationId: "conversation",
+      messageIdentity: "message",
+      source: "AI",
+      responseBody: basket,
+      basketProduct: presentation("Verified Product").verifiedProducts,
+      mediaDeadlineAt: Date.now() + 15000,
+    });
+    expect(result.kind).toBe("rendered");
+    if (result.kind !== "rendered") return;
+    expect(result.body).toContain(basket);
+    expect(result.multipartPlan?.parts.filter((part) => part.plan.kind === "IMAGE")).toHaveLength(1);
+    expect(mediaDependencies.prepareConversationProductImage).toHaveBeenCalledOnce();
+  });
   it("sends AI text with the current approved layout only once", async () => {
     const { service } = harness();
     const input = {
