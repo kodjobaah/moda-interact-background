@@ -61,7 +61,20 @@ export function registerGrantHostTests() {
         "Search the current shop's configured Merchant Knowledge.";
       descriptor.inputSchema = {
         type: "object",
-        properties: { query: { type: "string", minLength: 1, maxLength: 1000 } },
+        properties: {
+          query: { type: "string", minLength: 1, maxLength: 1000 },
+          purposes: {
+            type: "array",
+            items: {
+              type: "string",
+              minLength: 1,
+              maxLength: 64,
+              enum: ["FAQ", "PRODUCT_INFORMATION"],
+            },
+            minItems: 1,
+            maxItems: 2,
+          },
+        },
         required: ["query"],
         additionalProperties: false,
       };
@@ -107,6 +120,8 @@ export function registerGrantHostTests() {
           expect(request.instructions).toEqual(
             expect.arrayContaining([
               expect.stringContaining("Merchant checkout help is in scope"),
+              expect.stringContaining("omit the optional purposes field by default"),
+              expect.stringContaining("explicitly limits which source category"),
             ]),
           );
           return {
