@@ -1,4 +1,5 @@
-import { CommerceHostError } from "./mcp-client.js";
+import { safeStoreUrl } from "./store-url.js";
+
 const referralText: Record<string, string> = {
   en: "Please contact the store directly for help with this question:",
   fr: "Veuillez contacter directement la boutique pour obtenir de l’aide sur cette question :",
@@ -23,15 +24,10 @@ export function renderStoreReferral(
   languageTag: string,
   catalogueSearch = false,
 ) {
-  // Shop.domain comes from the verified recovery owner, never from tool/model text.
-  if (
-    !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/i.test(domain)
-  )
-    throw new CommerceHostError("INVALID_INPUT");
   const tag = new Intl.Locale(languageTag).language;
   const text =
     (catalogueSearch ? catalogueReferralText[tag] : undefined) ??
     referralText[tag] ??
     referralText.en;
-  return `${text} https://${domain}`;
+  return `${text} ${safeStoreUrl(domain)}`;
 }
