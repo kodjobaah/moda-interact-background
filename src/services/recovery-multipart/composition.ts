@@ -196,7 +196,14 @@ export async function composeCommonReply(
       renderDiagnostic.refusal?.stage ?? "WRAPPER_BOUNDARIES",
       renderDiagnostic.refusal?.reason ?? "INVALID_COMMON_LAYOUT_BOUNDARIES",
     );
-  let mediaPresentation = input.commercePresentation;
+  const basketProduct = !input.commercePresentation && input.source === "AI" &&
+    input.basketProduct?.shopId === context.shopId ? input.basketProduct : undefined;
+  if (basketProduct?.products[0]) {
+    const { productId, variantId } = basketProduct.products[0];
+    presentedPairs = [{ productId, variantId }];
+  }
+  let mediaPresentation = input.commercePresentation ??
+    (basketProduct ? { verifiedProducts: basketProduct } : undefined);
   if (
     compositeReplyEnabled() &&
     input.source === "AI" &&
@@ -283,7 +290,7 @@ export async function composeCommonReply(
     let header: import("@modainteract/moda-interact-shared/commerce/presentation").ConversationMediaDeliveryPlan =
       { schemaVersion: 1, kind: "TEXT", body: headerBody };
 
-    if (Array.from(headerBody).length <= 1024) {
+    if (!basketProduct && Array.from(headerBody).length <= 1024) {
       try {
         const resolved = await (deps.logoResolver ?? resolveConversationLogo)(
           context.shopId,
@@ -314,7 +321,7 @@ export async function composeCommonReply(
     }
     const consolidated = brandedMainReplyEnabled();
     const captionFits = !consolidated && Array.from(answerBody).length <= 1024;
-    const media = input.commercePresentation
+    const media = mediaPresentation
       ? await prepareConversationDelivery(
           {
             body: captionFits ? answerBody : boundaries.footer,
@@ -325,12 +332,15 @@ export async function composeCommonReply(
             },
             shopId: context.shopId,
             displayedPairs: presentedPairs,
-            verifiedProducts: input.commercePresentation.verifiedProducts,
-            deadlineAt: input.commercePresentation.deadlineAt ?? Date.now(),
-            signal: input.commercePresentation.signal,
+            verifiedProducts: mediaPresentation.verifiedProducts,
+            deadlineAt: input.commercePresentation?.deadlineAt ?? input.mediaDeadlineAt ?? Date.now(),
+            signal: input.commercePresentation?.signal,
           },
           deps.mediaDependencies,
-        )
+        ).catch((error: unknown) => {
+          if (!basketProduct) throw error;
+          return null;
+        })
       : null;
     const parts: import("@modainteract/moda-interact-shared/commerce/presentation").RecoveryMultipartDeliveryPlan["parts"] =
       [];

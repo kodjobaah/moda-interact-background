@@ -74,6 +74,7 @@ export async function composeAiOutbound(
     mediaDeadlineAt?: number;
     hostComposedReplyCandidates?: readonly string[];
     commercePresentation?: CommercePresentationInput;
+    basketProduct?: RenderConversationResponseInput["basketProduct"];
   }>,
 ): Promise<AiOutboundComposition> {
   const result = await wrapper.renderConversationResponse({
@@ -95,6 +96,7 @@ export async function composeAiOutbound(
             input.recoveryLanguageFallbackRecipient,
         }
       : {}),
+    ...(input.basketProduct ? { basketProduct: input.basketProduct } : {}),
     source: "AI",
   });
   if (result.kind === "rendered") {

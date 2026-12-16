@@ -971,6 +971,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
               conversationId,
               shopId: loaded.shopId,
               checkoutRecoveryId: loaded.checkoutRecoveryId,
+              inboundVersion: observedVersion,
               deadlineAt: now.getTime() + PROCESSING_LEASE_MS,
             });
           } catch (preparationError) {
@@ -1116,11 +1117,13 @@ export class ConversationTurnProcessor<TContext, TResult> {
         conversationId,
         messageId: reserved.messageId,
         generatedResponse: agentResult.replyText,
+        ...(isFallback && result.fallback.basketProduct ? { basketProduct: result.fallback.basketProduct } : {}),
         ...(recoveryLanguageFallbackRecipient
           ? { recoveryLanguageFallbackRecipient }
           : {}),
         mediaDeadlineAt: Math.min(
-          now.getTime() + PROCESSING_LEASE_MS,
+          now.getTime() + PROCESSING_LEASE_MS -
+            (isFallback ? AI_FAILURE_MIN_PREPARATION_SEND_MS : 0),
           agentResult.commercePresentation?.deadlineAt ?? Infinity,
         ),
         ...(agentResult.commercePresentation
