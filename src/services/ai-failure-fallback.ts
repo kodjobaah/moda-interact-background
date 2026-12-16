@@ -5,9 +5,12 @@ import {
 } from "@modainteract/moda-interact-shared/internationalization";
 import prisma from "../lib/db.js";
 import { CommerceHostError } from "../commerce/mcp-client.js";
+import { readFallbackBasketProduct } from "../commerce/fallback-basket-product.js";
+import type { ConversationVerifiedProducts } from "@modainteract/moda-interact-shared/commerce/presentation";
 import { PrismaConversationWrapperReadRepository } from "./conversation-wrappers/repository.js";
 import type { WrapperReadPort } from "./conversation-wrappers/contracts.js";
 import { selectedCommonLayout } from "./recovery-multipart/composition.js";
+import { formatWholeCheckoutItemsSummary } from "./recovery-template-preparation/recovery-template-items-summary.js";
 
 export const AI_FAILURE_DELIVERY_RESERVE_MS = 15_000;
 export const AI_FAILURE_MIN_PREPARATION_SEND_MS = 10_000;
@@ -124,20 +127,45 @@ export const FAILURE_COPY: Readonly<
   "zh-Hant": "很抱歉，我現在無法回答您的問題。",
   th: "ขออภัย ขณะนี้ฉันไม่สามารถตอบคำถามของคุณได้",
 };
+const SAVED_BASKET_LABEL: Readonly<Record<ModaSupportedLanguageTag, string>> = {
+  en: "Saved basket snapshot",
+  fr: "Panier enregistré",
+  de: "Gespeicherter Warenkorb",
+  es: "Carrito guardado",
+  it: "Carrello salvato",
+  nl: "Opgeslagen winkelmandje",
+  da: "Gemt kurv",
+  fi: "Tallennettu ostoskori",
+  nb: "Lagret handlekurv",
+  sv: "Sparad varukorg",
+  cs: "Uložený košík",
+  pl: "Zapisany koszyk",
+  "pt-BR": "Carrinho salvo",
+  "pt-PT": "Carrinho guardado",
+  tr: "Kaydedilmiş sepet",
+  ja: "保存されたカート",
+  ko: "저장된 장바구니",
+  "zh-Hans": "已保存的购物车快照",
+  "zh-Hant": "已儲存的購物車快照",
+  th: "ข้อมูลตะกร้าที่บันทึกไว้",
+};
 export type AiFailureFallback = Readonly<{
   replyText: string;
+  basketProduct?: ConversationVerifiedProducts;
 }>;
 export type AiFailureFallbackInput = Readonly<{
   conversationId: string;
   shopId: string;
   checkoutRecoveryId: string | null;
   deadlineAt: number;
+  inboundVersion?: number;
 }>;
 export class AiFailureFallbackService {
   constructor(
     private readonly db: Pick<PrismaClient, "conversation"> = prisma,
     private readonly wrappers: WrapperReadPort = new PrismaConversationWrapperReadRepository(),
     private readonly now: () => number = Date.now,
+    private readonly readBasketProduct = readFallbackBasketProduct,
   ) {}
   async prepare(
     input: AiFailureFallbackInput,
@@ -173,6 +201,8 @@ export class AiFailureFallbackService {
             shopId: true,
             customerId: true,
             status: true,
+            lineItems: true,
+            shop: { select: { platform: true } },
           },
         },
       },
@@ -195,12 +225,34 @@ export class AiFailureFallbackService {
       resolveModaConfigurationLocale(
         context.conversationLanguageTag ?? context.merchantLanguageTag,
       );
-    const copy = FAILURE_COPY[language as ModaSupportedLanguageTag];
+    const tag = language as ModaSupportedLanguageTag;
+    const copy = FAILURE_COPY[tag];
     if (!copy) return null;
-    // A failed turn has no verified product presentation. Keep the saved
-    // checkout available through the normal footer without listing products.
+    const basket = formatWholeCheckoutItemsSummary(recovery.lineItems, language);
+    let basketProduct: ConversationVerifiedProducts | undefined;
+    const platform = recovery.shop?.platform;
+    const lookupBudget = Math.min(2000, input.deadlineAt - this.now() - AI_FAILURE_MIN_PREPARATION_SEND_MS);
+    if (basket && (platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
+        input.inboundVersion !== undefined && lookupBudget > 0) {
+      try {
+        basketProduct = await this.readBasketProduct(
+          {
+            contractVersion: "commerce.v1",
+            shopId: input.shopId,
+            conversationId: input.conversationId,
+            checkoutRecoveryId: recovery.id,
+            inboundVersion: input.inboundVersion,
+          },
+          recovery.lineItems,
+          platform,
+          AbortSignal.timeout(lookupBudget),
+        );
+      } catch {
+        // Product lookup is optional. Keep the complete saved text.
+      }
+    }
     if (input.deadlineAt - this.now() < AI_FAILURE_MIN_PREPARATION_SEND_MS)
       return null;
-    return { replyText: copy };
+    return { ...basketProduct && { basketProduct }, replyText: basket ? `${copy}\n\n${SAVED_BASKET_LABEL[tag]}\n${basket}` : copy };
   }
 }

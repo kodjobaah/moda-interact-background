@@ -228,7 +228,7 @@ export async function prepareCompositeReply(
     conversationId?: string;
     messageIdentity?: string;
     presentedPairs: { productId: string; variantId: string | null }[];
-    presentation?: CommercePresentationInput;
+    presentation?: Pick<CommercePresentationInput, "verifiedProducts">;
     deadlineAt: number;
     signal?: AbortSignal | undefined;
   },

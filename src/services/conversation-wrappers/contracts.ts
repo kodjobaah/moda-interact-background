@@ -105,6 +105,7 @@ export type RenderConversationResponseInput = Readonly<{
   responseBody: string;
   hostComposedReplyCandidates?: readonly string[];
   commercePresentation?: CommercePresentationInput;
+  basketProduct?: ConversationVerifiedProducts;
   languageTag?: string | null;
   /** Trusted turn recipient used only for the AI recovery locale fallback. */
   recoveryLanguageFallbackRecipient?: string;

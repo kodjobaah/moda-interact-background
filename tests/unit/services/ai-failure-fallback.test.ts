@@ -309,14 +309,16 @@ describe("technical-generation failure recovery", () => {
     for (const copy of Object.values(FAILURE_COPY))
       expect(copy.trim().length).toBeGreaterThan(0);
   });
-  it("keeps the checkout footer without exposing unillustrated basket items", async () => {
+  it("lists the complete saved basket with a checkout link when an image is unavailable", async () => {
     vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-    const f = fixture(),
-      fallback = await f.service.prepare(f.input);
-    expect(fallback!.replyText).toBe(FAILURE_COPY.en);
-    expect(fallback!.replyText).not.toMatch(
-      /Saved basket snapshot|Saved board|12345|999/,
+    const f = fixture();
+    for (const title of ["Album", "Beanie", "Beanie with Logo"])
+      f.row.checkoutRecovery.lineItems.push({title, quantity: 1, price: "12345", stock: 999});
+    const fallback = await f.service.prepare(f.input);
+    expect(fallback!.replyText).toContain(
+      "Saved basket snapshot\n2 × Saved board\n1 × Album\n1 × Beanie\n1 × Beanie with Logo",
     );
+    expect(fallback!.replyText).not.toMatch(/12345|999/);
     const wrapper = new ConversationWrapperService({
       repository: f.wrappers as never,
       logoResolver: async () => null,
@@ -372,14 +374,14 @@ describe("technical-generation failure recovery", () => {
       expect(await f.service.prepare({ ...f.input, deadlineAt })).toBeNull();
     },
   );
-  it("summarizes whole saved entries with honest omitted count, never slices long titles", () => {
+  it("includes every saved entry without slicing long titles", () => {
     const title = "x".repeat(150),
       items = Array.from({ length: 15 }, () => ({ title, quantity: 1 }));
     const result = formatWholeCheckoutItemsSummary(items, "en")!;
-    expect(result).toContain(title);
-    expect(result).toContain("+13");
-    expect(result).not.toContain("…");
-    expect(Array.from(result).length).toBeLessThanOrEqual(400);
+    expect(result.split("\n")).toEqual(
+      items.map(() => `1 × ${title}`),
+    );
+    expect(formatWholeCheckoutItemsSummary([...items, ...items], "en")).toBeNull();
   });
   it("distinguishes own child timeout from parent cancellation and denies", async () => {
     const pending = withGenerationBudget(
@@ -655,7 +657,7 @@ describe("actual processor generation recovery path", () => {
         const prepared = await f.f.service.prepare(f.f.input);
         if (!missingBeforePreparation)
           f.f.wrappers.loadSlots.mockResolvedValue([]);
-        expect(prepared?.replyText).toBe(FAILURE_COPY.en);
+        expect(prepared?.replyText).toContain(FAILURE_COPY.en);
         return prepared!;
       });
       await f.processor.process({

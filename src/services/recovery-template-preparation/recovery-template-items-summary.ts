@@ -107,20 +107,9 @@ export function formatWholeCheckoutItemsSummary(
   } catch {
     return null;
   }
-  const visible: string[] = [];
-  for (const item of items.slice(0, MAX_DISPLAYED_ITEMS)) {
-    const entry = `${numbers.format(item!.quantity)} × ${item!.title}`;
-    const remaining = items.length - visible.length - 1;
-    const candidate = [
-      ...visible,
-      entry,
-      ...(remaining ? [`+${numbers.format(remaining)}`] : []),
-    ].join("\n");
-    if (Array.from(candidate).length > MAX_SUMMARY_LENGTH) break;
-    visible.push(entry);
-  }
-  if (!visible.length) return null;
-  if (visible.length < items.length)
-    visible.push(`+${numbers.format(items.length - visible.length)}`);
-  return visible.join("\n");
+  const summary = items
+    .map((item) => `${numbers.format(item!.quantity)} × ${item!.title}`)
+    .join("\n");
+  // Leave space for the localized reply, wrapper and checkout links.
+  return summary.length <= 3000 ? summary : null;
 }
