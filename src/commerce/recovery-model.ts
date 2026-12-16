@@ -61,12 +61,20 @@ export function createRecoveryModel({
           process.env.COMMERCE_MERCHANT_KNOWLEDGE_TRACE_CONVERSATION_ID;
         if (traceKnowledge) {
           try {
-            const knowledgeResults = modelRequest.messages.filter(
+            const observations = modelRequest.messages.filter(
+              (message): message is { tool: string; result: unknown } =>
+                typeof message === "object" &&
+                message !== null &&
+                "tool" in message &&
+                typeof message.tool === "string" &&
+                "result" in message,
+            );
+            const knowledgeResults = observations.filter(
               ({ tool }) => tool === "merchant_knowledge_lookup",
             );
             logger.info("commerce.merchant_knowledge.model_request", {
               ...modelBridgeIdentifiers,
-              observedToolNames: modelRequest.messages.map(({ tool }) => tool),
+              observedToolNames: observations.map(({ tool }) => tool),
               knowledgeResultDigests: knowledgeResults.map(({ result }) =>
                 digest(canonicalJson(result)),
               ),
