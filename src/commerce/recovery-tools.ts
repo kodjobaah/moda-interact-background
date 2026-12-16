@@ -272,6 +272,30 @@ export function createRecoveryTools({
         // host has just rechecked current scope and tool availability.
         if (isCatalogueDiscoveryTool(descriptor.name))
           onCatalogueDiscovery();
+        const traceKnowledge =
+          descriptor.name === "merchant_knowledge_lookup" &&
+          recommendationContext.turn.conversationId ===
+            process.env.COMMERCE_MERCHANT_KNOWLEDGE_TRACE_CONVERSATION_ID;
+        if (traceKnowledge) {
+          try {
+            logger.info("commerce.merchant_knowledge.lookup_request", {
+              shopId: recommendationContext.shopId,
+              conversationId: recommendationContext.turn.conversationId,
+              inboundVersion: recommendationContext.turn.inboundVersion,
+              releaseId: recommendationContext.releaseId,
+              capabilityKey: invocation,
+              query:
+                typeof args.query === "string" ? args.query.slice(0, 1000) : null,
+              purposes: Array.isArray(args.purposes)
+                ? args.purposes
+                    .filter((purpose) => typeof purpose === "string")
+                    .slice(0, 10)
+                : null,
+            });
+          } catch {
+            // Diagnostics must not interrupt the tool call.
+          }
+        }
         const result = await observeMcp(() =>
           client.call(invocation, args, toolSignal),
         );
@@ -377,9 +401,7 @@ export function createRecoveryTools({
               releaseId: recommendationContext.releaseId,
               status: result.status,
               matchCount: matches?.length ?? null,
-              ...(conversationId ===
-                process.env.COMMERCE_MERCHANT_KNOWLEDGE_TRACE_CONVERSATION_ID &&
-              matches
+              ...(traceKnowledge && matches
                 ? {
                     matchPreviews: matches.slice(0, 5).map((match) => {
                       const content = match?.content;
