@@ -19,7 +19,10 @@ const sharedLoggerResolution = import.meta
   .resolve("@modainteract/moda-interact-shared/logging");
 
 const mocks = vi.hoisted(() => ({
-  prisma: { checkoutRecovery: { updateMany: vi.fn(), findUnique: vi.fn() } },
+  prisma: {
+    $queryRaw: vi.fn(),
+    checkoutRecovery: { updateMany: vi.fn(), findUnique: vi.fn() },
+  },
   attempt: { markWaitingAfterConfirmedSend: vi.fn(), findUnique: vi.fn() },
   followUp: { schedule: vi.fn() },
   supportFinalizer: { finalizeConfirmedInitial: vi.fn() },
@@ -140,6 +143,7 @@ function createFinalizer(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.prisma.$queryRaw.mockResolvedValue([{ approved: false }]);
   emittedRecords.length = 0;
   mocks.prisma.checkoutRecovery.updateMany.mockResolvedValue({ count: 1 });
   mocks.prisma.checkoutRecovery.findUnique.mockResolvedValue({
@@ -162,6 +166,17 @@ beforeEach(() => {
 });
 
 describe("RecoveryOutreachFinalizationService initial Support notice wiring", () => {
+  it("finalizes a manually approved first message without a follow-up deadline", async () => {
+    mocks.prisma.$queryRaw.mockResolvedValueOnce([{ approved: true }]);
+    const { finalizer, initialOutreachFinalizer } = createFinalizer();
+
+    await finalizer.finalizeConfirmedOutreach(input);
+
+    expect(initialOutreachFinalizer.finalizeConfirmedInitial).toHaveBeenCalledWith(
+      expect.objectContaining({ followUpDueAt: null }),
+    );
+  });
+
   it("commits billing, delegates sequence one, then preserves recovery status and follow-up work", async () => {
     const { finalizer, billing, initialOutreachFinalizer, ensureFollowUp } =
       createFinalizer({ noticeOutcome: "replayed" });

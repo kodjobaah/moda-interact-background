@@ -43,6 +43,7 @@ import {
   recoveryConsentAdmissionService,
   type RecoveryConsentAdmissionPort,
 } from "./recovery-consent-admission.service.js";
+import { holdForManualApproval } from "../manual-recovery-approval.service.js";
 import { RecoveryOutreachFinalizationService } from "./recovery-outreach-finalization.service.js";
 import { canonicalizeRecoveryRecipient } from "./recovery-recipient-canonicalization.js";
 import {
@@ -701,6 +702,7 @@ export class RecoveryInitiationService {
     }
 
     if (admissionGate && !(await admissionGate())) return recovery;
+    if (await holdForManualApproval(recovery.id, recovery.shopId)) return recovery;
 
     // The attempt identity is required by BG016's fresh, attempt-bound price
     // preflight. Creating this row does not reserve capacity or permit a send.

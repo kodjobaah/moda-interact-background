@@ -1,3 +1,7 @@
+import {
+  holdForManualApproval,
+  wasManuallyApproved,
+} from "../manual-recovery-approval.service.js";
 import { readRecipientRetryWindow } from "../recovery-delivery-retry/recipient-window.js";
 import { recoverySenderPoolService } from "../recovery-sender-pool/sender-pool.service.js";
 import prisma from "../../lib/db.js";
@@ -44,6 +48,7 @@ export function createWooRecoveryOutreachService(input: {
 }): WooRecoveryOutreachService {
   const followUpFinalizer = new RecoveryOutreachFinalizationService();
   return new WooRecoveryOutreachService({
+    holdForManualApproval,
     logger: input.logger,
     marketingWindow: (recipient, now) =>
       readRecipientRetryWindow(prisma, { intentId: null, recipient, now }),
@@ -294,14 +299,16 @@ export function createWooRecoveryOutreachService(input: {
             return { kind: "held", reason: "lineage-conflict" };
           }
           stage = "policy";
-          const policy = alreadyFinalized
+          const manuallyApproved = await wasManuallyApproved(
+            recovery.id,
+            recovery.shopId,
+          );
+          const policy = alreadyFinalized || manuallyApproved
             ? undefined
             : await recoveryPolicyService.resolve(recovery.shopId);
-          const followUpDueAt = initialFollowUpDeadline(
-            attempt,
-            message,
-            policy,
-          );
+          const followUpDueAt = manuallyApproved
+            ? null
+            : initialFollowUpDeadline(attempt, message, policy);
           stage = "support_notice";
           await recoveryInitialOutreachSupportNoticeService.finalizeConfirmedInitial(
             {

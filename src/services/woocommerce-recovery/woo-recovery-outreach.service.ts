@@ -128,6 +128,7 @@ export interface WooGuardedInitialSender {
 
 /** Each operation is a separately reviewable existing repository capability. */
 export interface WooOutreachDependencies {
+  holdForManualApproval?(recoveryId: string, shopId: string): Promise<boolean>;
   marketingWindow?: (
     recipient: string,
     now: Date,
@@ -501,6 +502,8 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             )
               throw new Error("WOO_INITIAL_ATTEMPT_WITHOUT_CONFIRMED_MESSAGE");
           }
+          if (await this.deps.holdForManualApproval?.(fresh.id, fresh.shopId))
+            return this.enqueueOutcome(state, "suppressed", "awaiting-manual-approval");
           const guard = await this.guard(fresh);
           if (guard.kind !== "allowed")
             return this.enqueueOutcome(state, guard.kind, guard.reason);
@@ -635,6 +638,8 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             )
               throw new Error("WOO_INITIAL_ATTEMPT_WITHOUT_CONFIRMED_MESSAGE");
           }
+          if (await this.deps.holdForManualApproval?.(fresh.id, fresh.shopId))
+            return this.dispatchOutcome(state, "suppressed", "awaiting-manual-approval");
           const guard = await this.guard(fresh);
           if (guard.kind !== "allowed")
             return this.dispatchOutcome(state, guard.kind, guard.reason);

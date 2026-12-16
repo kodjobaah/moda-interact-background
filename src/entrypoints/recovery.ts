@@ -91,6 +91,13 @@ void startReadyWorkerProcess({
       await import("../services/shop-brand-media-shopify/runner.js");
     const stopShopifyBrandSourceSync = await startShopifyBrandSourceSync();
 
+    const { startManualRecoveryApprovalPublisher } =
+      await import("../services/manual-recovery-approval-queue.js");
+    const stopManualRecoveryApprovalPublisher = startManualRecoveryApprovalPublisher((error) => {
+      wooDispatchLogger.error("recovery.manual_approval.publish_failed", {
+        sourceError: initialOutreachDiagnostic(error),
+      });
+    });
     const terminalFundingCleanup = new TerminalInitialFundingCleanup(
       prisma,
       wooDispatchLogger,
@@ -263,6 +270,7 @@ void startReadyWorkerProcess({
             closeWorkerObservability,
             () => backgroundRuntimeConfigService.close(),
             () => recoveryCapacityResumeService.close(),
+            () => stopManualRecoveryApprovalPublisher(),
             () => recoveryOutreachFollowUpService.close(),
             closeQueuePerformanceTelemetry,
           ];

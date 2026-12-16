@@ -11,6 +11,13 @@ import {
   type PendingRecoveryCandidate,
 } from "../domain/pending-recovery-candidate.js";
 import { connectionRedis } from "../lib/redis.js";
+import prisma from "../lib/db.js";
+import {
+  MANUAL_RECOVERY_APPROVED_JOB,
+  manualRecoveryApprovedJobId,
+  type ManualRecoveryApprovedJob,
+} from "../services/manual-recovery-approval-queue.js";
+import { wasManuallyApproved } from "../services/manual-recovery-approval.service.js";
 import { observeWorkerJob } from "../observability/worker-metrics.js";
 import { pendingRecoveryCandidateService } from "../services/pending-recovery-candidate.service.js";
 import { checkoutRecoveryService } from "../services/checkout-recovery.service.js";
@@ -38,7 +45,7 @@ const bullMQTelemetry = createBullMQTelemetry({
 const workerMetricDefinition = {
   workerName: "pending-recovery-candidate",
   queueName: PENDING_RECOVERY_CANDIDATE_QUEUE,
-  jobNames: [EVALUATE_PENDING_RECOVERY_JOB, WOO_INITIAL_DISPATCH_JOB],
+  jobNames: [EVALUATE_PENDING_RECOVERY_JOB, WOO_INITIAL_DISPATCH_JOB, MANUAL_RECOVERY_APPROVED_JOB],
 } as const;
 const logger = createLogger({
   serviceName: "moda-recovery-worker",
@@ -46,7 +53,7 @@ const logger = createLogger({
 });
 
 type PendingRecoveryJob =
-  PendingRecoveryCandidate | WooPendingCandidate | WooInitialDispatchJob;
+  PendingRecoveryCandidate | WooPendingCandidate | WooInitialDispatchJob | ManualRecoveryApprovedJob;
 
 function isWooCandidate(value: unknown): value is WooPendingCandidate {
   if (!value || typeof value !== "object") return false;
@@ -207,7 +214,7 @@ export function createPendingRecoveryCandidateWorker(
   woo?: Pick<
     WooRecoveryOrchestratorService,
     "onCandidateMatured" | "onInitialDispatch"
-  >,
+  > & Partial<Pick<WooRecoveryOrchestratorService, "onManualApproval">>,
 ) {
   const worker = new Worker<PendingRecoveryJob>(
     PENDING_RECOVERY_CANDIDATE_QUEUE,
@@ -215,6 +222,30 @@ export function createPendingRecoveryCandidateWorker(
       observeWorkerJob(workerMetricDefinition, job, async () => {
         // An explicit Woo source marker is the *only* maturity discriminator.
         // The missing marker is legacy Shopify; an unknown marker is an error.
+        if (job.name === MANUAL_RECOVERY_APPROVED_JOB) {
+          const { shopId, recoveryId } = job.data as ManualRecoveryApprovedJob;
+          if (!/^[A-Za-z0-9_-]{1,128}$/.test(recoveryId ?? "") ||
+              !/^[A-Za-z0-9_-]{1,128}$/.test(shopId ?? "") ||
+              job.id !== manualRecoveryApprovedJobId(recoveryId)) {
+            throw new Error("Invalid manual recovery approval job");
+          }
+          const recovery = await prisma.checkoutRecovery.findFirst({
+            where: { id: recoveryId, shopId, status: "DETECTED", shop: { status: "ACTIVE" } },
+            select: { shop: { select: { platform: true } } },
+          });
+          if (!recovery || !(await wasManuallyApproved(recoveryId, shopId))) return;
+
+          if (recovery.shop.platform === "WOOCOMMERCE") {
+            if (!woo?.onManualApproval) throw new Error("Woo recovery approval unavailable");
+            await woo.onManualApproval(shopId, recoveryId);
+          } else if (recovery.shop.platform === "SHOPIFY") {
+            await checkoutRecoveryService.resumeCapacityBlockedRecovery(
+              recoveryId,
+              "manual-approval-" + recoveryId,
+            );
+          }
+          return;
+        }
         if (job.name === WOO_INITIAL_DISPATCH_JOB) {
           await processWooJob(job, token, woo);
           return;

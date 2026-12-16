@@ -334,6 +334,18 @@ function sharedLogger(f: ReturnType<typeof makeFixture>) {
   };
 }
 
+it("holds a manual recovery before queueing or funding until the merchant approves", async () => {
+  const f = makeFixture();
+  const holdForManualApproval = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  const service = new WooRecoveryOutreachService({ ...f.deps, holdForManualApproval });
+  await service.enqueueInitial("recovery");
+  expect(f.deps.enqueue.initial).not.toHaveBeenCalled();
+  expect(f.deps.billing.admit).not.toHaveBeenCalled();
+  await service.enqueueInitial("recovery");
+  expect(f.deps.enqueue.initial).toHaveBeenCalledOnce();
+  expect(f.deps.billing.admit).not.toHaveBeenCalled();
+});
+
 describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {
   it("records credit exhaustion and clears the block when credit can be reserved", async () => {
     const f = makeFixture();

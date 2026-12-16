@@ -1,3 +1,4 @@
+import { wasManuallyApproved } from "../manual-recovery-approval.service.js";
 import { effectiveInitialForFollowUp } from "../recovery-delivery-retry/effective-initial.js";
 import { isInitialRetryId } from "../../domain/recovery-outreach-identity.js";
 import prisma from "../../lib/db.js";
@@ -21,7 +22,7 @@ import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbou
 type FinalizationLogger = Pick<StructuredLogger, "error">;
 type FinalizationDatabase = Pick<
   PrismaClient,
-  "checkoutRecovery" | "recoveryOutreachAttempt"
+  "checkoutRecovery" | "recoveryOutreachAttempt" | "$queryRaw"
 >;
 type FinalizationStage =
   "billing" | "support_notice" | "recovery_status" | "follow_up";
@@ -130,11 +131,14 @@ export class RecoveryOutreachFinalizationService {
         return { kind: "held", reason: "lineage-conflict" };
       }
 
-      const followUpDueAt = initialFollowUpDeadline(
-        input.attempt,
-        input.message,
-        input.policy,
+      const manuallyApproved = await wasManuallyApproved(
+        input.recovery.id,
+        input.recovery.shopId,
+        this.database,
       );
+      const followUpDueAt = manuallyApproved
+        ? null
+        : initialFollowUpDeadline(input.attempt, input.message, input.policy);
 
       stage = "support_notice";
       await this.initialOutreachFinalizer.finalizeConfirmedInitial({
