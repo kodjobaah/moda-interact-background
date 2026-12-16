@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   dependencies: undefined as
     { finalize: { confirmed(input: any): Promise<unknown> } } | undefined,
   settle: vi.fn(),
+  queryApproval: vi.fn(),
   finalizeNotice: vi.fn(),
   findConversation: vi.fn(),
   updateRecovery: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../../../src/lib/db.js", () => ({
   default: {
+    $queryRaw: mocks.queryApproval,
     conversation: { findUnique: mocks.findConversation },
     checkoutRecovery: {
       updateMany: mocks.updateRecovery,
@@ -98,6 +100,7 @@ function makeAdapter(
 describe("Woo initial outreach Support notice adapter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.queryApproval.mockResolvedValue([{ approved: false }]);
     mocks.findConversation.mockResolvedValue({ id: "conversation-1" });
     mocks.settle.mockResolvedValue({
       kind: "settled",

@@ -26,6 +26,7 @@ import { classifyRefusal } from "../../../../src/services/outbound-whatsapp-admi
 
 const mocks = vi.hoisted(() => ({
   prisma: {
+    $queryRaw: vi.fn(async () => []),
     shop: { findUniqueOrThrow: vi.fn(), findUnique: vi.fn() },
     checkoutRecovery: {
       update: vi.fn(),
