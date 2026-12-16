@@ -554,6 +554,7 @@ async function execute(
         db: prisma,
         recommendationContext,
         recommendationObservations,
+        logger,
         evidence,
         extractEvidence,
         assertCurrent,

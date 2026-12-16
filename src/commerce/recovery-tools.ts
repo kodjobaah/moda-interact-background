@@ -10,6 +10,7 @@ import {
 } from "@modainteract/moda-interact-shared/commerce";
 import type { RunnerTool } from "@modainteract/moda-interact-shared/commerce/runner";
 import type prisma from "../lib/db.js";
+import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
 import { isCatalogueDiscoveryTool } from "./discovery-factuality.js";
 import type { EvidenceExtractor, TurnEvidenceRegistry } from "./evidence.js";
 import { hostDiagnostic } from "./host-diagnostics.js";
@@ -29,6 +30,7 @@ export function createRecoveryTools({
   db,
   recommendationContext,
   recommendationObservations,
+  logger,
   evidence,
   extractEvidence,
   assertCurrent,
@@ -44,6 +46,7 @@ export function createRecoveryTools({
   db: typeof prisma;
   recommendationContext: RecommendationContext;
   recommendationObservations: TurnRecommendationObservations;
+  logger: Pick<StructuredLogger, "info">;
   evidence: TurnEvidenceRegistry;
   extractEvidence: EvidenceExtractor;
   assertCurrent: () => Promise<unknown>;
@@ -356,6 +359,41 @@ export function createRecoveryTools({
         }
         if ("toolRevisionId" in descriptor)
           evidence.record(descriptor, args, result, extractEvidence);
+        if (descriptor.name === "merchant_knowledge_lookup") {
+          const { conversationId, inboundVersion } = recommendationContext.turn;
+          const data = result.status === "OK" ? result.data : undefined;
+          const matches =
+            typeof data === "object" &&
+            data !== null &&
+            "matches" in data &&
+            Array.isArray(data.matches)
+              ? data.matches
+              : null;
+          try {
+            logger.info("commerce.merchant_knowledge.lookup_result", {
+              shopId: recommendationContext.shopId,
+              conversationId,
+              inboundVersion,
+              releaseId: recommendationContext.releaseId,
+              status: result.status,
+              matchCount: matches?.length ?? null,
+              ...(conversationId ===
+                process.env.COMMERCE_MERCHANT_KNOWLEDGE_TRACE_CONVERSATION_ID &&
+              matches
+                ? {
+                    matchPreviews: matches.slice(0, 5).map((match) => {
+                      const content = match?.content;
+                      return typeof content === "string"
+                        ? { text: content.slice(0, 1200), length: content.length }
+                        : null;
+                    }),
+                  }
+                : {}),
+            });
+          } catch {
+            // Diagnostics must not change the result handed to the runner.
+          }
+        }
         return result;
       }),
     extractEvidence,
