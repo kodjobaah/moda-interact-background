@@ -75,12 +75,23 @@ export function registerGrantHostTests() {
       f.db.shopFeaturePreference.findFirst.mockResolvedValue({
         id: "knowledge-enabled",
       });
+      const giftNote = {
+        sourceId: "demo-checkout-faq",
+        sourceRevisionId: "demo-checkout-faq-v1",
+        sourceName: "Demo checkout FAQ",
+        purpose: "PRODUCT_INFORMATION",
+        dataFormat: "CSV",
+        languageTag: "en",
+        chunkOrdinal: 0,
+        content:
+          "Gift notes go in Add a note to your order. Start with GIFT NOTE: and keep the message to 80 characters or fewer.",
+      };
       f.toolResults = {
         merchant_knowledge_lookup: {
           contractVersion: "commerce.v1",
           status: "OK",
-          data: { matches: [] },
-          renderedText: "Gift notes go in Add a note to your order, prefixed GIFT NOTE:, up to 80 characters.",
+          data: { trust: "UNTRUSTED_REFERENCE", matches: [giftNote] },
+          renderedText: "",
         },
       };
 
@@ -93,6 +104,11 @@ export function registerGrantHostTests() {
               description: descriptor.description,
             }),
           );
+          expect(request.instructions).toEqual(
+            expect.arrayContaining([
+              expect.stringContaining("Merchant checkout help is in scope"),
+            ]),
+          );
           return {
             calls: [
               { name: descriptor.name, arguments: { query: "gift note" } },
@@ -101,7 +117,15 @@ export function registerGrantHostTests() {
           };
         }
         expect(request.messages).toEqual([
-          expect.objectContaining({ tool: descriptor.name }),
+          {
+            tool: descriptor.name,
+            result: {
+              contractVersion: "commerce.v1",
+              status: "OK",
+              data: { trust: "UNTRUSTED_REFERENCE", matches: [giftNote] },
+              renderedText: "",
+            },
+          },
         ]);
         return f.final({
           answerKind: "ANSWER",

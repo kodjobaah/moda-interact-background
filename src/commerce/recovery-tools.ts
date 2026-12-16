@@ -13,6 +13,7 @@ import type prisma from "../lib/db.js";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
 import { isCatalogueDiscoveryTool } from "./discovery-factuality.js";
 import type { EvidenceExtractor, TurnEvidenceRegistry } from "./evidence.js";
+import { digest } from "./grants.js";
 import { hostDiagnostic } from "./host-diagnostics.js";
 import { CommerceHostError, type CommerceMcpClient } from "./mcp-client.js";
 import { filterMerchantKnowledgeAvailability } from "./merchant-knowledge-availability.js";
@@ -403,6 +404,7 @@ export function createRecoveryTools({
               matchCount: matches?.length ?? null,
               ...(traceKnowledge && matches
                 ? {
+                    resultDigest: digest(canonicalJson(result)),
                     matchPreviews: matches.slice(0, 5).map((match) => {
                       const content = match?.content;
                       return typeof content === "string"
