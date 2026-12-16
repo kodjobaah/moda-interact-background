@@ -221,7 +221,7 @@ export function registerProductContextAcceptanceTests() {
             .filter(
               (call) =>
                 call.method === "tools/call" &&
-                call.params.name === "commerce_get_product",
+                call.params.name === f.invocationName("commerce_get_product"),
             )
             .map((call) => call.params.arguments),
         ).toEqual([pair(42)]);
@@ -288,7 +288,7 @@ export function registerProductContextAcceptanceTests() {
         .slice(beforeSizes)
         .filter((o) => o.method === "tools/call");
       expect(reads.map((o) => [o.params.name, o.params.arguments])).toEqual([
-        ["commerce_get_product", pair(12)],
+        [f.invocationName("commerce_get_product"), pair(12)],
       ]);
       const composed = composeCommerceWhatsAppPreview({
         envelope: sized.commercePresentation!.envelope,
@@ -365,14 +365,14 @@ export function registerProductContextAcceptanceTests() {
           expect(result.answerKind).toBe("REFER_TO_STORE");
           expect(result.productContextUpdate).toBeUndefined();
           expect(reads.map((o) => o.params.name)).toEqual([
-            "commerce_get_product",
+            f.invocationName("commerce_get_product"),
           ]);
         } else {
           expect(result.answerKind).toBe("ANSWER");
           expect(reads.map((o) => o.params.name)).toEqual([
-            "commerce_get_product",
-            "commerce_search_products",
-            "commerce_get_product",
+            f.invocationName("commerce_get_product"),
+            f.invocationName("commerce_search_products"),
+            f.invocationName("commerce_get_product"),
           ]);
           expect(
             result.commercePresentation!.verified.optionFacts[0]!.productId,
@@ -462,7 +462,7 @@ export function registerProductContextAcceptanceTests() {
           f.observations
             .filter((o) => o.method === "tools/call")
             .map((o) => [o.params.name, o.params.arguments]),
-        ).toEqual([["commerce_get_product", pair(30)]]);
+        ).toEqual([[f.invocationName("commerce_get_product"), pair(30)]]);
       },
     );
   });

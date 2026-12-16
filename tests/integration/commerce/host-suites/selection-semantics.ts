@@ -1182,7 +1182,7 @@ export function registerSelectionSemanticsTests() {
         f.observations.filter(
           (call) =>
             call.method === "tools/call" &&
-            call.params.name === "commerce_get_product",
+            call.params.name === f.invocationName("commerce_get_product"),
         ),
       ).toHaveLength(2);
     });
@@ -1339,7 +1339,7 @@ export function registerSelectionSemanticsTests() {
           f.observations.filter(
             (call) =>
               call.method === "tools/call" &&
-              call.params.name === "commerce_get_shipping_information",
+              call.params.name === f.invocationName("commerce_get_shipping_information"),
           ),
         ).toHaveLength(2);
       },
@@ -1396,7 +1396,7 @@ export function registerSelectionSemanticsTests() {
           f.observations.filter(
             (call) =>
               call.method === "tools/call" &&
-              call.params.name === "commerce_get_shipping_information",
+              call.params.name === f.invocationName("commerce_get_shipping_information"),
           ),
         ).toHaveLength(1);
       },

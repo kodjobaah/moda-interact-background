@@ -252,7 +252,7 @@ export function registerRecommendationHostTests() {
             f.observations.filter(
               (call) =>
                 call.method === "tools/call" &&
-                call.params.name === "commerce_get_product",
+                call.params.name === f.invocationName("commerce_get_product"),
             ),
           ).toHaveLength(2);
           return;
@@ -291,7 +291,7 @@ export function registerRecommendationHostTests() {
           f.observations.filter(
             (call) =>
               call.method === "tools/call" &&
-              call.params.name === "commerce_get_product",
+              call.params.name === f.invocationName("commerce_get_product"),
           ),
         ).toHaveLength(2);
         expect(
@@ -451,7 +451,7 @@ export function registerRecommendationHostTests() {
         f.observations.filter(
           (call) =>
             call.method === "tools/call" &&
-            call.params.name === "commerce_get_product",
+            call.params.name === f.invocationName("commerce_get_product"),
         ),
       ).toHaveLength(2);
       expect(
@@ -734,9 +734,9 @@ export function registerRecommendationHostTests() {
           .filter((call) => call.method === "tools/call")
           .map((call) => call.params.name),
       ).toEqual([
-        "commerce_search_products",
-        "commerce_search_products",
-        "commerce_get_product",
+        f.invocationName("commerce_search_products"),
+        f.invocationName("commerce_search_products"),
+        f.invocationName("commerce_get_product"),
       ]);
       expect(
         f.observations.filter(

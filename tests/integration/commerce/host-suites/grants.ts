@@ -52,6 +52,103 @@ export function registerGrantHostTests() {
       }
     });
 
+    it("calls the pinned Merchant Knowledge capability by key while exposing its tool name to the model", async () => {
+      const capability = f.active.capabilities[0]!;
+      capability.key = "merchant_knowledge";
+      const descriptor = capability.toolDescriptor;
+      descriptor.name = "merchant_knowledge_lookup";
+      descriptor.description =
+        "Search the current shop's configured Merchant Knowledge.";
+      descriptor.inputSchema = {
+        type: "object",
+        properties: { query: { type: "string", minLength: 1, maxLength: 1000 } },
+        required: ["query"],
+        additionalProperties: false,
+      };
+      f.active.selectedCapabilityKeys = [capability.key];
+      const granted = f.active.grantedTools[0]!;
+      if (!("capabilityKeys" in granted)) {
+        throw new Error("Expected a published grant");
+      }
+      granted.toolName = descriptor.name;
+      granted.capabilityKeys = [capability.key];
+      f.db.shopFeaturePreference.findFirst.mockResolvedValue({
+        id: "knowledge-enabled",
+      });
+      f.toolResults = {
+        merchant_knowledge_lookup: {
+          contractVersion: "commerce.v1",
+          status: "OK",
+          data: { matches: [] },
+          renderedText: "Gift notes go in Add a note to your order, prefixed GIFT NOTE:, up to 80 characters.",
+        },
+      };
+
+      let step = 0;
+      const output = await f.run(async (request) => {
+        if (step++ === 0) {
+          expect(request.tools).toContainEqual(
+            expect.objectContaining({
+              name: descriptor.name,
+              description: descriptor.description,
+            }),
+          );
+          return {
+            calls: [
+              { name: descriptor.name, arguments: { query: "gift note" } },
+            ],
+            outputTokens: 10,
+          };
+        }
+        expect(request.messages).toEqual([
+          expect.objectContaining({ tool: descriptor.name }),
+        ]);
+        return f.final({
+          answerKind: "ANSWER",
+          referralReason: null,
+          replyText: "Use Add a note to your order, start with GIFT NOTE:, and keep it to 80 characters.",
+        });
+      });
+
+      expect(output.replyText).toContain("80 characters");
+      expect(
+        f.observations.filter(({ method }) => method === "tools/call"),
+      ).toEqual([
+        expect.objectContaining({
+          params: expect.objectContaining({
+            name: capability.key,
+            arguments: { query: "gift note" },
+          }),
+        }),
+      ]);
+      expect(f.grants.get(f.state.id).grantedTools[0]).toMatchObject({
+        toolName: descriptor.name,
+        toolRevisionId: descriptor.toolRevisionId,
+        capabilityKeys: [capability.key],
+      });
+    });
+
+    it("rejects a replacement tool revision advertised for an existing capability", async () => {
+      await f.run(async () => f.final());
+      const capability = f.active.capabilities[0]!;
+      capability.toolDescriptor.toolRevisionId = "replacement-revision";
+      const granted = f.active.grantedTools[0]!;
+      if (!("toolRevisionId" in granted)) {
+        throw new Error("Expected a published grant");
+      }
+      granted.toolRevisionId = "replacement-revision";
+
+      const model = vi.fn(async () => f.final());
+      await expect(f.run(model)).rejects.toMatchObject({
+        code: "INCOMPATIBLE_VERSION",
+        diagnostic: { reasonCode: "HOST_MANIFEST_GRANT_MISMATCH" },
+      });
+      expect(model).not.toHaveBeenCalled();
+      expect(f.observations.some(({ method }) => method === "tools/call")).toBe(
+        false,
+      );
+    });
+
     it("applies shared Feature behaviour once and exposes a reused Tool once", async () => {
       const sibling = structuredClone(f.active.capabilities[0]!);
       sibling.capabilityId = "capability-sibling";

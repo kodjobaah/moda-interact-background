@@ -30,6 +30,7 @@ const db = vi.hoisted(() => ({
   commerceRelease: { findUnique: vi.fn() },
   commerceAgentConfiguration: { findMany: vi.fn() },
   shopSettings: { findUnique: vi.fn() },
+  shopFeaturePreference: { findFirst: vi.fn() },
   shopRecoveryPolicyOverride: { findUnique: vi.fn() },
   shop: { findUnique: vi.fn() },
 }));
@@ -203,23 +204,34 @@ beforeAll(async () => {
         tools: revoked
           ? []
           : [
-              ...new Map(
-                (expand ? active : pinned).capabilities.map((capability) => [
-                  capability.toolDescriptor.name,
-                  capability.toolDescriptor,
-                ]),
-              ).values(),
-              ...(expand ? active : pinned).builtInTools,
-            ].map(({ name, description, inputSchema }) => ({
-              name,
-              description,
-              inputSchema,
-            })),
+              ...(expand ? active : pinned).capabilities.map(
+                ({ key, toolDescriptor }) => ({
+                  name: key,
+                  description:
+                    key === "merchant_knowledge"
+                      ? "Merchant Knowledge lookup capability"
+                      : toolDescriptor.description,
+                  inputSchema: toolDescriptor.inputSchema,
+                }),
+              ),
+              ...(expand ? active : pinned).builtInTools.map(
+                ({ name, description, inputSchema }) => ({
+                  name,
+                  description,
+                  inputSchema,
+                }),
+              ),
+            ],
       }));
       server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-        const configured = toolResults[params.name];
-        const callIndex = toolResultCallCounts[params.name] ?? 0;
-        toolResultCallCounts[params.name] = callIndex + 1;
+        const toolName =
+          pinned.capabilities.find(({ key }) => key === params.name)
+            ?.toolDescriptor.name ??
+          pinned.builtInTools.find(({ name }) => name === params.name)?.name;
+        if (!toolName) throw new Error("Unadvertised fixture invocation name");
+        const configured = toolResults[toolName];
+        const callIndex = toolResultCallCounts[toolName] ?? 0;
+        toolResultCallCounts[toolName] = callIndex + 1;
         const result = (Array.isArray(configured)
           ? configured[Math.min(callIndex, configured.length - 1)]
           : configured) ??
@@ -458,6 +470,11 @@ export const hostFixture = {
   config,
   db,
   observations,
+  invocationName(toolName: string) {
+    return active.capabilities.find(
+      ({ toolDescriptor }) => toolDescriptor.name === toolName,
+    )?.key ?? toolName;
+  },
   aiMockRoute,
   get environment() {
     return resolveCommerceEnvironment();
