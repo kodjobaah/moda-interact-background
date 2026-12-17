@@ -1,3 +1,4 @@
+import { hasInitialRecoveryApproval } from "./manual-recovery-approval.service.js";
 import type { PreparedFundingScope } from "./recovery-billing/deferred-initial-funding.js";
 import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 
@@ -256,7 +257,17 @@ export class RecoveryBillingService {
       return { kind: "blocked", reason: "paused" };
     }
 
-    if (!current.features.has(CHECKOUT_RECOVERY_FEATURE_KEY)) {
+    if (
+      !current.features.has(CHECKOUT_RECOVERY_FEATURE_KEY) &&
+      (!current.checkoutRecoveryOffered ||
+        !input.outreachAttemptId ||
+        input.fundingSourceId !== undefined ||
+        !(await hasInitialRecoveryApproval({
+          shopId: current.shopId,
+          recoveryId: input.recoveryId,
+          outreachAttemptId: input.outreachAttemptId,
+        })))
+    ) {
       await this.releaseBeforeProvider(input.admission);
       return { kind: "blocked", reason: "feature-unavailable" };
     }

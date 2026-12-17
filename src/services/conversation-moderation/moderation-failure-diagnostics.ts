@@ -1,3 +1,5 @@
+import OpenAI from "openai";
+
 /**
  * Bounded moderation diagnostics. An SDK exception-message preview is kept
  * separately from the serialisable error and logged only in test/development.
@@ -176,13 +178,17 @@ function codeForNetwork(error: unknown): ModerationFailureCode | null {
     }
   }
   if (
+    error instanceof OpenAI.APIConnectionTimeoutError ||
     field(error, "name") === "APIConnectionTimeoutError" ||
     field(error, "name") === "TimeoutError" ||
     field(error, "name") === "AbortError"
   ) {
     return "provider_timeout";
   }
-  if (field(error, "name") === "APIConnectionError")
+  if (
+    error instanceof OpenAI.APIConnectionError ||
+    field(error, "name") === "APIConnectionError"
+  )
     return "provider_connection_failed";
   return null;
 }

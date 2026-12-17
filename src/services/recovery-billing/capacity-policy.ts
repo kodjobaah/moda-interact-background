@@ -1,3 +1,4 @@
+import { hasInitialRecoveryApproval } from "../manual-recovery-approval.service.js";
 import type { Prisma } from "@prisma/client";
 import { freeRecoveryReservationService } from "../free-recovery-reservation.service.js";
 import { purchasedRecoveryReservationService } from "../purchased-recovery-reservation.service.js";
@@ -25,7 +26,12 @@ export type CapacityPolicyOutcome = {
  * Notify after the transaction has committed, never from a reservation callback.
  */
 export async function admitRecoveryCapacityWithPolicy(
-  input: { shopId: string; recoveryId: string; outreachAttemptId?: string },
+  input: {
+    shopId: string;
+    recoveryId: string;
+    outreachAttemptId?: string;
+    fundingSourceId?: string;
+  },
   sourceKey: string,
   ports: {
     policyResolver: Pick<EffectiveBillingPolicyResolver, "resolve">;
@@ -74,7 +80,13 @@ export async function admitRecoveryCapacityWithPolicy(
     }
     throw error;
   }
-  if (!policy.features.has(CHECKOUT_RECOVERY_FEATURE_KEY)) {
+  if (
+    !policy.features.has(CHECKOUT_RECOVERY_FEATURE_KEY) &&
+    (ports.retry ||
+      input.fundingSourceId !== undefined ||
+      !policy.checkoutRecoveryOffered ||
+      !(await hasInitialRecoveryApproval(input)))
+  ) {
     return { result: { kind: "blocked", reason: "feature-unavailable" } };
   }
 

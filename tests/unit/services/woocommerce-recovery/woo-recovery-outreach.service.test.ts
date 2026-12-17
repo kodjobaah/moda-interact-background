@@ -22,6 +22,7 @@ vi.mock(
     };
   },
 );
+import { OutboundPreparationRetryError } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/contracts.js";
 import { classifyRefusal } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
 import { readFileSync } from "node:fs";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
@@ -1696,6 +1697,41 @@ describe("late Woo original marketing admission refusal", () => {
 });
 
 describe("late initial preparation refusal", () => {
+  it("waits for the same moderation assessment without releasing the prepared credit", async () => {
+    const f = makeFixture();
+    const retryAt = new Date("2026-12-16T21:23:12.218Z");
+    vi.mocked(f.deps.sender.sendInitial).mockImplementationOnce(async (input) => {
+      const message = {
+        id: "message",
+        conversationId: "conversation",
+        status: "PENDING",
+        sentAt: null,
+      };
+      f.messages.set(input.idempotencyKey, message);
+      f.inspectInitialOutreachAdmission.mockResolvedValue({ kind: "prepared", message });
+      throw new OutboundPreparationRetryError("assessment", retryAt);
+    });
+
+    await expect(f.service.processInitial("recovery")).resolves.toMatchObject({
+      kind: "preparation-deferred",
+      reason: "MODERATION_RETRY",
+      dueAtMs: retryAt.getTime(),
+    });
+    expect(f.release).not.toHaveBeenCalled();
+    expect(f.compensate).not.toHaveBeenCalled();
+    expect(f.markFailed).not.toHaveBeenCalled();
+    expect(f.finalize).not.toHaveBeenCalled();
+
+    vi.mocked(f.deps.billing.revalidateExistingInitialOutreach).mockResolvedValue({
+      kind: "admitted",
+      admission: f.admission,
+      reservationId: "credit",
+    });
+    await expect(f.service.processInitial("recovery")).resolves.toMatchObject({ kind: "sent" });
+    expect(f.admit).toHaveBeenCalledOnce();
+    expect(f.initialCreates).toBe(1);
+  });
+
   it.each(
     (
       [

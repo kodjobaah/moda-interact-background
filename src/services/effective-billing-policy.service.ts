@@ -82,6 +82,7 @@ export type EffectiveBillingPolicy = {
   planHandle: string;
   planKind: BillingPlanKind;
   features: ReadonlySet<string>;
+  checkoutRecoveryOffered?: boolean;
   freeAllowance: FreeAllowancePolicy | null;
   shopifyUsageEventHandle: string | null;
   billingPeriod: PaidBillingPeriodProjection | null;
@@ -326,6 +327,10 @@ export class EffectiveBillingPolicyResolver {
       planHandle: plan.shopifyPlanHandle,
       planKind: plan.kind,
       features,
+      checkoutRecoveryOffered: plan.features.some(
+        ({ enabled, feature }) =>
+          enabled && feature.active && feature.key === "checkout_recovery",
+      ),
       freeAllowance,
       shopifyUsageEventHandle: plan.shopifyUsageEventHandle,
       billingPeriod:

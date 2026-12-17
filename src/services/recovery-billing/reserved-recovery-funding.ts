@@ -1,3 +1,4 @@
+import { hasInitialRecoveryApproval } from "../manual-recovery-approval.service.js";
 import { isUnusedInitialFunding } from "../../domain/deferred-initial-funding.js";
 import {
   BillingPeriodStatus,
@@ -169,7 +170,13 @@ export async function readReservedRecoveryFunding(
       );
     else throw error;
   }
-  if ("features" in policy && !policy.features.has("checkout_recovery"))
+  if (
+    "features" in policy &&
+    !policy.features.has("checkout_recovery") &&
+    (retry ||
+      !policy.checkoutRecoveryOffered ||
+      !(await hasInitialRecoveryApproval(input, tx)))
+  )
     return {
       kind: "held",
       reason: "feature-unavailable",

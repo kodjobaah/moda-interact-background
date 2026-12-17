@@ -98,6 +98,11 @@ void startReadyWorkerProcess({
         sourceError: initialOutreachDiagnostic(error),
       });
     });
+    const { processAdminRecoveryRepairs } =
+      await import("../services/recovery-billing/admin-recovery-repair.js");
+    const { WooInitialDispatchQueue } =
+      await import("../services/woocommerce-recovery/woo-initial-dispatch.queue.js");
+    const adminRecoveryRepairQueue = new WooInitialDispatchQueue();
     const terminalFundingCleanup = new TerminalInitialFundingCleanup(
       prisma,
       wooDispatchLogger,
@@ -129,6 +134,18 @@ void startReadyWorkerProcess({
       getIntervalMs: (runtimeConfig) =>
         runtimeConfig.recoveryRepairIntervalSeconds * 1000,
       run: async (runtimeConfig) => {
+        try {
+          await processAdminRecoveryRepairs(adminRecoveryRepairQueue, (error, recoveryId) => {
+            wooDispatchLogger.error("recovery.admin_repair.failed", {
+              recoveryId,
+              sourceError: initialOutreachDiagnostic(error),
+            });
+          });
+        } catch (error) {
+          wooDispatchLogger.error("recovery.admin_repair.scan_failed", {
+            sourceError: initialOutreachDiagnostic(error),
+          });
+        }
         // Same leased repair cycle, no additional scheduler or queue. A failed
         // discovery pass must not prevent the existing funding cleanup.
         const policy = await readDeliveryContinuityPolicy().catch((error) => {
@@ -279,6 +296,7 @@ void startReadyWorkerProcess({
           );
           const queueResults = await Promise.allSettled([
             wooCouponSyncQueue.close(),
+            adminRecoveryRepairQueue.close(),
             ...webhookReplayQueues.map((queue) => queue.close()),
           ]);
           const connectionResults = await Promise.allSettled(

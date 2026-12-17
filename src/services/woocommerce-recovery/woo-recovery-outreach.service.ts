@@ -35,6 +35,7 @@ import type {
   InitialOutreachAdmissionScope,
 } from "../outbound-whatsapp-admission/outbound-whatsapp-admission.types.js";
 import type { DeliveryOutcome } from "../outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
+import { OutboundPreparationRetryError } from "../outbound-whatsapp-admission/outbound-message-delivery/contracts.js";
 import type { ConfirmedInitialNonDelivery } from "../recovery-delivery-compensation/initial-non-delivery.js";
 import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbound-provider-failure.service.js";
 import type {
@@ -890,6 +891,25 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
               recoveryCreditSourceKey: source.sourceKey,
             });
           } catch (error) {
+            if (error instanceof OutboundPreparationRetryError) {
+              state.stage = "moderation-preparation-retry";
+              const prepared = await this.deps.sender.findExistingAdmission(
+                this.key(attempt.id),
+              );
+              if (
+                prepared?.status !== "PENDING" ||
+                !(await this.isPreparedAdmission(fresh, attempt, prepared.id))
+              ) {
+                throw new Error("WOO_INITIAL_PROVIDER_OUTCOME_UNCERTAIN", {
+                  cause: error,
+                });
+              }
+              return this.deferPreparation(
+                state,
+                "MODERATION_RETRY",
+                error.retryAt.getTime(),
+              );
+            }
             // The error may be a timeout AFTER provider admission. Existing
             // canonical billing decides definitive vs ambiguous; a confirmed
             // send must never be refunded. Never mark this attempt FAILED on an

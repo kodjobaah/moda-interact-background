@@ -1,3 +1,4 @@
+import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 import {
   MAX_MODERATION_EXCEPTION_LOG_CHARS,
@@ -11,6 +12,11 @@ const hostile =
   "postgres://user:secret@db.example.test/private?token=very-secret";
 
 describe("ARCH-040 bounded moderation failure diagnostics", () => {
+  it("recognizes SDK timeout errors without relying on Error.name", () => {
+    const error = new OpenAI.APIConnectionTimeoutError();
+    expect(moderationProviderFailure(error).diagnostic.code).toBe("provider_timeout");
+  });
+
   it.each([
     [401, "provider_authentication_failed"],
     [403, "provider_permission_denied"],

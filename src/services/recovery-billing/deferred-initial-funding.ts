@@ -42,6 +42,8 @@ export type PreparedFundingScope = Omit<
   ExistingInitialOutreachCreditInput,
   "outboundMessageId"
 > & { outboundMessageId: string };
+import { holdForManualApproval } from "../manual-recovery-approval.service.js";
+
 type Tx = Prisma.TransactionClient;
 const blocked = (
   reason: Extract<
@@ -56,6 +58,7 @@ const blocked = (
 export async function lockPreparedInitialFunding(
   tx: Tx,
   scope: PreparedFundingScope,
+  adminAmbiguousReservationId?: string,
 ) {
   const pointer = await tx.conversation.findUnique({
     where: { checkoutRecoveryId: scope.recoveryId },
@@ -118,7 +121,13 @@ export async function lockPreparedInitialFunding(
     attempt.id,
   );
   requireLineage(
-    source && isUnusedInitialFunding(source.reservation),
+    source &&
+      (adminAmbiguousReservationId
+        ? source.reservation.id === adminAmbiguousReservationId &&
+          source.reservation.status === "AMBIGUOUS" &&
+          !source.reservation.marketingDeferredAt &&
+          isUnusedInitialFunding({ ...source.reservation, status: "RESERVED" })
+        : isUnusedInitialFunding(source.reservation)),
     "deferred funding source not unused",
   );
   requireLineage(
@@ -181,6 +190,43 @@ export async function releaseUnusedDeferredFunding(
     "deferred funding release marker changed",
   );
   return r.id;
+}
+
+/** Admin-only callers must verify their persisted command before invoking this.
+ * AMBIGUOUS still holds capacity. Restore its state under the provider fence
+ * before using the ordinary pre-provider funding and accounting path. */
+export async function repairAmbiguousPreparedInitialFunding(
+  tx: Tx,
+  scope: PreparedFundingScope,
+  reservationId: string,
+  now: Date,
+): Promise<"repaired" | "awaiting-approval"> {
+  const { attempt, source } = await lockPreparedInitialFunding(
+    tx,
+    scope,
+    reservationId,
+  );
+  requireLineage(
+    attempt.sequence === 1,
+    "repair requires the original outreach",
+  );
+  if (await holdForManualApproval(scope.recoveryId, scope.shopId, tx))
+    return "awaiting-approval";
+  const restored = await tx.usageReservation.updateMany({
+    where: {
+      id: source.reservation.id,
+      shopId: scope.shopId,
+      status: "AMBIGUOUS",
+    },
+    data: { status: "RESERVED" },
+  });
+  requireLineage(restored.count === 1, "repair reservation changed");
+  const result = await reactivatePreparedInitialFunding(tx, scope, now);
+  requireLineage(
+    result.kind === "admitted",
+    "repair funding no longer eligible",
+  );
+  return "repaired";
 }
 
 /** Reactivate the exact historical source only. No new canonical reservation

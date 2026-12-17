@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { RecoveryBillingService } from "../../../src/services/recovery-billing.service.js";
 import { EffectiveBillingPolicyError } from "../../../src/services/effective-billing-policy.service.js";
 import { PostContractRecoveryPolicyError } from "../../../src/services/post-contract-recovery-policy.service.js";
+import { hasInitialRecoveryApproval } from "../../../src/services/manual-recovery-approval.service.js";
 
 import {
   createDatabase,
@@ -12,7 +13,56 @@ import {
   unavailablePromotionalReservationService,
 } from "./recovery-billing/recovery-billing.test-support.js";
 
+vi.mock("../../../src/services/manual-recovery-approval.service.js", () => ({
+  hasInitialRecoveryApproval: vi.fn(),
+}));
+
 describe("RecoveryBillingService", () => {
+  it("admits approved first outreach when the plan offers recovery and automatic outreach is off", async () => {
+    const policy = {
+      ...freePolicy(),
+      features: new Set<string>(),
+      checkoutRecoveryOffered: true,
+    };
+    const reservation = {
+      reserve: vi.fn(async () => ({
+        kind: "reserved" as const,
+        reservation: {},
+        counter: "FREE_LIFETIME_RECOVERY_CREDITS" as const,
+      })),
+      commit: vi.fn(),
+      release: vi.fn(),
+      markAmbiguous: vi.fn(),
+    };
+    const service = new RecoveryBillingService(
+      createDatabase() as never,
+      { resolve: vi.fn(async () => policy) } as never,
+      reservation as never,
+      reservation as never,
+      paidIncludedReservationService() as never,
+      unavailablePromotionalReservationService() as never,
+    );
+    const input = { shopId: "shop-1", recoveryId: "recovery-1", outreachAttemptId: "attempt-1" };
+
+    vi.mocked(hasInitialRecoveryApproval).mockResolvedValueOnce(false);
+    await expect(service.admit(input)).resolves.toEqual({
+      kind: "blocked", reason: "feature-unavailable",
+    });
+    expect(reservation.reserve).not.toHaveBeenCalled();
+
+    vi.mocked(hasInitialRecoveryApproval).mockResolvedValueOnce(true);
+    await expect(service.admit(input)).resolves.toMatchObject({ kind: "admitted" });
+    expect(hasInitialRecoveryApproval).toHaveBeenLastCalledWith(input);
+
+    await expect(service.admit({ ...input, fundingSourceId: "follow-up-1" }))
+      .resolves.toEqual({ kind: "blocked", reason: "feature-unavailable" });
+    policy.newRecoveriesPaused = true;
+    vi.mocked(hasInitialRecoveryApproval).mockResolvedValueOnce(true);
+    await expect(service.admit(input)).resolves.toEqual({
+      kind: "blocked", reason: "paused",
+    });
+  });
+
   it("uses purchased credits after an onboarded Shopify subscription has ended", async () => {
     const freeReservationService = {
       reserve: vi.fn(),

@@ -88,6 +88,14 @@ export class WooInitialDispatchQueue {
     ),
   ) {}
 
+  async state(recoveryId: string, attemptId: string) {
+    const jobId = wooInitialDispatchJobId({ source: "woocommerce", recoveryId, attemptId });
+    const job = await this.queue.getJob(jobId);
+    if (!job) return null;
+    parseWooInitialDispatchJob(job);
+    return job.getState();
+  }
+
   async initial(recoveryId: string, attemptId: string): Promise<void> {
     const data: WooInitialDispatchJob = {
       source: "woocommerce",

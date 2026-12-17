@@ -108,7 +108,9 @@ export function createWooRecoveryOutreachService(input: {
             sequence: 1,
             sentAt: null,
             outboundMessageId: null,
-            status: blocked ? "PENDING" : "CAPACITY_BLOCKED",
+            status: blocked
+              ? { in: ["PENDING", "CAPACITY_BLOCKED"] }
+              : "CAPACITY_BLOCKED",
           },
           data: { status: blocked ? "CAPACITY_BLOCKED" : "PENDING" },
         });
@@ -303,9 +305,10 @@ export function createWooRecoveryOutreachService(input: {
             recovery.id,
             recovery.shopId,
           );
-          const policy = alreadyFinalized || manuallyApproved
-            ? undefined
-            : await recoveryPolicyService.resolve(recovery.shopId);
+          const policy =
+            alreadyFinalized || manuallyApproved
+              ? undefined
+              : await recoveryPolicyService.resolve(recovery.shopId);
           const followUpDueAt = manuallyApproved
             ? null
             : initialFollowUpDeadline(attempt, message, policy);
