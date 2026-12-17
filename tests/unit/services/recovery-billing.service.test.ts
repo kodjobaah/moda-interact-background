@@ -42,24 +42,33 @@ describe("RecoveryBillingService", () => {
       paidIncludedReservationService() as never,
       unavailablePromotionalReservationService() as never,
     );
-    const input = { shopId: "shop-1", recoveryId: "recovery-1", outreachAttemptId: "attempt-1" };
+    const input = {
+      shopId: "shop-1",
+      recoveryId: "recovery-1",
+      outreachAttemptId: "attempt-1",
+    };
 
     vi.mocked(hasInitialRecoveryApproval).mockResolvedValueOnce(false);
     await expect(service.admit(input)).resolves.toEqual({
-      kind: "blocked", reason: "feature-unavailable",
+      kind: "blocked",
+      reason: "feature-unavailable",
     });
     expect(reservation.reserve).not.toHaveBeenCalled();
 
     vi.mocked(hasInitialRecoveryApproval).mockResolvedValueOnce(true);
-    await expect(service.admit(input)).resolves.toMatchObject({ kind: "admitted" });
+    await expect(service.admit(input)).resolves.toMatchObject({
+      kind: "admitted",
+    });
     expect(hasInitialRecoveryApproval).toHaveBeenLastCalledWith(input);
 
-    await expect(service.admit({ ...input, fundingSourceId: "follow-up-1" }))
-      .resolves.toEqual({ kind: "blocked", reason: "feature-unavailable" });
+    await expect(
+      service.admit({ ...input, fundingSourceId: "follow-up-1" }),
+    ).resolves.toEqual({ kind: "blocked", reason: "feature-unavailable" });
     policy.newRecoveriesPaused = true;
     vi.mocked(hasInitialRecoveryApproval).mockResolvedValueOnce(true);
     await expect(service.admit(input)).resolves.toEqual({
-      kind: "blocked", reason: "paused",
+      kind: "blocked",
+      reason: "paused",
     });
   });
 
