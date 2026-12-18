@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectionRedis } from "../../src/lib/redis.js";
 import {
+  admitInitialOutreach,
+  hasInitialOutreachAdmission,
+} from "../../src/services/initial-outreach-gate.service.js";
+import {
   closeManualRecoveryApprovalQueue,
   enqueueApprovedRecoveries,
+  reopenFailedManualApprovals,
 } from "../../src/services/manual-recovery-approval-queue.js";
 import { moderationAssessmentService } from "../../src/services/conversation-moderation/moderation-assessment.service.js";
 import { outboundWhatsAppAdmissionService } from "../../src/services/outbound-whatsapp-admission.service.js";
@@ -34,7 +39,7 @@ describe.runIf(
     vi.unstubAllEnvs();
   });
 
-  it("sends one initial WhatsApp message after approval while automatic recovery stays off", async () => {
+  it("reopens a failed approval and sends one initial message after merchant retry with automatic recovery off", async () => {
     const fixture = await createWooOutreachFixture();
     const { db, shopId, recoveryId } = fixture;
     const runtime = createWooRecoveryRuntime("moda-recovery-worker");
@@ -124,16 +129,57 @@ describe.runIf(
 
       // Persist the same approval handoff as the merchant API. The production
       // publisher and worker own all processing after this database write.
-      expect(
-        await db.$executeRaw`
-        UPDATE commerce."CheckoutRecovery"
-        SET "manualApprovalGrantedAt" = CURRENT_TIMESTAMP
-        WHERE id = ${recoveryId} AND status = 'DETECTED'
-          AND "manualApprovalRequestedAt" IS NOT NULL
-          AND "manualApprovalGrantedAt" IS NULL
-      `,
-      ).toBe(1);
+      async function approveFromQueue() {
+        expect(
+          await db.$executeRaw`
+            UPDATE commerce."CheckoutRecovery"
+            SET "manualApprovalGrantedAt" = CURRENT_TIMESTAMP
+            WHERE id = ${recoveryId} AND status = 'DETECTED'
+              AND "manualApprovalRequestedAt" IS NOT NULL
+              AND "manualApprovalGrantedAt" IS NULL
+          `,
+        ).toBe(1);
+        await enqueueApprovedRecoveries(5);
+      }
+
+      const approvalScope = {
+        recoveryId,
+        shopId,
+        outreachAttemptId: attempt.id,
+      };
+      const dispatch = runtime.orchestrator.onInitialDispatch.bind(
+        runtime.orchestrator,
+      );
+      const failBeforeSending = vi
+        .spyOn(runtime.orchestrator, "onInitialDispatch")
+        .mockImplementation(async () => {
+          expect(await admitInitialOutreach(approvalScope)).toBe("admitted");
+          throw new Error("fixture product lookup was denied");
+        });
+
+      await approveFromQueue();
+      await expect
+        .poll(() => queue.state(recoveryId, attempt.id), { timeout: 20_000 })
+        .toBe("failed");
+      expect(send).not.toHaveBeenCalled();
+      expect(await hasInitialOutreachAdmission(approvalScope)).toBe(true);
+
+      await reopenFailedManualApprovals(5);
+      expect(await readRecovery()).toMatchObject({
+        status: "DETECTED",
+        manualApprovalRequestedAt: expect.any(Date),
+        manualApprovalGrantedAt: null,
+        manualApprovalQueuedAt: null,
+      });
+      expect(await hasInitialOutreachAdmission(approvalScope)).toBe(false);
+      expect(await admitInitialOutreach(approvalScope)).toBe(
+        "awaiting-approval",
+      );
       await enqueueApprovedRecoveries(5);
+      expect(send).not.toHaveBeenCalled();
+
+      failBeforeSending.mockImplementation(dispatch);
+      await approveFromQueue();
       await expect.poll(readRecovery, { timeout: 20_000 }).toMatchObject({
         status: "MESSAGE_SENT",
         manualApprovalQueuedAt: expect.any(Date),

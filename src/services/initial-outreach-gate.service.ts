@@ -33,6 +33,8 @@ export async function hasInitialOutreachAdmission(
       WHERE r.id = ${scope.recoveryId} AND r."shopId" = ${scope.shopId}
         AND r.status = 'DETECTED' AND r."completedAt" IS NULL
         AND r."expiredAt" IS NULL AND r."messageSentAt" IS NULL
+        AND (r."manualApprovalRequestedAt" IS NULL
+          OR r."manualApprovalRequestedAt" <= r."manualApprovalGrantedAt")
         AND a.id = ${scope.outreachAttemptId}
         AND a.sequence = 1 AND a.trigger = 'INITIAL' AND a."sentAt" IS NULL
         AND h.source = ${source} AND h.reason IN ('automatic', 'manual')
