@@ -1,4 +1,4 @@
-import { hasInitialRecoveryApproval } from "./manual-recovery-approval.service.js";
+import { recoveryFundingFeatureEnabled } from "./recovery-billing/recovery-feature.js";
 import type { PreparedFundingScope } from "./recovery-billing/deferred-initial-funding.js";
 import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 
@@ -49,7 +49,6 @@ export type {
   RecoveryProviderFailureDisposition,
 } from "./recovery-billing/recovery-billing.types.js";
 
-const CHECKOUT_RECOVERY_FEATURE_KEY = "checkout_recovery";
 
 type RecoveryBillingDatabase = RecoveryCapacityExhaustionNotificationDatabase;
 
@@ -258,15 +257,15 @@ export class RecoveryBillingService {
     }
 
     if (
-      !current.features.has(CHECKOUT_RECOVERY_FEATURE_KEY) &&
-      (!current.checkoutRecoveryOffered ||
-        !input.outreachAttemptId ||
-        input.fundingSourceId !== undefined ||
-        !(await hasInitialRecoveryApproval({
+      !(await recoveryFundingFeatureEnabled(
+        current,
+        {
           shopId: current.shopId,
           recoveryId: input.recoveryId,
-          outreachAttemptId: input.outreachAttemptId,
-        })))
+          ...(input.outreachAttemptId ? { outreachAttemptId: input.outreachAttemptId } : {}),
+        },
+        input.outreachAttemptId !== undefined && input.fundingSourceId === undefined,
+      ))
     ) {
       await this.releaseBeforeProvider(input.admission);
       return { kind: "blocked", reason: "feature-unavailable" };

@@ -75,6 +75,7 @@ export class RecoveryOutreachMcpSelectorService {
       maxCalls?: number;
       maxProductDetailReads?: number;
       maxToolResultBytes?: number;
+      initialOutreach?: CommerceOutreachMcpIdentity["initialOutreach"];
     }>,
     dependencies: RecoveryOutreachMcpSelectorDependencies = {},
   ) {
@@ -86,6 +87,7 @@ export class RecoveryOutreachMcpSelectorService {
     const identity: CommerceOutreachMcpIdentity = {
       shopId: input.shopId,
       toolContext: { purpose: "INITIAL_RECOVERY_OUTREACH" },
+      ...(input.initialOutreach ? { initialOutreach: input.initialOutreach } : {}),
     };
     this.client = (
       dependencies.clientFactory ??

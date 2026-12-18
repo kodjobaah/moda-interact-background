@@ -1,3 +1,4 @@
+import { originalInitialOutreachScope } from "../initial-outreach-gate.service.js";
 import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import {
   initialOutreachRecoveryStateAllowed,
@@ -678,6 +679,9 @@ export class CheckoutPriceReconciliationService {
     const timer: TimerHandle = this.setTimer(expire, remaining);
     let next = 0;
     const callerAbortError = waitForAbort(input.signal);
+    const initialOutreach = this.dependencies.stage === "FOLLOW_UP"
+      ? undefined
+      : originalInitialOutreachScope(input.checkoutRecoveryId, input.outreachAttemptId);
 
     const worker = async () => {
       while (true) {
@@ -702,6 +706,7 @@ export class CheckoutPriceReconciliationService {
             toolContext: CommerceOutreachToolContextSchema.parse({
               purpose: "INITIAL_RECOVERY_OUTREACH",
             }),
+            ...(initialOutreach ? { initialOutreach } : {}),
             signal: readSignal,
           }),
         );

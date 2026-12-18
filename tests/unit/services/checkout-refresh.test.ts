@@ -189,6 +189,15 @@ vi.mock(
     },
   }),
 );
+vi.mock(
+  "../../../src/services/initial-outreach-gate.service.js",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../../src/services/initial-outreach-gate.service.js")
+    >()),
+    admitInitialOutreach: vi.fn().mockResolvedValue("admitted"),
+  }),
+);
 vi.mock("../../../src/services/recovery-policy.service.js", () => ({
   recoveryPolicyService: {
     resolve: vi.fn(async () => ({

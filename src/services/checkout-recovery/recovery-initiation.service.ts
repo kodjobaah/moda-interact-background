@@ -43,7 +43,7 @@ import {
   recoveryConsentAdmissionService,
   type RecoveryConsentAdmissionPort,
 } from "./recovery-consent-admission.service.js";
-import { holdForManualApproval } from "../manual-recovery-approval.service.js";
+import { admitInitialOutreach } from "../initial-outreach-gate.service.js";
 import { RecoveryOutreachFinalizationService } from "./recovery-outreach-finalization.service.js";
 import { canonicalizeRecoveryRecipient } from "./recovery-recipient-canonicalization.js";
 import {
@@ -702,7 +702,6 @@ export class RecoveryInitiationService {
     }
 
     if (admissionGate && !(await admissionGate())) return recovery;
-    if (await holdForManualApproval(recovery.id, recovery.shopId)) return recovery;
 
     // The attempt identity is required by BG016's fresh, attempt-bound price
     // preflight. Creating this row does not reserve capacity or permit a send.
@@ -712,11 +711,6 @@ export class RecoveryInitiationService {
       policy,
       recipient,
     });
-    const conversation =
-      await conversationService.getOrCreateRecoveryConversation(
-        recovery.id,
-        event.internationalContext,
-      );
 
     const initialScope = {
       shopId: recovery.shopId,
@@ -768,6 +762,14 @@ export class RecoveryInitiationService {
       if (window.kind === "held")
         throw new InitialMarketingDeferred(window, now);
     }
+
+    if ((await admitInitialOutreach(initialScope)) !== "admitted") return recovery;
+
+    const conversation =
+      await conversationService.getOrCreateRecoveryConversation(
+        recovery.id,
+        event.internationalContext,
+      );
 
     const sender = await recoverySenderPoolService.allocate({
       conversationId: conversation.id,
@@ -835,19 +837,6 @@ export class RecoveryInitiationService {
       outreachAttemptId: attempt.id,
       customerFirstName: event.customer.firstName,
     });
-    if (
-      selected.kind === "unavailable" &&
-      selected.reason === "OUTREACH_EVALUATION_DENIED"
-    ) {
-      const recheck =
-        await recoveryOutreachAttemptService.recheckDisabledInitialRecovery({
-          shopId: recovery.shopId,
-          recoveryId: recovery.id,
-          outreachAttemptId: attempt.id,
-        });
-      if (recheck === "discarded") return recovery;
-      if (recheck) throw recheck;
-    }
     if (
       selected.kind === "prepared" ||
       selected.reason === "OUTREACH_EVALUATION_DENIED"

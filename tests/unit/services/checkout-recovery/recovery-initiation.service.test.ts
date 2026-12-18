@@ -54,7 +54,6 @@ const mocks = vi.hoisted(() => ({
     getOrCreate: vi.fn(),
     markStatus: vi.fn(),
     markInitialFailureIfOpen: vi.fn(),
-    recheckDisabledInitialRecovery: vi.fn().mockResolvedValue(null),
     recordInitialPreparationDenial: vi.fn().mockResolvedValue({ count: 0 }),
     markWaitingAfterConfirmedSend: vi.fn(),
   },
@@ -77,6 +76,10 @@ vi.mock(
   () => ({ recoverySenderPoolService: mocks.senderPool }),
 );
 
+vi.mock("../../../../src/services/initial-outreach-gate.service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/services/initial-outreach-gate.service.js")>()),
+  admitInitialOutreach: vi.fn().mockResolvedValue("admitted"),
+}));
 vi.mock("../../../../src/lib/db.js", () => ({ default: mocks.prisma }));
 vi.mock(
   "../../../../src/services/checkout-recovery/recovery-shopify-customer.service.js",

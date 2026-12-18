@@ -1,3 +1,4 @@
+import type { admitInitialOutreach } from "../initial-outreach-gate.service.js";
 import { configuredInitialPreparationDeferral } from "../platform-configuration/delivery-continuity.js";
 import { readRecoveryExecutionPolicy } from "../platform-configuration/consumers.js";
 import {
@@ -129,7 +130,7 @@ export interface WooGuardedInitialSender {
 
 /** Each operation is a separately reviewable existing repository capability. */
 export interface WooOutreachDependencies {
-  holdForManualApproval?(recoveryId: string, shopId: string): Promise<boolean>;
+  admitInitialOutreach: typeof admitInitialOutreach;
   marketingWindow?: (
     recipient: string,
     now: Date,
@@ -503,8 +504,6 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             )
               throw new Error("WOO_INITIAL_ATTEMPT_WITHOUT_CONFIRMED_MESSAGE");
           }
-          if (await this.deps.holdForManualApproval?.(fresh.id, fresh.shopId))
-            return this.enqueueOutcome(state, "suppressed", "awaiting-manual-approval");
           const guard = await this.guard(fresh);
           if (guard.kind !== "allowed")
             return this.enqueueOutcome(state, guard.kind, guard.reason);
@@ -639,8 +638,6 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             )
               throw new Error("WOO_INITIAL_ATTEMPT_WITHOUT_CONFIRMED_MESSAGE");
           }
-          if (await this.deps.holdForManualApproval?.(fresh.id, fresh.shopId))
-            return this.dispatchOutcome(state, "suppressed", "awaiting-manual-approval");
           const guard = await this.guard(fresh);
           if (guard.kind !== "allowed")
             return this.dispatchOutcome(state, guard.kind, guard.reason);
@@ -676,6 +673,20 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
           }
           this.requireInitial(attempt, guard.recipient);
           state.attemptId = attempt.id;
+          state.stage = "initial-outreach-gate";
+          const gate = await this.deps.admitInitialOutreach({
+            shopId: fresh.shopId,
+            recoveryId,
+            outreachAttemptId: attempt.id,
+          });
+          if (gate !== "admitted")
+            return this.dispatchOutcome(
+              state,
+              "suppressed",
+              gate === "awaiting-approval"
+                ? "awaiting-manual-approval"
+                : "initial-outreach-ineligible",
+            );
           state.stage = "select-marketing-template";
           const selected = await this.deps.templates.select(
             fresh.shopId,

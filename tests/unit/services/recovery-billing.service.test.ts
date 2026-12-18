@@ -13,6 +13,9 @@ import {
   unavailablePromotionalReservationService,
 } from "./recovery-billing/recovery-billing.test-support.js";
 
+vi.mock("../../../src/services/initial-outreach-gate.service.js", () => ({
+  hasInitialOutreachAdmission: vi.fn().mockResolvedValue(false),
+}));
 vi.mock("../../../src/services/manual-recovery-approval.service.js", () => ({
   hasInitialRecoveryApproval: vi.fn(),
 }));

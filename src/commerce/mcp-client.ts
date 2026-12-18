@@ -1,4 +1,5 @@
 import { readDeliveryTimeout } from "../services/platform-configuration/delivery-timeouts.js";
+import type { InitialOutreachScope } from "../services/initial-outreach-gate.service.js";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { isDeepStrictEqual } from "node:util";
 import { observeCommerceTool } from "./observe-tool.js";
@@ -290,6 +291,7 @@ export type McpConfiguration = {
 export type CommerceOutreachMcpIdentity = Readonly<{
   shopId: string;
   toolContext: CommerceOutreachToolContext;
+  initialOutreach?: InitialOutreachScope;
   executionPurpose?: "INITIAL_RECOVERY_OUTREACH";
   releaseId?: string;
 }>;
@@ -332,6 +334,9 @@ export function encodeCommerceContext(
       grant ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(turn.shopId) ||
       !CommerceOutreachToolContextSchema.safeParse(turn.toolContext).success ||
+      (turn.initialOutreach !== undefined &&
+        (!IdSchema.safeParse(turn.initialOutreach.recoveryId).success ||
+          !IdSchema.safeParse(turn.initialOutreach.outreachAttemptId).success)) ||
       (turn.executionPurpose !== undefined &&
         turn.executionPurpose !== "INITIAL_RECOVERY_OUTREACH") ||
       (turn.releaseId !== undefined &&
@@ -347,6 +352,7 @@ export function encodeCommerceContext(
       JSON.stringify({
         shopId: turn.shopId,
         toolContext: turn.toolContext,
+        ...(turn.initialOutreach ? { initialOutreach: turn.initialOutreach } : {}),
         executionPurpose: "INITIAL_RECOVERY_OUTREACH",
         ...(turn.releaseId ? { releaseId: turn.releaseId } : {}),
       }),

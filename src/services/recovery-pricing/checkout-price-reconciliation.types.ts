@@ -1,3 +1,4 @@
+import type { InitialOutreachScope } from "../initial-outreach-gate.service.js";
 import type { CommerceOutreachToolContext } from "@modainteract/moda-interact-shared/commerce";
 
 export type LinePriceObservation = Readonly<{
@@ -78,6 +79,7 @@ export interface ExactProductReader {
       productId: string;
       variantId: string | null;
       toolContext: CommerceOutreachToolContext;
+      initialOutreach?: InitialOutreachScope;
       signal: AbortSignal;
     }>,
   ): Promise<unknown>;

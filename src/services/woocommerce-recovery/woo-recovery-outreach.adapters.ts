@@ -1,5 +1,5 @@
+import { admitInitialOutreach } from "../initial-outreach-gate.service.js";
 import {
-  holdForManualApproval,
   wasManuallyApproved,
 } from "../manual-recovery-approval.service.js";
 import { readRecipientRetryWindow } from "../recovery-delivery-retry/recipient-window.js";
@@ -48,7 +48,7 @@ export function createWooRecoveryOutreachService(input: {
 }): WooRecoveryOutreachService {
   const followUpFinalizer = new RecoveryOutreachFinalizationService();
   return new WooRecoveryOutreachService({
-    holdForManualApproval,
+    admitInitialOutreach,
     logger: input.logger,
     marketingWindow: (recipient, now) =>
       readRecipientRetryWindow(prisma, { intentId: null, recipient, now }),
@@ -157,32 +157,6 @@ export function createWooRecoveryOutreachService(input: {
           policy: policy ?? (await recoveryPolicyService.resolve(shopId)),
           conversationLanguageTag: conversation?.languageTag ?? null,
         });
-        if (
-          selected.kind === "unavailable" &&
-          selected.reason === "OUTREACH_EVALUATION_DENIED"
-        ) {
-          const recheck =
-            await recoveryOutreachAttemptService.recheckDisabledInitialRecovery(
-              {
-                shopId,
-                recoveryId,
-                outreachAttemptId: attemptId,
-              },
-            );
-          if (recheck === "discarded") {
-            return {
-              kind: "unavailable" as const,
-              reason: "CHECKOUT_RECOVERY_RECHECK_EXHAUSTED",
-            };
-          }
-          if (recheck) {
-            return {
-              kind: "unavailable" as const,
-              reason: recheck.reason,
-              dueAtMs: recheck.dueAtMs,
-            };
-          }
-        }
         if (
           selected.kind === "prepared" ||
           selected.reason === "OUTREACH_EVALUATION_DENIED"

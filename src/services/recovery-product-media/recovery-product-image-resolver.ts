@@ -1,3 +1,4 @@
+import { originalInitialOutreachScope, type InitialOutreachScope } from "../initial-outreach-gate.service.js";
 import { readRecoveryImageTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { createHash } from "node:crypto";
 import type { OutreachCompositeProductSourceV1 } from "@modainteract/moda-interact-shared/commerce/presentation/node";
@@ -132,7 +133,7 @@ type ProductReader = Pick<
 export type OutreachProductImageResolverDependencies = Readonly<{
   database?: MediaDatabase;
   selectorFactory?: (input: {
-    shopId: string;
+    shopId: string; initialOutreach?: InitialOutreachScope;
     signal: AbortSignal;
   }) => ProductReader;
   readPublicMedia?: typeof readShopBrandPublicMediaConfiguration;
@@ -712,7 +713,14 @@ export class RecoveryProductImageResolver {
     input: OutreachProductImageRequest,
     signal: AbortSignal,
   ) {
-    const selector = this.selectorFactory({ shopId: input.shopId, signal });
+    const initialOutreach = input.stage === "FOLLOW_UP"
+      ? undefined
+      : originalInitialOutreachScope(input.checkoutRecoveryId, input.outreachAttemptId);
+    const selector = this.selectorFactory({
+      shopId: input.shopId,
+      signal,
+      ...(initialOutreach ? { initialOutreach } : {}),
+    });
     let primaryError: unknown;
     let productResult:
       | NonNullable<

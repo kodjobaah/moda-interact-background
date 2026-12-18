@@ -221,11 +221,11 @@ describe("pinned published outreach profiles", () => {
       ).rejects.toMatchObject({ code: "UNAVAILABLE" });
     }
   });
-  it("preserves global16 and known semantic3/5 budgets", async () => {
-    for (const [name, limit] of [
-      [names[4], 16],
-      ["commerce_search_products", 3],
-      ["commerce_get_product", 5],
+  it("enforces each call budget with its specific error code", async () => {
+    for (const [name, limit, code] of [
+      [names[4], 16, "UNAVAILABLE"],
+      ["commerce_search_products", 3, "UNAVAILABLE"],
+      ["commerce_get_product", 5, "BUDGET_EXHAUSTED"],
     ] as const) {
       const f = fixture();
       await f.service.connect();
@@ -234,7 +234,7 @@ describe("pinned published outreach profiles", () => {
         await f.service.call(name!, { query: String(i) });
       await expect(
         f.service.call(name!, { query: "more" }),
-      ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      ).rejects.toMatchObject({ code });
       expect(f.client.call).toHaveBeenCalledTimes(limit);
     }
   });

@@ -1,3 +1,4 @@
+import { originalInitialOutreachScope, type InitialOutreachScope } from "../initial-outreach-gate.service.js";
 import { readDeliveryTimeout } from "../platform-configuration/delivery-timeouts.js";
 import { InitialOutreachEvaluationResultSchema } from "@modainteract/moda-interact-shared/commerce/outreach";
 import type { PrismaClient } from "@prisma/client";
@@ -87,6 +88,7 @@ export type InitialOutreachOfferSelectionDependencies = Readonly<{
     maxCalls?: number;
     maxProductDetailReads?: number;
     maxToolResultBytes?: number;
+    initialOutreach?: InitialOutreachScope;
   }) => RecoveryOutreachMcpSelectorService;
   agent?: typeof runInitialOutreachOfferAgent;
   maxMcpCalls?: number;
@@ -151,6 +153,7 @@ function createExactProductReader(
       const selector = createSelector({
         shopId: input.shopId,
         signal: input.signal,
+        ...(input.initialOutreach ? { initialOutreach: input.initialOutreach } : {}),
       });
       try {
         await selector.connect();
@@ -300,6 +303,9 @@ export class InitialOutreachOfferSelectionService {
       maxToolResultBytes: runtimePolicy.initialOutreachMaxToolResultBytes,
       maxModelRequestBytes: runtimePolicy.initialOutreachMaxModelRequestBytes,
     };
+    const initialOutreach = originalInitialOutreachScope(
+      input.checkoutRecoveryId, input.outreachAttemptId,
+    );
     let result: InitialOutreachAgentResult;
     try {
       result = await this.agent(context, {
@@ -307,7 +313,10 @@ export class InitialOutreachOfferSelectionService {
         ...(this.dependenciesModelInvoker
           ? { modelInvoker: this.dependenciesModelInvoker }
           : {}),
-        createSelector: this.createSelector,
+        createSelector: (options) => this.createSelector({
+          ...options,
+          ...(initialOutreach ? { initialOutreach } : {}),
+        }),
         maxMcpCalls,
         executionLimits,
         createModelInvoker: () => this.createModelInvoker(input.shopId),

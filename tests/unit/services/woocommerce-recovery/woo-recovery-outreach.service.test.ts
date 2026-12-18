@@ -171,6 +171,7 @@ function makeFixture() {
   const select = vi.fn(async () => ({ kind: "selected" as const, template }));
   const validateAdmission = vi.fn(async () => true);
   const deps: WooOutreachDependencies = {
+    admitInitialOutreach: vi.fn().mockResolvedValue("admitted"),
     logger: {
       child: () => ({
         info: (event: string, data: Record<string, unknown>) =>
@@ -335,16 +336,28 @@ function sharedLogger(f: ReturnType<typeof makeFixture>) {
   };
 }
 
-it("holds a manual recovery before queueing or funding until the merchant approves", async () => {
+it("holds a queued recovery before offer preparation and resumes after approval", async () => {
   const f = makeFixture();
-  const holdForManualApproval = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-  const service = new WooRecoveryOutreachService({ ...f.deps, holdForManualApproval });
-  await service.enqueueInitial("recovery");
-  expect(f.deps.enqueue.initial).not.toHaveBeenCalled();
-  expect(f.deps.billing.admit).not.toHaveBeenCalled();
-  await service.enqueueInitial("recovery");
+  vi.mocked(f.deps.admitInitialOutreach)
+    .mockResolvedValueOnce("awaiting-approval")
+    .mockResolvedValueOnce("admitted");
+  await f.service.enqueueInitial("recovery-1");
   expect(f.deps.enqueue.initial).toHaveBeenCalledOnce();
+  expect(f.deps.admitInitialOutreach).not.toHaveBeenCalled();
+
+  await expect(f.service.processInitial("recovery-1")).resolves.toEqual({
+    kind: "suppressed",
+    reason: "awaiting-manual-approval",
+  });
+  expect(f.deps.templates.select).not.toHaveBeenCalled();
   expect(f.deps.billing.admit).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+
+  await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
+    kind: "sent",
+  });
+  expect(f.deps.templates.select).toHaveBeenCalledOnce();
+  expect(f.send).toHaveBeenCalledOnce();
 });
 
 describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {

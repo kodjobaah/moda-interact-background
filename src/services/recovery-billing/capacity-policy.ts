@@ -1,4 +1,4 @@
-import { hasInitialRecoveryApproval } from "../manual-recovery-approval.service.js";
+import { recoveryFundingFeatureEnabled } from "./recovery-feature.js";
 import type { Prisma } from "@prisma/client";
 import { freeRecoveryReservationService } from "../free-recovery-reservation.service.js";
 import { purchasedRecoveryReservationService } from "../purchased-recovery-reservation.service.js";
@@ -16,7 +16,6 @@ import {
 import { RecoveryCapacityAdmissionService } from "./recovery-capacity-admission.service.js";
 import type { RecoveryBillingAdmissionResult } from "./recovery-billing.types.js";
 
-const CHECKOUT_RECOVERY_FEATURE_KEY = "checkout_recovery";
 export type CapacityPolicyOutcome = {
   result: RecoveryBillingAdmissionResult;
   exhaustedPolicy?: EffectiveBillingPolicy;
@@ -81,11 +80,9 @@ export async function admitRecoveryCapacityWithPolicy(
     throw error;
   }
   if (
-    !policy.features.has(CHECKOUT_RECOVERY_FEATURE_KEY) &&
-    (ports.retry ||
-      input.fundingSourceId !== undefined ||
-      !policy.checkoutRecoveryOffered ||
-      !(await hasInitialRecoveryApproval(input)))
+    !(await recoveryFundingFeatureEnabled(
+      policy, input, !ports.retry && input.fundingSourceId === undefined,
+    ))
   ) {
     return { result: { kind: "blocked", reason: "feature-unavailable" } };
   }

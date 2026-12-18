@@ -1,3 +1,4 @@
+import { originalInitialOutreachScope, type InitialOutreachScope } from "../initial-outreach-gate.service.js";
 import { readOutreachRevalidationTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import {
@@ -84,6 +85,7 @@ export type CurrentOutreachOfferRevalidationDependencies = Readonly<{
     shopId: string;
     signal: AbortSignal;
     maxProductDetailReads?: number;
+    initialOutreach?: InitialOutreachScope;
   }) => Selector;
   readFence?: (input: {
     shopId: string;
@@ -377,7 +379,11 @@ export class CurrentOutreachOfferRevalidationService {
         (await readOutreachRevalidationTimeoutMs()),
     );
     const signal = AbortSignal.any([input.signal, deadline]);
+    const initialOutreach = input.allowCheckoutValidation
+      ? originalInitialOutreachScope(input.checkoutRecoveryId, input.outreachAttemptId)
+      : undefined;
     const selector = this.createSelector({
+      ...(initialOutreach ? { initialOutreach } : {}),
       shopId: input.shopId,
       signal,
       ...(input.maxProductDetailReads !== undefined

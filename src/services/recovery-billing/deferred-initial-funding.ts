@@ -42,7 +42,7 @@ export type PreparedFundingScope = Omit<
   ExistingInitialOutreachCreditInput,
   "outboundMessageId"
 > & { outboundMessageId: string };
-import { holdForManualApproval } from "../manual-recovery-approval.service.js";
+import { admitInitialOutreach } from "../initial-outreach-gate.service.js";
 
 type Tx = Prisma.TransactionClient;
 const blocked = (
@@ -210,8 +210,9 @@ export async function repairAmbiguousPreparedInitialFunding(
     attempt.sequence === 1,
     "repair requires the original outreach",
   );
-  if (await holdForManualApproval(scope.recoveryId, scope.shopId, tx))
-    return "awaiting-approval";
+  const gate = await admitInitialOutreach(scope, tx);
+  if (gate === "awaiting-approval") return gate;
+  requireLineage(gate === "admitted", "repair initial outreach is no longer eligible");
   const restored = await tx.usageReservation.updateMany({
     where: {
       id: source.reservation.id,
