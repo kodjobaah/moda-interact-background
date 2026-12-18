@@ -1,6 +1,8 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RecoveryCheckoutSeed } from "../../src/events/checkout-events.js";
+import { seedShopifyInitialOutreachConsent } from "./fixtures/shopify-initial-outreach-consent.fixture.js";
 
 vi.mock("../../src/runtime/background-runtime-config.js", () => ({
   backgroundRuntimeConfigService: {
@@ -19,6 +21,10 @@ const suite =
 suite(
   "initial outreach progress candidate worker (PostgreSQL and Redis)",
   () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     async function createWorkerJob() {
       process.env.DATABASE_URL = process.env.TEST_DATABASE_URL!;
       const [
@@ -27,14 +33,18 @@ suite(
         domain,
         workerModule,
         fixtureModule,
+        { abandonedCheckoutLookupService },
       ] = await Promise.all([
         import("bullmq"),
         import("../../src/lib/redis.js"),
         import("../../src/domain/pending-recovery-candidate.js"),
         import("../../src/workers/pending-recovery-candidate.worker.js"),
         import("./fixtures/initial-outreach-progress.fixture.js"),
+        import("../../src/services/abandoned-checkout-lookup.service.js"),
       ]);
-      const f = await fixtureModule.createInitialOutreachProgressFixture();
+      const recipient = "447400123456";
+      const f =
+        await fixtureModule.createInitialOutreachProgressFixture(recipient);
       const suffix = randomUUID();
       const jobId = `initial-progress-${suffix}`;
       const queue = new Queue(domain.PENDING_RECOVERY_CANDIDATE_QUEUE, {
@@ -48,13 +58,75 @@ suite(
         where: { id: f.shopId },
         select: { domain: true },
       });
+      const checkoutToken = (await f.recovery()).checkoutToken;
+      const checkoutUrl = `https://${shop.domain}/checkout`;
+      const observedAt = new Date().toISOString();
+      const shopifyCustomerId = "12345";
+      const customer = {
+        shopifyCustomerId: `gid://shopify/Customer/${shopifyCustomerId}`,
+        phone: `+${recipient}`,
+        email: null,
+        firstName: null,
+        lastName: null,
+      };
+      const seed: RecoveryCheckoutSeed = {
+        shop: shop.domain,
+        checkoutToken,
+        cartToken: `cart-${suffix}`,
+        detectedAt: observedAt,
+        checkoutUrl,
+        completedAt: null,
+        currency: "GBP",
+        totalPrice: "10.00",
+        customer,
+        lineItems: [],
+      };
+      // Seed real consent evidence and stub the Shopify lookup. The runner
+      // drops the disposable database after the suite, including this evidence.
+      const consent = await seedShopifyInitialOutreachConsent({
+        database: f.db,
+        shopId: f.shopId,
+        shopifyCustomerId,
+        seed,
+      });
+      if (consent.status !== "MATERIALISED_GRANTED")
+        throw new Error(`Shopify consent fixture failed: ${consent.status}`);
+      await f.db.checkoutRecovery.update({
+        where: { id: f.recoveryId },
+        data: { customerId: consent.customerId },
+      });
+      vi.spyOn(abandonedCheckoutLookupService, "lookup").mockResolvedValue({
+        kind: "found",
+        checkout: {
+          shopifyAbandonedCheckoutId: null,
+          abandonedCheckoutUrl: checkoutUrl,
+          createdAt: observedAt,
+          completedAt: null,
+          shopifyPlus: false,
+          consentReceiptAttribute: { kind: "MISSING" },
+          billingPhone: null,
+          shippingPhone: null,
+          currencyCode: "GBP",
+          totalPrice: "10.00",
+          internationalContext: {
+            languageTag: "en-GB",
+            languageSource: null,
+            countryCode: "GB",
+            currencyCode: "GBP",
+            timeZone: null,
+          },
+          customer,
+          lineItems: [],
+          authoritativeCheckoutAttributes: { kind: "available", values: [] },
+        },
+      });
       const candidate = {
         shopId: f.shopId,
         shopDomain: shop.domain,
-        checkoutToken: (await f.recovery()).checkoutToken,
-        cartToken: null,
-        abandonedCheckoutUrl: "https://example.test/checkout",
-        checkoutCreatedAt: new Date().toISOString(),
+        checkoutToken,
+        cartToken: seed.cartToken,
+        abandonedCheckoutUrl: checkoutUrl,
+        checkoutCreatedAt: observedAt,
       };
       const job = await queue.add(
         domain.EVALUATE_PENDING_RECOVERY_JOB,
@@ -81,71 +153,9 @@ suite(
     }
 
     it("reconciles one confirmed generation through the real candidate queue and worker", async () => {
-      process.env.DATABASE_URL = process.env.TEST_DATABASE_URL!;
-      const [
-        { Queue, QueueEvents },
-        { connectionRedis },
-        domain,
-        workerModule,
-        fixtureModule,
-      ] = await Promise.all([
-        import("bullmq"),
-        import("../../src/lib/redis.js"),
-        import("../../src/domain/pending-recovery-candidate.js"),
-        import("../../src/workers/pending-recovery-candidate.worker.js"),
-        import("./fixtures/initial-outreach-progress.fixture.js"),
-      ]);
-      const f = await fixtureModule.createInitialOutreachProgressFixture();
-      const suffix = randomUUID();
-      const jobId = `initial-progress-${suffix}`;
-      const queue = new Queue(domain.PENDING_RECOVERY_CANDIDATE_QUEUE, {
-        connection: connectionRedis,
-      });
-      const events = new QueueEvents(domain.PENDING_RECOVERY_CANDIDATE_QUEUE, {
-        connection: connectionRedis,
-      });
-      const worker = workerModule.createPendingRecoveryCandidateWorker();
+      const { f, queue, events, worker, job } = await createWorkerJob();
       try {
-        const shop = await f.db.shop.findUniqueOrThrow({
-          where: { id: f.shopId },
-          select: { domain: true },
-        });
-        const candidate = {
-          shopId: f.shopId,
-          shopDomain: shop.domain,
-          checkoutToken: (await f.recovery()).checkoutToken,
-          cartToken: null,
-          abandonedCheckoutUrl: "https://example.test/checkout",
-          checkoutCreatedAt: new Date().toISOString(),
-        };
-        const job = await queue.add(
-          domain.EVALUATE_PENDING_RECOVERY_JOB,
-          candidate,
-          {
-            jobId,
-            attempts: 1,
-            removeOnComplete: false,
-            removeOnFail: false,
-          },
-        );
-        await Promise.all([worker.waitUntilReady(), events.waitUntilReady()]);
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error(`Candidate job did not finish: ${jobId}`)),
-            25_000,
-          );
-          worker.on("completed", (completed) => {
-            if (completed.id !== jobId) return;
-            clearTimeout(timer);
-            resolve();
-          });
-          worker.on("failed", (failed, error) => {
-            if (failed?.id !== jobId) return;
-            clearTimeout(timer);
-            reject(error);
-          });
-        });
-
+        await job.waitUntilFinished(events, 25_000);
         expect((await f.recovery()).status).toBe("MESSAGE_SENT");
         expect(await f.attempt()).toMatchObject({
           status: "WAITING_FOR_RESPONSE",
@@ -170,7 +180,6 @@ suite(
         await worker.close();
         await events.close();
         await queue.close();
-        await f.db.shop.deleteMany({ where: { id: f.shopId } });
         await f.close();
       }
     }, 60_000);
@@ -239,46 +248,24 @@ suite(
         cleanup.mockRestore();
         await context.events.close();
         await (await context.queue.getJob(context.jobId))!.remove();
-        await context.queue.add(context.jobName, context.candidate, {
-          jobId: context.jobId,
-          attempts: 3,
-          backoff: { type: "exponential", delay: 1_000 },
-          removeOnComplete: false,
-          removeOnFail: false,
-        });
+        const retryJob = await context.queue.add(
+          context.jobName,
+          context.candidate,
+          {
+            jobId: context.jobId,
+            attempts: 3,
+            backoff: { type: "exponential", delay: 1_000 },
+            removeOnComplete: false,
+            removeOnFail: false,
+          },
+        );
         const { QueueEvents } = await import("bullmq");
         const retryEvents = new QueueEvents(context.queue.name, {
           connection: context.queue.opts.connection,
         });
         await retryEvents.waitUntilReady();
         try {
-          await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(
-              () =>
-                reject(
-                  new Error(`Explicit retry did not finish: ${context.jobId}`),
-                ),
-              25_000,
-            );
-            retryEvents.on("completed", ({ jobId }) => {
-              if (jobId !== context.jobId) return;
-              clearTimeout(timer);
-              resolve();
-            });
-            retryEvents.on("failed", async ({ jobId }) => {
-              if (jobId !== context.jobId) return;
-              const failedJob = await context.queue.getJob(context.jobId);
-              if (!failedJob || (await failedJob.getState()) !== "failed")
-                return;
-              clearTimeout(timer);
-              reject(
-                new Error(
-                  failedJob.failedReason ||
-                    "Explicit retry failed without a reason",
-                ),
-              );
-            });
-          });
+          await retryJob.waitUntilFinished(retryEvents, 25_000);
         } finally {
           await retryEvents.close();
         }
@@ -295,7 +282,6 @@ suite(
         await context.worker.close();
         await context.events.close();
         await context.queue.close();
-        await context.f.db.shop.deleteMany({ where: { id: context.f.shopId } });
         await context.f.close();
       }
     }, 90_000);
@@ -309,7 +295,6 @@ suite(
         .mockImplementation((...args) => {
           for (const arg of args) if (typeof arg === "string") output.push(arg);
         });
-      const context = await createWorkerJob();
       const finalization = (
         checkoutRecoveryService as unknown as {
           finalizationService: {
@@ -323,10 +308,9 @@ suite(
       const support = vi
         .spyOn(finalization, "finalizeConfirmedInitial")
         .mockRejectedValueOnce(persistenceError);
+      const context = await createWorkerJob();
       try {
-        await expect(
-          context.job.waitUntilFinished(context.events),
-        ).resolves.toBeDefined();
+        await context.job.waitUntilFinished(context.events, 60_000);
         expect(support).toHaveBeenCalledTimes(2);
         const records = output.flatMap((record) => {
           try {
@@ -371,7 +355,6 @@ suite(
         await context.worker.close();
         await context.events.close();
         await context.queue.close();
-        await context.f.db.shop.deleteMany({ where: { id: context.f.shopId } });
         await context.f.close();
       }
     }, 90_000);

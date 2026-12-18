@@ -35,9 +35,14 @@ export function registerLanguageHostTests() {
       expect(result.replyText).toContain("Veuillez contacter");
     });
 
-    it("A1 legacy preference does not block substantive recovery language detection", async () => {
+    it("keeps a customer's explicit language on a substantive recovery turn", async () => {
       f.state.languageTag = "fr";
       f.state.languageSource = "CUSTOMER_EXPLICIT";
+      await expect(f.run(async () => f.final())).resolves.toMatchObject({
+        detectedLanguageTag: null,
+        detectedLanguageConfidence: null,
+        commercePresentation: { resolvedReplyLanguageTag: "fr" },
+      });
       await expect(
         f.run(async () =>
           f.final({
@@ -45,7 +50,12 @@ export function registerLanguageHostTests() {
             detectedLanguageConfidence: 0.99,
           }),
         ),
-      ).resolves.toMatchObject({ detectedLanguageTag: "en" });
+      ).rejects.toMatchObject({
+        code: "INVALID_FINAL",
+        diagnostic: {
+          runnerDiagnostic: { reasonCode: "FINAL_LANGUAGE_MISMATCH" },
+        },
+      });
     });
 
     it("logs model language candidates and unstable-input rejection without customer text", async () => {

@@ -91,7 +91,9 @@ suite("ARCH-047 BG009 PostgreSQL prepared human send", () => {
   }
 
   it("moderates and sends exactly the committed wrapped message, retaining original intent", async () => {
-    const f = await humanDispatchFixture("bg009-wrap-equality");
+    const f = await humanDispatchFixture("bg009-wrap-equality", {
+      pooledSender: true,
+    });
     let cleanup: (() => Promise<void>) | undefined;
     try {
       cleanup = await withPublishedWrapper(f);
@@ -141,7 +143,9 @@ suite("ARCH-047 BG009 PostgreSQL prepared human send", () => {
   }, 120_000);
 
   it("freezes explicit no-wrapper passthrough and uses the same moderated admission path", async () => {
-    const f = await humanDispatchFixture("bg009-passthrough");
+    const f = await humanDispatchFixture("bg009-passthrough", {
+      pooledSender: true,
+    });
     try {
       const text = "Original text without any configured wrapper";
       const commandId = await f.addCommand({ textBody: text });
@@ -181,7 +185,9 @@ suite("ARCH-047 BG009 PostgreSQL prepared human send", () => {
   }, 120_000);
 
   it("wrapper-only abusive content is BLOCKED before permit or provider send", async () => {
-    const f = await humanDispatchFixture("bg009-wrapper-moderation-block");
+    const f = await humanDispatchFixture("bg009-wrapper-moderation-block", {
+      pooledSender: true,
+    });
     let cleanup: (() => Promise<void>) | undefined;
     try {
       cleanup = await withPublishedWrapper(f);
@@ -239,7 +245,9 @@ suite("ARCH-047 BG009 PostgreSQL prepared human send", () => {
   }, 120_000);
 
   it("reuses frozen bytes but suppresses a changed wrapper slot at the final permit", async () => {
-    const f = await humanDispatchFixture("bg009-wrapper-slot-changed");
+    const f = await humanDispatchFixture("bg009-wrapper-slot-changed", {
+      pooledSender: true,
+    });
     let cleanup: (() => Promise<void>) | undefined;
     try {
       cleanup = await withPublishedWrapper(f);

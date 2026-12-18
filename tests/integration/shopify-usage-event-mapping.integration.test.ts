@@ -61,7 +61,18 @@ suite(
       let merchantPricingPlanId: string | undefined;
 
       try {
-        await db.shop.create({ data: { id: shopId, domain } });
+        const providerShopId = BigInt(
+          `0x${suffix.replaceAll("-", "").slice(0, 15)}`,
+        ).toString();
+        await db.shop.create({
+          data: {
+            id: shopId,
+            domain,
+            platform: "SHOPIFY",
+            status: "ACTIVE",
+            shopifyShopId: `gid://shopify/Shop/${providerShopId}`,
+          },
+        });
         const billingPlan = await db.billingPlan.create({
           data: {
             shopifyPlanHandle: `paid-${suffix}`,

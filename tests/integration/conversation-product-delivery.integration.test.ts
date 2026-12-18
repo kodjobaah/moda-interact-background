@@ -181,9 +181,12 @@ integration("Conversation product delivery lifecycle", () => {
             role: "HEADER",
             plan: {
               kind: "TEXT",
-              body: common.boundaries.header + common.boundaries.footer,
+              body: common.variables["shop.name"],
             },
           });
+          expect(imagePart.plan.body).toBe(
+            common.boundaries.body + common.boundaries.footer,
+          );
           expect(composed.compositeReceipt).toBeUndefined();
         }
       }

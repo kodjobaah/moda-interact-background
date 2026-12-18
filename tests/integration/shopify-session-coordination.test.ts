@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createShopifySessionService } from "../../src/services/shopify-session.service.js";
+import {
+  DELIVERY_CONTINUITY_DEFAULTS,
+  DELIVERY_CONTINUITY_KEY,
+} from "../../src/services/platform-configuration/delivery-continuity-policy.js";
 
 const enabled = process.env.MODA_DISPOSABLE_INTEGRATION === "1";
 const describeWithDatabase = enabled ? describe : describe.skip;
@@ -26,6 +30,17 @@ function tokenResponse(accessToken: string, refreshToken: string) {
     refresh_token_expires_in: 86_400,
     scope: "read_products,read_discounts",
   });
+}
+
+function sessionConfiguration(apiKey = "test-key", apiSecret = "test-secret") {
+  return {
+    read: vi.fn(async (key: string) => {
+      if (key === DELIVERY_CONTINUITY_KEY)
+        return { value: DELIVERY_CONTINUITY_DEFAULTS };
+      if (key === "shopify.oauth") return { value: { apiKey, apiSecret } };
+      throw new Error(`Unexpected configuration request: ${key}`);
+    }),
+  };
 }
 
 async function waitForAdvisoryLockWait(): Promise<void> {
@@ -108,19 +123,15 @@ describeWithDatabase(
         requestStarted.resolve();
         return responseReady.promise;
       });
-      const configuration = {
-        read: vi.fn(async () => ({
-          value: { apiKey: "test-key", apiSecret: "test-secret" },
-        })),
-      } as never;
+      const configuration = sessionConfiguration();
       const firstService = createShopifySessionService({
         database: db,
-        configuration,
+        configuration: configuration as never,
         fetchImpl: nativeFetch,
       });
       const secondService = createShopifySessionService({
         database: secondClient,
-        configuration,
+        configuration: configuration as never,
         fetchImpl: nativeFetch,
       });
 
@@ -147,7 +158,11 @@ describeWithDatabase(
           "rotated-access-token",
         ]);
         expect(nativeFetch).toHaveBeenCalledTimes(1);
-        expect(configuration.read).toHaveBeenCalledTimes(1);
+        expect(
+          configuration.read.mock.calls.filter(
+            ([key]) => key === "shopify.oauth",
+          ),
+        ).toHaveLength(1);
         expect(
           await inspection.session.findUniqueOrThrow({
             where: { id: sessionId },
@@ -181,7 +196,7 @@ describeWithDatabase(
       );
       const service = createShopifySessionService({
         database: db,
-        configuration: { read: vi.fn() } as never,
+        configuration: sessionConfiguration() as never,
         fetchImpl: nativeFetch,
       });
       try {
@@ -222,11 +237,10 @@ describeWithDatabase(
       );
       const service = createShopifySessionService({
         database: db,
-        configuration: {
-          read: vi.fn(async () => ({
-            value: { apiKey: "oauth-key-canary", apiSecret: secretCanary },
-          })),
-        } as never,
+        configuration: sessionConfiguration(
+          "oauth-key-canary",
+          secretCanary,
+        ) as never,
         fetchImpl: nativeFetch,
       });
       const errorLog = vi.spyOn(console, "error");
@@ -239,10 +253,13 @@ describeWithDatabase(
           failure = error;
         }
         expect(failure).toMatchObject({ code: "REFRESH_OUTCOME_UNKNOWN" });
-        const diagnostic =
+        const diagnostic = [
           failure instanceof Error
             ? `${failure.name} ${failure.message} ${failure.stack ?? ""}`
-            : String(failure);
+            : String(failure),
+          JSON.stringify(errorLog.mock.calls),
+          JSON.stringify(warnLog.mock.calls),
+        ].join("\n");
         for (const canary of [
           responseCanary,
           secretCanary,
@@ -253,7 +270,9 @@ describeWithDatabase(
           expect(diagnostic).not.toContain(canary);
         }
         expect(errorLog).not.toHaveBeenCalled();
-        expect(warnLog).not.toHaveBeenCalled();
+        expect(JSON.stringify(warnLog.mock.calls)).toContain(
+          "shopify.offline_refresh.failed",
+        );
         expect(nativeFetch).toHaveBeenCalledTimes(1);
         expect(
           await db.session.findUniqueOrThrow({ where: { id: sessionId } }),

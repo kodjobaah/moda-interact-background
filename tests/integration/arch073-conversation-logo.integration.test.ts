@@ -10,6 +10,7 @@ import { PrismaConversationWrapperReadRepository } from "../../src/services/conv
 import { verifiedReadyConversationBrandImage } from "../../src/services/shop-brand-media-runtime/resolver.js";
 import { currentBrandPlanMatches } from "../../src/services/conversation-brand-media.js";
 import { OutboundMessageDeliveryService } from "../../src/services/outbound-whatsapp-admission/outbound-message-delivery.service.js";
+import { frozenPending } from "../../src/services/outbound-whatsapp-admission/outbound-message-delivery/message-preparation.js";
 import { currentRecoveryShopHeaderMatches } from "../../src/services/recovery-conversation/recovery-shop-header-verification.js";
 import {
   freezeBrandMedia,
@@ -61,7 +62,10 @@ function media(domain: string) {
   };
 }
 async function fixture(label: string) {
-  const f = await humanDispatchFixture(label, { checkoutLifetimeDays: 7 });
+  const f = await humanDispatchFixture(label, {
+    checkoutLifetimeDays: 7,
+    pooledSender: true,
+  });
   const domain = `${f.shopId}.example.test`;
   await f.db.shopBrand.create({
     data: {
@@ -301,6 +305,7 @@ suite("ARCH073 logo frozen preparation and final PostgreSQL identity", () => {
     it(`sends a ${path} terminal notice through one frozen image with the complete moderated caption`, async () => {
       const f = await fixture(`logo-notice-${path}`);
       try {
+        const allowance = await f.addFundedInitialAllowance();
         await f.addCommand({ textBody: "seed authorized customer window" });
         await f.changeOwner("HUMAN", "AI", 1);
         const message = await f.db.conversationMessage.create({
@@ -310,6 +315,7 @@ suite("ARCH073 logo frozen preparation and final PostgreSQL identity", () => {
             senderType: "AGENT",
             status: "PENDING",
             content: "reserved",
+            allowanceBlockId: allowance.id,
           },
         });
         const service = new OutboundMessageDeliveryService(
@@ -349,7 +355,7 @@ suite("ARCH073 logo frozen preparation and final PostgreSQL identity", () => {
                 languageCode: "en",
                 bodyParameters: [],
               });
-        expect(result.kind).toBe("admitted");
+        expect(result.kind, JSON.stringify(result)).toBe("admitted");
         const persisted = await f.db.conversationMessage.findUniqueOrThrow({
           where: { id: message.id },
         });
@@ -399,26 +405,25 @@ suite("ARCH073 logo frozen preparation and final PostgreSQL identity", () => {
         where: { id: message.id },
         data: { outboundPresentation: JSON.parse(JSON.stringify(envelope)) },
       });
-      const service = new OutboundMessageDeliveryService(f.db);
-      const read = Reflect.get(service, "frozenPending") as (input: {
-        shopId: string;
-        conversationId: string;
-        messageId: string;
-      }) => Promise<{
-        body: string;
-        header: typeof original.recoveryShopHeader;
-        receipt: { controlRevision: number; inboundVersion: number };
-        plan: typeof original.plan;
-      }>;
       await f.db.conversation.update({
         where: { id: f.conversationId },
         data: { inboundVersion: { increment: 1 } },
       });
-      const restarted = await read.call(service, {
-        shopId: f.shopId,
-        conversationId: f.conversationId,
-        messageId: message.id,
-      });
+      const restarted = await frozenPending(
+        { database: f.db },
+        {
+          shopId: f.shopId,
+          conversationId: f.conversationId,
+          messageId: message.id,
+        },
+      );
+      if (
+        !restarted ||
+        restarted === "INVALID" ||
+        !restarted.receipt ||
+        !restarted.header
+      )
+        throw new Error("Frozen logo preparation could not be restored");
       expect(restarted.body).toBe(frozen.body);
       expect(restarted.header).toEqual(original.recoveryShopHeader);
       expect(restarted.receipt.inboundVersion).toBe(
@@ -481,16 +486,15 @@ suite("ARCH073 logo frozen preparation and final PostgreSQL identity", () => {
           where: { id: message.id },
           data: { outboundPresentation: plan },
         });
-        const service = new OutboundMessageDeliveryService(f.db);
-        const read = Reflect.get(service, "frozenPending") as (
-          input: unknown,
-        ) => Promise<unknown>;
         expect(
-          await read.call(service, {
-            shopId: f.shopId,
-            conversationId: f.conversationId,
-            messageId: message.id,
-          }),
+          await frozenPending(
+            { database: f.db },
+            {
+              shopId: f.shopId,
+              conversationId: f.conversationId,
+              messageId: message.id,
+            },
+          ),
         ).toEqual({ body, plan });
       } finally {
         await f.dispatcher.close();

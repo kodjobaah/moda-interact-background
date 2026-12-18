@@ -51,6 +51,8 @@ function runVitest(environment, signal) {
         ...environment,
         DEPLOYMENT_ENVIRONMENT_NAME: "test",
         MODA_DISPOSABLE_INTEGRATION: "1",
+        MODA_INTEGRATION_TEMPLATE_DATABASE_URL: environment.TEST_DATABASE_URL,
+        MODA_INTEGRATION_ISOLATED_REDIS_URL: environment.TEST_REDIS_URL,
       },
       signal,
     },

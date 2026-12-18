@@ -15,8 +15,15 @@ const h = vi.hoisted(() => ({
       create: vi.fn(),
       updateMany: vi.fn(),
     },
-    conversation: { findUniqueOrThrow: vi.fn(), updateMany: vi.fn() },
+    conversation: {
+      findUniqueOrThrow: vi.fn(),
+      updateMany: vi.fn(),
+      update: vi.fn(),
+    },
+    shopSettings: { findUnique: vi.fn() },
     $queryRaw: vi.fn(),
+    $queryRawUnsafe: vi.fn(),
+    $executeRawUnsafe: vi.fn(),
     $transaction: vi.fn(),
   },
   transcript: vi.fn(),
@@ -107,12 +114,46 @@ vi.mock("../../../src/services/recovery-outreach-attempt.service.js", () => ({
     },
   },
 }));
+vi.mock(
+  "../../../src/services/recovery-sender-pool/inbound-authority.js",
+  async (original) => ({
+    ...(await original<
+      typeof import("../../../src/services/recovery-sender-pool/inbound-authority.js")
+    >()),
+    resolveSenderInbound: async (
+      _db: unknown,
+      event: {
+        customerPhone: string;
+        providerAccountId: string;
+        providerPhoneNumberId: string;
+      },
+    ) => ({
+      kind: "owned",
+      mode: "active",
+      evidence: {
+        conversationId: "c",
+        checkoutRecoveryId: "r",
+        shopId: "s",
+        routeId: "test-route",
+        threadId: "test-thread",
+        canonicalRecipient: event.customerPhone.slice(1),
+        providerAccountId: event.providerAccountId,
+        providerPhoneNumberId: event.providerPhoneNumberId,
+      },
+    }),
+    verifyInboundOwner: vi.fn(async () => undefined),
+    canProcessConversation: async () => true,
+    lockInboundProviderIdentity: vi.fn(async () => undefined),
+  }),
+);
 vi.mock("../../../src/services/recovery-routing.service.js", () => ({
   recoveryRoutingService: {
+    isCurrentActiveRoute: async () => true,
     resolveInboundMessage: async () => {
       h.steps.push("route");
       return {
         kind: "resolved",
+        mode: "active",
         conversationId: "c",
         shopId: "s",
         checkoutRecoveryId: "r",
@@ -135,7 +176,10 @@ vi.mock(
   }),
 );
 vi.mock("../../../src/services/shop-execution-eligibility.service.js", () => ({
-  shopExecutionEligibilityService: { isShopExecutionActive: async () => true },
+  shopExecutionEligibilityService: {
+    isShopExecutionActive: async () => true,
+    evaluate: async () => ({ allowed: true }),
+  },
 }));
 vi.mock(
   "../../../src/services/inbound-whatsapp-abuse-admission.service.js",
@@ -146,6 +190,40 @@ vi.mock(
         return { kind: "allowed" };
       },
       admitSettledTurn: async () => ({ kind: "allowed" }),
+    },
+  }),
+);
+vi.mock(
+  "../../../src/services/conversation-moderation/moderation-turn-gate.js",
+  () => ({
+    moderationTurnGate: {
+      async moderatePending() {
+        expect(h.row.transcriptionStatus).toBe("COMPLETED");
+        return "allowed";
+      },
+    },
+  }),
+);
+vi.mock(
+  "../../../src/services/conversation-wrappers/repository.js",
+  async (original) => ({
+    ...(await original<
+      typeof import("../../../src/services/conversation-wrappers/repository.js")
+    >()),
+    PrismaConversationWrapperReadRepository: class {
+      async loadContext(conversationId: string) {
+        return {
+          conversationId,
+          shopId: "s",
+          merchantLanguageTag: "en-GB",
+          conversationLanguageTag: h.language,
+          checkoutAvailable: false,
+          variables: {},
+        };
+      }
+      async loadSlots() {
+        return [];
+      }
     },
   }),
 );
@@ -199,6 +277,16 @@ const event = {
     voice: true,
   },
 };
+async function processQueuedTurn() {
+  await h.handler({
+    id: "voice-turn",
+    name: "process-conversation-turn",
+    data: h.jobs[0],
+    opts: { attempts: 1 },
+    attemptsMade: 0,
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   h.steps = [];
@@ -209,7 +297,57 @@ beforeEach(() => {
   h.language = "en-GB";
   h.state = { pendingTurnStartedAt: null, lastInboundAt: null };
   h.database.conversationMessage.findFirst.mockResolvedValue(null);
-  h.database.$queryRaw.mockResolvedValue([{ id: "c" }]);
+  h.database.$queryRaw
+    .mockReset()
+    .mockImplementation(async (query: { sql: string }) =>
+      query.sql.includes('AS "recoveryShopId"')
+        ? [
+            {
+              id: "c",
+              type: "RECOVERY",
+              checkoutRecoveryId: "r",
+              recoveryId: "r",
+              recoveryShopId: "s",
+              controlMode: "AI",
+              controlRevision: 0,
+              inboundVersion: h.version,
+              lastProcessedVersion: h.processed,
+              lastMessageAt: h.state.lastInboundAt,
+              ...h.state,
+            },
+          ]
+        : [{ id: "c" }],
+    );
+  h.database.shopSettings.findUnique.mockResolvedValue(null);
+  h.database.conversation.update.mockImplementation(async ({ data }) => {
+    const { inboundVersion, ...state } = data;
+    h.version += inboundVersion.increment;
+    Object.assign(h.state, state);
+    return { inboundVersion: h.version };
+  });
+  h.database.$executeRawUnsafe.mockImplementation(async (query: string) => {
+    if (!query.includes('UPDATE commerce."RecoveryOutreachAttempt"'))
+      throw new Error("Unexpected raw write in voice workflow fixture");
+    h.steps.push("engaged");
+    return 1;
+  });
+  h.database.$queryRawUnsafe.mockImplementation(async (query: string) => {
+    if (query.includes('AS "recoveryStatus"'))
+      return [
+        {
+          id: "c",
+          shopId: "s",
+          recoveryId: "r",
+          checkoutToken: "checkout",
+          recoveryStatus: "ENGAGED",
+          mode: "AI",
+          revision: 0,
+          inboundVersion: h.version,
+          lastInboundAt: h.state.lastInboundAt,
+        },
+      ];
+    throw new Error("Unexpected raw SQL in voice workflow fixture");
+  });
   h.database.conversationMessage.findUnique.mockImplementation(
     async () => h.row,
   );
@@ -228,6 +366,8 @@ beforeEach(() => {
   h.database.conversation.findUniqueOrThrow.mockImplementation(async () => ({
     id: "c",
     type: "RECOVERY",
+    controlMode: "AI",
+    controlRevision: 0,
     checkoutRecoveryId: "r",
     checkoutRecovery: {
       shopId: "s",
@@ -260,6 +400,8 @@ beforeEach(() => {
     lastProcessedVersion: h.processed,
     processingInboundVersion: null,
     processingStartedAt: null,
+    controlMode: "AI",
+    controlRevision: 0,
     ...h.state,
   }));
   h.conversation.claimTurn.mockResolvedValue(true);
@@ -312,7 +454,7 @@ beforeEach(() => {
 it("A2-V02/V06 persists once, admits once, runs once, sends text once across replay", async () => {
   await processInboundMessage(event);
   expect(h.jobs).toHaveLength(1);
-  await h.handler({ name: "process-conversation-turn", data: h.jobs[0] });
+  await processQueuedTurn();
   await processInboundMessage(event);
   expect(h.steps.slice(0, 9)).toEqual([
     "raw-abuse",
@@ -394,14 +536,14 @@ it.each(["provider", "transaction"])(
         };
       });
     else
-      h.database.$queryRaw.mockImplementation(async () => {
+      h.database.$queryRaw.mockImplementationOnce(async () => {
         completePrior();
         return [{ id: "c" }];
       });
     await processInboundMessage(event);
     expect(h.version).toBe(3);
     expect(h.jobs).toHaveLength(1);
-    await h.handler({ name: "process-conversation-turn", data: h.jobs[0] });
+    await processQueuedTurn();
     await processInboundMessage(event);
     expect(h.processed).toBe(3);
     expect(h.language).toBe("fr");

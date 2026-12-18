@@ -2,6 +2,7 @@ import type { FinalTemplateIdentity } from "../../../src/services/recovery-templ
 import { humanDispatchFixture } from "./recovery-human-dispatch.fixture.js";
 import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 import { RecoveryAllowanceService } from "../../../src/services/recovery-allowance/renewal.service.js";
+import { OutboundSendFenceService } from "../../../src/services/recovery-conversation/outbound-send-fence.service.js";
 import {
   followUpTemplateParameters,
   seedApprovedFollowUpRegistration,
@@ -162,6 +163,14 @@ export async function approvedMerchantFollowUpFixture(label: string) {
     identity,
     registrationId: registration.registrationId,
     reserveFollowUp,
+    dispatcher() {
+      return f.dispatcher(undefined, undefined, undefined, undefined, {
+        fence: new OutboundSendFenceService(f.db, async () => null),
+        followUpTemplates: {
+          resolve: async () => preparedFollowUp(identity),
+        } as never,
+      });
+    },
     cleanup,
   };
 }

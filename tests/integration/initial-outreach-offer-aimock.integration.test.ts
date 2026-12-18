@@ -8,6 +8,8 @@ import { runInitialOutreachOfferAgent } from "../../src/agents/initial-outreach-
 import { InitialOutreachAgentContextSchema } from "../../src/agents/initial-outreach-offer.types.js";
 import type { OutreachMcpToolDescriptor } from "../../src/services/recovery-offers/recovery-outreach-mcp-selector.service.js";
 
+const observedAt = new Date().toISOString();
+
 const offer = {
   offerId: "offer-aimock",
   title: "Basket discount",
@@ -25,7 +27,7 @@ const details = {
   facts: {
     provider: "SHOPIFY" as const,
     completeness: "COMPLETE" as const,
-    observedAt: "2026-10-31T12:00:00.000Z",
+    observedAt,
     providerStatus: "ACTIVE",
     unavailableAt: null,
     discountKind: "PERCENTAGE" as const,
@@ -33,7 +35,7 @@ const details = {
     discountCurrency: "GBP",
     targeting: {
       kind: "PRODUCTS" as const,
-      includedProductIds: ["product-aimock"],
+      includedProductIds: ["gid://shopify/Product/101"],
       includedVariantIds: [],
       includedCategoryIds: [],
       includedCollectionIds: [],
@@ -67,7 +69,38 @@ const details = {
   },
 };
 
+const product = {
+  productId: "gid://shopify/Product/101",
+  variantId: "gid://shopify/ProductVariant/102",
+  title: "Basket item",
+  url: "https://shop.example/products/basket-item",
+  available: true,
+  unitPrice: "80.00",
+  currency: "GBP",
+  productType: "Apparel",
+  vendor: "Fixture Shop",
+  categories: [],
+  categoryIds: [],
+  collectionIds: [],
+  imageUrl: null,
+  saleEvidence: null,
+  observedAt,
+};
+
 const tools: OutreachMcpToolDescriptor[] = [
+  {
+    name: "commerce_get_product",
+    description: "Read the current basket product",
+    inputSchema: {
+      type: "object",
+      properties: {
+        productId: { type: "string" },
+        variantId: { type: ["string", "null"] },
+      },
+      required: ["productId", "variantId"],
+      additionalProperties: false,
+    },
+  },
   {
     name: "commerce_get_discount_options",
     description: "List authorised discounts",
@@ -98,6 +131,7 @@ function context() {
     shopId: "shop-aimock",
     checkoutRecoveryId: "recovery-aimock",
     outreachAttemptId: "attempt-aimock",
+    checkoutUrl: "https://shop.example/checkout",
     environment: "TEST",
     platform: "SHOPIFY",
     mode: "AI_BEST_APPLICABLE",
@@ -111,8 +145,8 @@ function context() {
       items: [
         {
           lineKey: "line-0001",
-          productId: "product-aimock",
-          variantId: "variant-aimock",
+          productId: "gid://shopify/Product/101",
+          variantId: "gid://shopify/ProductVariant/102",
           categoryIds: null,
           collectionIds: null,
           isSaleItem: false,
@@ -129,21 +163,21 @@ function context() {
       outreachAttemptId: "attempt-aimock",
       generation: 3,
       basketFingerprint: "b".repeat(64),
-      evaluatedAt: "2026-10-31T12:00:00.000Z",
+      evaluatedAt: observedAt,
       completeness: "COMPLETE",
       reasonCodes: [],
       currentMerchandiseSubtotal: { amountDecimal: "80.00", currency: "GBP" },
       lines: [
         {
           lineKey: "line-0001",
-          productId: "product-aimock",
-          variantId: "variant-aimock",
+          productId: "gid://shopify/Product/101",
+          variantId: "gid://shopify/ProductVariant/102",
           quantity: 1,
           checkoutUnitPrice: "80.00",
           checkoutCurrency: "GBP",
           catalogueUnitPrice: "80.00",
           catalogueCurrency: "GBP",
-          catalogueObservedAt: "2026-10-31T12:00:00.000Z",
+          catalogueObservedAt: observedAt,
           catalogueComparison: "EQUAL",
           checkoutPriceChange: "UNVERIFIABLE",
           reasonCodes: [],
@@ -161,6 +195,7 @@ describe("initial outreach offer agent with local Aimock", () => {
   it("routes real model/tool/model turns through loopback and returns the source-validated offer", async () => {
     const mock = new LLMock({ port: 0 });
     const timeline: string[] = [];
+    const warnings: unknown[] = [];
     const selectorCalls: Array<{
       name: string;
       args: Record<string, unknown>;
@@ -284,6 +319,19 @@ describe("initial outreach offer agent with local Aimock", () => {
             async call(name: string, args: Record<string, unknown>) {
               timeline.push(`tool:${name}`);
               selectorCalls.push({ name, args });
+              if (name === "commerce_get_product") {
+                return {
+                  contractVersion: "commerce.v1",
+                  status: "OK",
+                  data: {
+                    product: {
+                      ...product,
+                      observedAt: new Date().toISOString(),
+                    },
+                  },
+                  renderedText: "Verified basket product.",
+                };
+              }
               if (name === "commerce_get_discount_options") {
                 return {
                   contractVersion: "commerce.v1",
@@ -301,7 +349,15 @@ describe("initial outreach offer agent with local Aimock", () => {
                 return {
                   contractVersion: "commerce.v1",
                   status: "OK",
-                  data: { details },
+                  data: {
+                    details: {
+                      ...details,
+                      facts: {
+                        ...details.facts,
+                        observedAt: new Date().toISOString(),
+                      },
+                    },
+                  },
                   renderedText: "Source details.",
                 };
               }
@@ -311,11 +367,18 @@ describe("initial outreach offer agent with local Aimock", () => {
           }) as never,
         logger: {
           info: () => undefined,
-          warn: () => undefined,
+          warn: (_event, fields) => {
+            warnings.push(fields);
+          },
           error: () => undefined,
         },
       });
 
+      if (result.kind === "FAILURE")
+        throw new Error(
+          `Offer evaluation failed: ${JSON.stringify({ result, warnings })}`,
+        );
+      expect(result).toMatchObject({ kind: "CHECKOUT_DISCOUNT" });
       const requests = mock
         .getRequests()
         .filter(
@@ -323,18 +386,36 @@ describe("initial outreach offer agent with local Aimock", () => {
             entry.method === "POST" && entry.path.endsWith("/chat/completions"),
         );
       expect(requests).toHaveLength(3);
-      expect(timeline).toEqual([
+      expect(timeline[0]).toBe("tool:commerce_get_product");
+      expect(
+        timeline.filter((event) => event !== "tool:commerce_get_product"),
+      ).toEqual([
         "model",
         "tool:commerce_get_discount_options",
         "model",
         "tool:commerce_get_discount_details",
         "model",
+        "tool:commerce_get_discount_details",
       ]);
-      expect(selectorCalls.map(({ name }) => name)).toEqual([
+      const productReads = selectorCalls.filter(
+        ({ name }) => name === "commerce_get_product",
+      );
+      expect(productReads.length).toBeGreaterThan(0);
+      for (const { args } of productReads)
+        expect(args).toEqual({
+          productId: product.productId,
+          variantId: product.variantId,
+        });
+      const discountReads = selectorCalls.filter(
+        ({ name }) => name !== "commerce_get_product",
+      );
+      expect(discountReads.map(({ name }) => name)).toEqual([
         "commerce_get_discount_options",
         "commerce_get_discount_details",
+        "commerce_get_discount_details",
       ]);
-      expect(selectorCalls[1]?.args).toEqual({ offerId: "offer-aimock" });
+      for (const { args } of discountReads.slice(1))
+        expect(args).toEqual({ offerId: "offer-aimock" });
       for (const request of requests) {
         expect(request.response.status).toBe(200);
         expect((request.body as { model: string }).model).toBe(modelName);

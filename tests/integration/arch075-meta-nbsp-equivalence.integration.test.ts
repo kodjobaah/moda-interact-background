@@ -62,7 +62,7 @@ suite(
       const bindings = {
         headerMediaRole: "LOGO",
         header: [],
-        body: [{ position: 1, variable: "checkout.url" }],
+        body: [{ position: 1, variable: "checkout.itemsSummary" }],
         buttons: [{ index: 0, subType: "url", variable: "checkout.url" }],
       };
       const submitted = fingerprint({
@@ -135,6 +135,26 @@ suite(
           },
         });
         shopId = shop.id;
+        const recovery = await db.checkoutRecovery.create({
+          data: {
+            shopId: shop.id,
+            checkoutToken: `nbsp-${suffix}`,
+            lastExternalActivityAt: new Date(),
+            lineItems: [{ title: "Article de test", quantity: 2 }],
+          },
+        });
+        const conversation = await db.conversation.create({
+          data: {
+            shopId: shop.id,
+            checkoutRecoveryId: recovery.id,
+            type: "RECOVERY",
+          },
+        });
+        const permitContext = {
+          conversationId: conversation.id,
+          recoveryId: recovery.id,
+          parameters: { header: [], body: ["2 × Article de test"] },
+        };
         const variant = await db.whatsAppTemplateVariant.create({
           data: {
             shopId: shop.id,
@@ -189,7 +209,12 @@ suite(
         };
         const permit = (value = identity) =>
           db.$transaction((tx) =>
-            checkFinalTemplateRegistration(tx, value, new Date()),
+            checkFinalTemplateRegistration(
+              tx,
+              value,
+              new Date(),
+              permitContext,
+            ),
           );
         const selection = async () => {
           const catalogue = await new PrismaRecoveryTemplateRepository(
@@ -244,6 +269,7 @@ suite(
               tx,
               identity,
               new Date(Date.now() + 61 * 60000),
+              permitContext,
             ),
           ),
         ).toBe("TEMPLATE_PROVIDER_STATUS_STALE");

@@ -25,10 +25,16 @@ export default defineConfig({
     // Without this, the real SDK can bypass the test-only loopback baseURL.
     ...(disposableIntegrationEnabled
       ? {
-          // All integration files share one disposable PostgreSQL/Redis instance.
-          // Global due-command scans must not claim another file's active fixture;
-          // race tests still exercise concurrency explicitly within each file.
+          // Files share the disposable Redis server and run serially. Tests
+          // within a file can still exercise worker concurrency.
           fileParallelism: false,
+          ...(process.env.MODA_INTEGRATION_TEMPLATE_DATABASE_URL
+            ? {
+                setupFiles: [
+                  "tests/integration/fixtures/isolate-infrastructure.ts",
+                ],
+              }
+            : {}),
           // Integration fixtures perform real PostgreSQL I/O. Preserve explicit
           // per-test deadlines while avoiding the unit-test default of 5 seconds.
           testTimeout: 60_000,

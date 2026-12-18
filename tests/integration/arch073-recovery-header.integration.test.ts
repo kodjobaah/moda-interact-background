@@ -17,6 +17,7 @@ suite("ARCH-073 durable tenant header identity", () => {
   it("freezes named header, retains authored bytes and sends the identical moderated body", async () => {
     const f = await humanDispatchFixture("header-human", {
       checkoutLifetimeDays: 7,
+      pooledSender: true,
     });
     const dispatcher = f.dispatcher();
     try {

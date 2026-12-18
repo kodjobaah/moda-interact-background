@@ -2,7 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 import { moderationConfig } from "../../../src/services/conversation-moderation/moderation-policy.js";
 import { OutboundSendFenceService } from "../../../src/services/recovery-conversation/outbound-send-fence.service.js";
-import { approvedMerchantFollowUpFixture } from "./arch047-human-follow-up.fixture.js";
+import {
+  approvedMerchantFollowUpFixture,
+  followUpTemplateParameters,
+} from "./arch047-human-follow-up.fixture.js";
 import { seedApprovedInitialWooTemplateRegistration } from "./woo-approved-initial-template.fixture.js";
 
 /** Disposable SQL permit fixture. Reuse the existing loopback infrastructure
@@ -170,6 +173,7 @@ export async function recoveryWindowFixture(name: string) {
               templateName: identity.providerTemplateName,
               languageCode: identity.providerLanguageCode,
               templateRegistration: identity,
+              templateParameters: followUpTemplateParameters(),
             },
           }
         : {}),

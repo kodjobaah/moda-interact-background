@@ -89,7 +89,7 @@ export async function startPooledHumanDispatchMocks(
       canonicalRecipient: owner.recipient,
     });
     if (allocation.kind !== "assigned")
-      throw new Error(`Fixture sender allocation failed: ${allocation.kind}`);
+      throw new Error(`Fixture sender allocation failed: ${allocation.reason}`);
     if (
       allocation.sender.providerPhoneNumberId !== ownedPoolPhoneId ||
       allocation.sender.providerAccountId !== providerAccountId

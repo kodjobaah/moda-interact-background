@@ -101,12 +101,12 @@ integration("ARCH-047 BG007 human final permit and revocation", () => {
     }
   }, 60_000);
 
-  it("cancels and releases the unconsumed merchant claim if Meta approval changes after preparation", async () => {
+  it("cancels and releases the unconsumed merchant claim if the approved variant is disabled after preparation", async () => {
     const seeded = await approvedMerchantFollowUpFixture(
       "dispatcher-revoked-template",
     );
     try {
-      const { f, identity, registrationId } = seeded;
+      const { f, identity } = seeded;
       const { commandId, attemptId } = await f.addMerchantFollowUpCommand(
         identity.providerTemplateName,
       );
@@ -115,14 +115,11 @@ integration("ARCH-047 BG007 human final permit and revocation", () => {
         now: new Date(),
       });
       const resolver = vi.fn(async () => {
-        // Simulate the observation worker revoking status between BG001 and
-        // the merchant command's short provider-permit transaction.
-        await f.db.whatsAppTemplateMetaRegistration.update({
-          where: { id: registrationId },
-          data: {
-            providerStatus: "UNKNOWN",
-            failureCode: "STATUS_RECONCILIATION_PENDING",
-          },
+        // An explicitly disabled variant is a terminal identity denial.
+        // Pending provider reconciliation instead retains the funded claim.
+        await f.db.whatsAppTemplateVariant.update({
+          where: { id: identity.variantId },
+          data: { enabled: false },
         });
         return preparedFollowUp(identity);
       });

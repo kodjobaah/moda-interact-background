@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 import {
   createLogger,
@@ -9,9 +10,11 @@ import { RecoveryInitialOutreachSupportNoticeService } from "../../../src/servic
 import { RecoveryOutreachFinalizationService } from "../../../src/services/checkout-recovery/recovery-outreach-finalization.service.js";
 import { createInitialOutreachCreditFixture } from "./arch056-initial-outreach-credit.fixture.js";
 
-export async function createInitialOutreachProgressFixture() {
+export async function createInitialOutreachProgressFixture(recipient?: string) {
   const credit = await createInitialOutreachCreditFixture({
     withCredit: false,
+    shopId: randomUUID().replaceAll("-", ""),
+    ...(recipient ? { recipient } : {}),
   });
   await credit.db.checkoutRecovery.update({
     where: { id: credit.recoveryId },

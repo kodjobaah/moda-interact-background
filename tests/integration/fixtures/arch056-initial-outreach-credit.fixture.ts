@@ -6,6 +6,7 @@ import { InitialOutreachCreditService } from "../../../src/services/recovery-bil
 export async function createInitialOutreachCreditFixture(
   input: {
     databaseUrl?: string;
+    shopId?: string;
     withCredit?: boolean;
     sentAgeMs?: number;
     recipient?: string;
@@ -21,7 +22,7 @@ export async function createInitialOutreachCreditFixture(
     transactionOptions: { timeout: 30_000 },
   });
   const suffix = randomUUID();
-  const shopId = `arch056-${suffix}`;
+  const shopId = input.shopId ?? `arch056-${suffix}`;
   const recoveryId = randomUUID();
   const attemptId = randomUUID();
   const messageId = randomUUID();

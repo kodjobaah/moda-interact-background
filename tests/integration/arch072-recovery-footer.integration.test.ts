@@ -21,6 +21,7 @@ suite("ARCH-072 persisted recovery footer identity", () => {
   it("freezes, replays, moderates and sends the identical complete HUMAN body", async () => {
     const f = await humanDispatchFixture("footer-human", {
       checkoutLifetimeDays: 7,
+      pooledSender: true,
     });
     const dispatcher = f.dispatcher();
     try {
@@ -98,8 +99,11 @@ suite("ARCH-072 persisted recovery footer identity", () => {
     "concurrent-change",
   ] as const) {
     it(`enforces committed automated notice body: ${mode}`, async () => {
-      const f = await humanDispatchFixture(`footer-${mode}`);
+      const f = await humanDispatchFixture(`footer-${mode}`, {
+        pooledSender: true,
+      });
       try {
+        const allowance = await f.addFundedInitialAllowance();
         await f.addCommand(); // Durable initial outreach and verified inbound evidence.
         await f.db.$transaction(async (tx) => {
           await tx.$queryRawUnsafe(
@@ -134,6 +138,7 @@ suite("ARCH-072 persisted recovery footer identity", () => {
             direction: "OUTBOUND",
             senderType: "AGENT",
             status: "PENDING",
+            allowanceBlockId: allowance.id,
             content:
               mode === "mismatching" ? "Different committed body" : expected,
           },
@@ -181,7 +186,7 @@ suite("ARCH-072 persisted recovery footer identity", () => {
           await mutation;
           result = await pending;
         } else result = await admit();
-        expect(result.kind).toBe(
+        expect(result.kind, JSON.stringify(result)).toBe(
           mode === "matching" ? "admitted" : "suppressed",
         );
         const persisted = await f.db.conversationMessage.findUniqueOrThrow({

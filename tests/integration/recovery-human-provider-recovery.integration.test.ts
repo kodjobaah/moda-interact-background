@@ -4,6 +4,8 @@ import { OutboundSendFenceService } from "../../src/services/recovery-conversati
 import { WhatsAppServiceError } from "../../src/services/whatsapp.service.js";
 import { moderationConfig } from "../../src/services/conversation-moderation/moderation-policy.js";
 import { humanDispatchFixture } from "./fixtures/recovery-human-dispatch.fixture.js";
+import { approvedMerchantFollowUpFixture } from "./fixtures/arch047-human-follow-up.fixture.js";
+import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 
 const suite =
   process.env.TEST_DATABASE_URL &&
@@ -14,7 +16,9 @@ const suite =
 
 suite("ARCH-040 HUMAN provider failure and crash reconciliation", () => {
   it("an uncertain Meta response remains UNKNOWN across worker restart and is never resubmitted", async () => {
-    const f = await humanDispatchFixture("provider-unknown");
+    const f = await humanDispatchFixture("provider-unknown", {
+      pooledSender: true,
+    });
     try {
       const id = await f.addCommand();
       f.failNextProviderHttp("timeout");
@@ -64,7 +68,9 @@ suite("ARCH-040 HUMAN provider failure and crash reconciliation", () => {
   }, 60_000);
 
   it("recovers an expired admitted provider permit as UNKNOWN without reissuing Meta HTTP", async () => {
-    const f = await humanDispatchFixture("permit-crash-recovery");
+    const f = await humanDispatchFixture("permit-crash-recovery", {
+      pooledSender: true,
+    });
     try {
       const id = await f.addCommand();
       const claim = (
@@ -147,14 +153,17 @@ suite("ARCH-040 HUMAN provider failure and crash reconciliation", () => {
   }, 60_000);
 
   it("a definitively rejected HUMAN follow-up compensates its original credit admission once", async () => {
-    const f = await humanDispatchFixture("definitive-followup");
+    const seeded = await approvedMerchantFollowUpFixture("definitive-followup");
+    const { f, identity } = seeded;
     try {
-      const { commandId: id, attemptId } = await f.addMerchantFollowUpCommand();
+      const { commandId: id, attemptId } = await f.addMerchantFollowUpCommand(
+        identity.providerTemplateName,
+      );
       f.failNextProviderHttp("provider-rejected");
       const lease = (
         await f.commands.claimDueHumanCommands({ limit: 1, now: new Date() })
       )[0]!;
-      const service = f.dispatcher();
+      const service = seeded.dispatcher();
       await service.processClaim(id, lease.leaseToken);
       await service.close();
       expect(f.billing.admitAndRevalidate).toHaveBeenCalledTimes(1);
@@ -162,7 +171,10 @@ suite("ARCH-040 HUMAN provider failure and crash reconciliation", () => {
       expect(f.billing.onDefinitiveProviderFailure).toHaveBeenCalledWith(
         expect.objectContaining({
           admission: expect.objectContaining({
-            sourceKey: `recovery-outreach:${attemptId}`,
+            sourceKey: createRecoveryIdempotencyKey(
+              f.shopId,
+              `recovery-outreach:${attemptId}`,
+            ),
           }),
           error: expect.any(WhatsAppServiceError),
         }),
@@ -186,30 +198,33 @@ suite("ARCH-040 HUMAN provider failure and crash reconciliation", () => {
         }),
       ).toEqual([]);
     } finally {
-      await f.close();
+      await seeded.cleanup();
     }
   }, 60_000);
 
   it("repairs a confirmed provider send after a credit-finalisation crash without another Meta request", async () => {
-    const f = await humanDispatchFixture("credit-crash-repair");
+    const seeded = await approvedMerchantFollowUpFixture("credit-crash-repair");
+    const { f, identity } = seeded;
     try {
-      const { commandId: id, attemptId } = await f.addMerchantFollowUpCommand();
+      const { commandId: id, attemptId } = await f.addMerchantFollowUpCommand(
+        identity.providerTemplateName,
+      );
       f.billing.onConfirmedProviderSend.mockRejectedValueOnce(
         new Error("credit-finalisation-temporarily-unavailable"),
       );
       const lease = (
         await f.commands.claimDueHumanCommands({ limit: 1, now: new Date() })
       )[0]!;
-      const initial = f.dispatcher();
+      const initial = seeded.dispatcher();
       await initial.processClaim(id, lease.leaseToken);
       await initial.close();
-      expect((await f.commandState(id))?.state).toBe("SENT");
+      expect(await f.commandState(id)).toMatchObject({ state: "SENT" });
       expect(f.billing.onConfirmedProviderSend).toHaveBeenCalledTimes(1);
       const before = await f.db.recoveryOutreachAttempt.findUnique({
         where: { id: attemptId },
       });
       expect(before?.status).toBe("PENDING");
-      const restarted = f.dispatcher();
+      const restarted = seeded.dispatcher();
       await restarted.reconcileConfirmedFollowUps();
       await restarted.reconcileConfirmedFollowUps();
       await restarted.close();
@@ -222,7 +237,10 @@ suite("ARCH-040 HUMAN provider failure and crash reconciliation", () => {
       expect(f.billing.onConfirmedProviderSend).toHaveBeenCalledWith(
         expect.objectContaining({
           admission: expect.objectContaining({
-            sourceKey: `recovery-outreach:${attemptId}`,
+            sourceKey: createRecoveryIdempotencyKey(
+              f.shopId,
+              `recovery-outreach:${attemptId}`,
+            ),
           }),
           recoveryId: f.recoveryId,
         }),
@@ -235,7 +253,7 @@ suite("ARCH-040 HUMAN provider failure and crash reconciliation", () => {
         (await f.commandState(id))?.outboundMessageId,
       );
     } finally {
-      await f.close();
+      await seeded.cleanup();
     }
   }, 60_000);
 });

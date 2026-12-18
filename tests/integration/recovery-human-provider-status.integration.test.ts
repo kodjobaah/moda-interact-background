@@ -1,8 +1,8 @@
 import "dotenv/config";
-import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
+import { FreeRecoveryReservationService } from "../../src/services/free-recovery-reservation.service.js";
 import { describe, expect, it } from "vitest";
 import { WhatsAppProviderStatusService } from "../../src/services/whatsapp-provider-status.service.js";
-import { humanDispatchFixture } from "./fixtures/recovery-human-dispatch.fixture.js";
+import { approvedMerchantFollowUpFixture } from "./fixtures/arch047-human-follow-up.fixture.js";
 
 const suite =
   process.env.TEST_DATABASE_URL &&
@@ -15,7 +15,10 @@ suite(
   "ARCH-040 HUMAN provider receipts, status ordering and credit compensation",
   () => {
     it("reconciles HUMAN command receipts and keeps duplicate/out-of-order status monotonic", async () => {
-      const f = await humanDispatchFixture("human-provider-receipts");
+      const seeded = await approvedMerchantFollowUpFixture(
+        "human-provider-receipts",
+      );
+      const { f, identity } = seeded;
       try {
         const commandIds = [await f.addCommand(), await f.addCommand()];
         const claims = await f.commands.claimDueHumanCommands({
@@ -52,14 +55,25 @@ suite(
           where: { id: f.conversationId },
           data: { lastInboundAt: postWindowInboundAt },
         });
-        const followUp = await f.addMerchantFollowUpCommand();
-        const followUpDispatcher = f.dispatcher();
+        const followUp = await f.addMerchantFollowUpCommand(
+          identity.providerTemplateName,
+        );
+        const followUpDispatcher = seeded.dispatcher();
         await followUpDispatcher.poll();
         await followUpDispatcher.close();
         const followUpCommand =
           await f.db.merchantConversationSendCommand.findUniqueOrThrow({
             where: { id: followUp.commandId },
-            select: { state: true, outboundMessageId: true },
+            select: { state: true, outboundMessageId: true, failureCode: true },
+          });
+        expect(followUpCommand).toMatchObject({
+          state: "SENT",
+          outboundMessageId: expect.any(String),
+        });
+        for (const command of commands)
+          expect(command).toMatchObject({
+            state: "SENT",
+            outboundMessageId: expect.any(String),
           });
         const messages = await Promise.all(
           commands.map((command) =>
@@ -74,49 +88,23 @@ suite(
             where: { id: followUpCommand.outboundMessageId! },
             select: { id: true, providerMessageId: true },
           });
-        // The dispatcher deliberately uses a billing mock. Seed the *committed*
-        // source that real billing would persist after Meta accepted the template,
-        // so ARCH-028 provider-status compensation has verifiable original lineage.
-        const followUpSourceKey = createRecoveryIdempotencyKey(
-          f.shopId,
-          `recovery-outreach:${followUp.attemptId}`,
-        );
-        const followUpCounter = await f.db.shopEntitlementCounter.create({
-          data: {
-            shopId: f.shopId,
-            counter: "LIFETIME_FREE_RECOVERY_CREDITS",
-            grantedQuantity: 1,
-            committedQuantity: 1,
-          },
+        // The provider-status path must compensate the exact reservation that
+        // was attached to the send. Settle that reservation through real billing.
+        const funded = await seeded.reserveFollowUp(followUp.attemptId);
+        const settlement = await new FreeRecoveryReservationService(
+          f.db,
+        ).commit({
+          shopId: f.shopId,
+          sourceKey: funded.sourceKey,
         });
-        const followUpReservation = await f.db.usageReservation.create({
-          data: {
-            shopId: f.shopId,
-            counterId: followUpCounter.id,
-            sourceKey: followUpSourceKey,
-            quantity: 1,
-            status: "COMMITTED",
-          },
-        });
-        const originalUsage = await f.db.usageEvent.create({
-          data: {
-            shopId: f.shopId,
-            provider: "SHOPIFY",
-            metric: "RECOVERY_CONVERSATION",
-            quantity: 1,
-            idempotencyKey: createRecoveryIdempotencyKey(
-              f.shopId,
-              followUpSourceKey,
-            ),
-            sourceType: "FREE_RECOVERY_RESERVATION",
-            sourceId: followUpReservation.id,
-            shopifyReportState: "NOT_APPLICABLE",
-          },
-        });
-        await f.db.usageReservation.update({
-          where: { id: followUpReservation.id },
-          data: { committedUsageEventId: originalUsage.id },
-        });
+        if (
+          settlement.kind !== "committed" ||
+          !settlement.reservation.committedUsageEventId
+        )
+          throw new Error(
+            `Fixture follow-up settlement failed: ${settlement.kind}`,
+          );
+        const originalUsageId = settlement.reservation.committedUsageEventId;
         const statuses = new WhatsAppProviderStatusService(
           f.db as never,
           {
@@ -129,8 +117,8 @@ suite(
         );
         const event = {
           schemaVersion: 2 as const,
-          providerAccountId: "receipt-account",
-          providerPhoneNumberId: "receipt-phone",
+          providerAccountId: identity.senderWabaId,
+          providerPhoneNumberId: f.whatsapp.phoneNumberId,
           providerMessageId: messages[0]!.providerMessageId!,
           status: "READ" as const,
           occurredAt: new Date().toISOString(),
@@ -165,7 +153,7 @@ suite(
         );
         expect(
           await f.db.usageReservation.findUniqueOrThrow({
-            where: { id: followUpReservation.id },
+            where: { id: funded.reservationId },
             select: {
               status: true,
               compensationDisposition: true,
@@ -180,13 +168,13 @@ suite(
         expect(
           (
             await f.db.shopEntitlementCounter.findUniqueOrThrow({
-              where: { id: followUpCounter.id },
+              where: { id: funded.counterId },
             })
           ).committedQuantity,
-        ).toBe(0);
+        ).toBe(1); // The original initial outreach remains charged.
         expect(
           await f.db.usageEvent.count({
-            where: { correctionOfUsageEventId: originalUsage.id },
+            where: { correctionOfUsageEventId: originalUsageId },
           }),
         ).toBe(1);
         expect(
@@ -200,7 +188,7 @@ suite(
         });
         expect(
           await f.db.usageReservation.findUniqueOrThrow({
-            where: { sourceKey: followUpSourceKey },
+            where: { sourceKey: funded.sourceKey },
             select: {
               status: true,
               compensationReason: true,
@@ -250,7 +238,7 @@ suite(
           { type: "template" },
         ]);
       } finally {
-        await f.close();
+        await seeded.cleanup();
       }
     }, 60_000);
   },

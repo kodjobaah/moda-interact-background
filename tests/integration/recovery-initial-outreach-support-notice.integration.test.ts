@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ConfirmedInitialRecoveryOutreachInput } from "../../src/services/checkout-recovery/recovery-initial-outreach-support-notice.contracts.js";
 import { RecoveryInitialOutreachSupportNoticeService } from "../../src/services/checkout-recovery/recovery-initial-outreach-support-notice.service.js";
 import { OutboundSendFenceService } from "../../src/services/recovery-conversation/outbound-send-fence.service.js";
+import { startPooledHumanDispatchMocks } from "./fixtures/recovery-human-sender.fixture.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const withDatabase =
@@ -106,7 +107,7 @@ function deferred<T = void>() {
 
 async function addPreparedFenceRecovery(db: PrismaClient, shopId: string) {
   const suffix = randomUUID();
-  const now = new Date("2026-10-27T10:00:00.000Z");
+  const now = new Date();
   const recovery = await db.checkoutRecovery.create({
     data: {
       shopId,
@@ -184,6 +185,11 @@ async function addPreparedFenceRecovery(db: PrismaClient, shopId: string) {
       provider: "SHOPIFY",
     },
   });
+  const sender = await startPooledHumanDispatchMocks(db, {
+    shopId,
+    conversationId: conversation.id,
+    recipient: attempt.recipient,
+  });
   const eligibilityEntered = deferred();
   const releaseEligibility = deferred();
   const fence = new OutboundSendFenceService(
@@ -193,7 +199,7 @@ async function addPreparedFenceRecovery(db: PrismaClient, shopId: string) {
       await releaseEligibility.promise;
       return null;
     },
-    () => new Date("2026-10-27T10:00:30.000Z"),
+    () => new Date(now.getTime() + 30_000),
     async () => null,
   );
   const dispatch = {
@@ -228,6 +234,13 @@ async function addPreparedFenceRecovery(db: PrismaClient, shopId: string) {
     dispatch,
     eligibilityEntered: eligibilityEntered.promise,
     releaseEligibility: () => releaseEligibility.resolve(),
+    async cleanup() {
+      try {
+        await sender.cleanupAfterOwnerDeletion();
+      } finally {
+        await sender.mocks.close();
+      }
+    },
   };
 }
 
@@ -437,7 +450,14 @@ withDatabase(
         const finalization = service(db).finalizeConfirmedInitial(f.input);
         await waitForLockQuery(db, "RecoveryOutreachAttempt");
         const fence = fenceCase.fence.admitFinalSend(fenceCase.dispatch);
-        await waitForLockQuery(db, 'FROM "commerce"."Shop"');
+        await Promise.race([
+          waitForLockQuery(db, 'FROM "commerce"."Shop"'),
+          fence.then(() => {
+            throw new Error(
+              "Final send returned before waiting on the Shop lock",
+            );
+          }),
+        ]);
         releaseAttempt.resolve();
         await lockHolder;
         await expect(finalization).resolves.toMatchObject({
@@ -479,8 +499,12 @@ withDatabase(
         releaseAttempt.resolve();
         fenceCase?.releaseEligibility();
         await lockHolder.catch(() => undefined);
-        await db.shop.deleteMany({ where: { id: f.shopId } });
-        await Promise.all([db.$disconnect(), lockClient.$disconnect()]);
+        try {
+          await db.shop.deleteMany({ where: { id: f.shopId } });
+          await fenceCase?.cleanup();
+        } finally {
+          await Promise.all([db.$disconnect(), lockClient.$disconnect()]);
+        }
       }
     }, 45_000);
 
@@ -495,7 +519,14 @@ withDatabase(
         ).toBe(0);
         fenceCase = await addPreparedFenceRecovery(db, f.shopId);
         const fence = fenceCase.fence.admitFinalSend(fenceCase.dispatch);
-        await fenceCase.eligibilityEntered;
+        await Promise.race([
+          fenceCase.eligibilityEntered,
+          fence.then(() => {
+            throw new Error(
+              "Final send returned before entering the eligibility check",
+            );
+          }),
+        ]);
         const finalization = service(db).finalizeConfirmedInitial(f.input);
         await waitForLockQuery(db, "FOR KEY SHARE");
         fenceCase.releaseEligibility();
@@ -534,8 +565,12 @@ withDatabase(
         });
       } finally {
         fenceCase?.releaseEligibility();
-        await db.shop.deleteMany({ where: { id: f.shopId } });
-        await db.$disconnect();
+        try {
+          await db.shop.deleteMany({ where: { id: f.shopId } });
+          await fenceCase?.cleanup();
+        } finally {
+          await db.$disconnect();
+        }
       }
     }, 45_000);
 

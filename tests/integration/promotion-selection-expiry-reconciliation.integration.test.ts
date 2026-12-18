@@ -145,10 +145,7 @@ describeIntegration(
           where: { id: replacement.grant.id },
           data: { shopId: ids.shop.id },
         });
-        await database.merchantPromotionSelection.update({
-          where: { id: ids.selection.id },
-          data: { promotionalCreditGrantId: replacement.grant.id },
-        });
+        // Let the scan see the expired selection before racing its deletion.
         const originalFindMany =
           database.merchantPromotionSelection.findMany.bind(
             database.merchantPromotionSelection,
