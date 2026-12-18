@@ -446,6 +446,73 @@ withDatabase(
       ).toBe(1);
     }, 90_000);
 
+    it("sends exactly one initial WhatsApp message after manual approval with automatic recovery off", async () => {
+      const f = await fixture();
+      const feature = await f.db.feature.findUniqueOrThrow({
+        where: { key: "checkout_recovery" },
+      });
+      const preferenceKey = {
+        shopId_featureId: { shopId: f.shopId, featureId: feature.id },
+      };
+      await f.db.shopFeaturePreference.update({
+        where: preferenceKey,
+        data: { enabled: false },
+      });
+
+      await f.service.handleCheckoutCreated(f.event, 1, f.phone);
+      const recovery = await f.db.checkoutRecovery.findFirstOrThrow({
+        where: { shopId: f.shopId, checkoutToken: f.checkoutToken },
+      });
+      expect(recovery).toMatchObject({
+        status: "DETECTED",
+        manualApprovalRequestedAt: expect.any(Date),
+        manualApprovalGrantedAt: null,
+      });
+      expect(f.catalogueReads).not.toHaveBeenCalled();
+      expect(f.providerSend).not.toHaveBeenCalled();
+
+      await f.db.checkoutRecovery.update({
+        where: { id: recovery.id },
+        data: { manualApprovalGrantedAt: new Date() },
+      });
+      f.ports.upsertRecovery.mockImplementation(() =>
+        f.db.checkoutRecovery.findUniqueOrThrow({ where: { id: recovery.id } }),
+      );
+      await f.service.handleCheckoutCreated(f.event, 1, f.phone);
+      await f.service.handleCheckoutCreated(f.event, 1, f.phone);
+
+      expect(f.providerSend).toHaveBeenCalledOnce();
+      expect(await f.db.recoveryOutreachAttempt.findMany({
+        where: { checkoutRecoveryId: recovery.id },
+      })).toEqual([
+        expect.objectContaining({
+          sequence: 1,
+          status: "WAITING_FOR_RESPONSE",
+          sentAt: expect.any(Date),
+          followUpDueAt: null,
+        }),
+      ]);
+      expect(await f.db.conversationMessage.findMany({
+        where: {
+          conversation: { checkoutRecoveryId: recovery.id },
+          direction: "OUTBOUND",
+        },
+        select: { status: true, providerMessageId: true },
+      })).toEqual([
+        { status: "SENT", providerMessageId: expect.stringMatching(/^wamid-/) },
+      ]);
+      expect(await f.db.checkoutRecoveryStatusHistory.findMany({
+        where: {
+          checkoutRecoveryId: recovery.id,
+          source: "initial-outreach-gate",
+        },
+        select: { reason: true },
+      })).toEqual([{ reason: "manual" }]);
+      expect(await f.db.shopFeaturePreference.findUniqueOrThrow({
+        where: preferenceKey,
+      })).toMatchObject({ enabled: false });
+    }, 90_000);
+
     it("resumes the same prepared message and credit through the real candidate worker after pre-permit interruption", async () => {
       const f = await fixture();
       const interruption = new Error("interrupted before provider permit");

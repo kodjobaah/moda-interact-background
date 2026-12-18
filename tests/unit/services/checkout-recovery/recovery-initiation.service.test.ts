@@ -137,6 +137,7 @@ import type { RecoveryBillingService } from "../../../../src/services/recovery-b
 import { RecoveryInitiationService } from "../../../../src/services/checkout-recovery/recovery-initiation.service.js";
 import { RecoveryOutreachFinalizationService } from "../../../../src/services/checkout-recovery/recovery-outreach-finalization.service.js";
 import { findLatestRecovery } from "../../../../src/services/checkout-recovery/latest-recovery.js";
+import { admitInitialOutreach } from "../../../../src/services/initial-outreach-gate.service.js";
 
 const recovery = {
   id: "recovery-1",
@@ -328,6 +329,40 @@ describe("findLatestRecovery", () => {
 });
 
 describe("RecoveryInitiationService", () => {
+  it("waits for the shared gate before preparing the first message and dispatches once after approval", async () => {
+    const { service, billing } = createInitiation();
+    vi.mocked(admitInitialOutreach)
+      .mockResolvedValueOnce("awaiting-approval")
+      .mockResolvedValueOnce("admitted");
+
+    await service.handleCheckoutCreated(event);
+    expect(mocks.automated.prepare).not.toHaveBeenCalled();
+    expect(billing.admit).not.toHaveBeenCalled();
+    expect(mocks.outbound.resumeInitialTemplate).not.toHaveBeenCalled();
+
+    await service.handleCheckoutCreated(event);
+    const sentRecovery = { ...recovery, status: "MESSAGE_SENT" };
+    mocks.prisma.checkoutRecovery.findFirst.mockResolvedValue(sentRecovery);
+    mocks.prisma.checkoutRecovery.findUnique.mockResolvedValue(sentRecovery);
+    mocks.prisma.recoveryOutreachAttempt.findFirst.mockResolvedValue({
+      ...attempt,
+      checkoutRecoveryId: recovery.id,
+      trigger: "INITIAL",
+      status: "WAITING_FOR_RESPONSE",
+      sentAt,
+      outboundMessageId: confirmedMessage.id,
+    });
+    mocks.outbound.inspectInitialOutreachAdmission.mockResolvedValue({
+      kind: "confirmed",
+      message: confirmedMessage,
+    });
+    await service.handleCheckoutCreated(event);
+
+    expect(admitInitialOutreach).toHaveBeenCalledTimes(2);
+    expect(mocks.automated.prepare).toHaveBeenCalledOnce();
+    expect(mocks.outbound.resumeInitialTemplate).toHaveBeenCalledOnce();
+  });
+
   it("rejects a new checkout before recovery, attempt, billing and Meta when native opt-in is missing", async () => {
     mocks.prisma.checkoutRecovery.findFirst.mockResolvedValue(null);
     mocks.customer.resolveCustomer.mockResolvedValue({ id: "customer-1" });
