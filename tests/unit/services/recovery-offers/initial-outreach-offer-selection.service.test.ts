@@ -5,6 +5,31 @@ import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
 import { InitialOutreachOfferSelectionService } from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
 
 describe("InitialOutreachOfferSelectionService", () => {
+  it("hands the failed MCP enrichment to the fallback without more catalogue reads", async () => {
+    const failure = {
+      kind: "FAILURE",
+      code: "DENIED",
+      reasonCode: "OUTREACH_EVALUATION_DENIED",
+      retryable: false,
+      optionalEnrichmentFailure: "MCP_UNAVAILABLE",
+    } as const;
+    const contextBuilder = { build: vi.fn(async () => ({}) as never) };
+    const revalidateCurrentOutreachOffer = vi.fn();
+    const service = new InitialOutreachOfferSelectionService({
+      contextBuilder,
+      agent: async () => failure,
+      revalidator: { revalidateCurrentOutreachOffer, validateAdmission: vi.fn() },
+    });
+
+    await expect(service.resolve({
+      shopId: "shop-1",
+      checkoutRecoveryId: "recovery-1",
+      outreachAttemptId: "attempt-1",
+    })).resolves.toMatchObject({ result: failure });
+    expect(contextBuilder.build).toHaveBeenCalledOnce();
+    expect(revalidateCurrentOutreachOffer).not.toHaveBeenCalled();
+  });
+
   it.each([
     { requested: 120, ceiling: 96, effective: 96 },
     { requested: 80, ceiling: 96, effective: 80 },

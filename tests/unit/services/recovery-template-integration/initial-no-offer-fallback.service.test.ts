@@ -257,13 +257,28 @@ describe("InitialNoOfferFallbackService", () => {
 
   it("uses the current checkout snapshot when catalogue evaluation is unavailable", async () => {
     const f = fixture();
+    const recovery = {
+      ...f.recovery,
+      lineItems: f.recovery.lineItems.map((line) => ({
+        ...line,
+        productId: "gid://shopify/Product/1",
+      })),
+    };
+    f.database.checkoutRecovery.findUnique.mockResolvedValueOnce(recovery);
     await expect(
-      f.service.prepare({
+      f.rawService.prepare({
         shopId: "shop-1",
         recoveryId: "recovery-1",
         outreachAttemptId: "attempt-1",
         trigger: "MCP_UNAVAILABLE",
-        outreachEvaluation: undefined,
+        expectedGeneration: recovery.generation,
+        expectedBasketFingerprint: fingerprintRecoveryPricingBasket({
+          shopId: recovery.shopId,
+          checkoutRecoveryId: recovery.id,
+          generation: recovery.generation,
+          currency: recovery.currency,
+          lineItems: recovery.lineItems,
+        }),
       }),
     ).resolves.toMatchObject({
       kind: "PREPARED",
@@ -272,12 +287,13 @@ describe("InitialNoOfferFallbackService", () => {
     expect(f.preparer.prepare).toHaveBeenCalledWith(
       expect.objectContaining({
         selection: { kind: "CHECKOUT_SNAPSHOT" },
-        checkoutItems: { shopId: "shop-1", lineItems: f.recovery.lineItems },
+        checkoutItems: { shopId: "shop-1", lineItems: recovery.lineItems },
       }),
     );
     expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty(
       "outreachEvaluation",
     );
+    expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty("productImage");
   });
 
   it("prepares a text reminder from saved basket items when enrichment runs out of reads", async () => {

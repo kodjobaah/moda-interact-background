@@ -348,6 +348,10 @@ export class InitialOutreachOfferSelectionService {
       });
       throw new InitialOfferEnrichmentError(trigger, error);
     }
+    if (result.kind === "FAILURE" && result.optionalEnrichmentFailure) {
+      // The no-offer preparer re-reads the checkout and attempt from storage.
+      return { result, context, currentContext: context, signal };
+    }
     const currentContext = await contextBuilder.build({
       shopId: input.shopId,
       checkoutRecoveryId: input.checkoutRecoveryId,

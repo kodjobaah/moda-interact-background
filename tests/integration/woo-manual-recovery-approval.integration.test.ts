@@ -47,7 +47,7 @@ describe.runIf(
     let worker:
       ReturnType<typeof createPendingRecoveryCandidateWorker> | undefined;
     try {
-      mockWooOutreachCatalogue();
+      const catalogueReads = mockWooOutreachCatalogue();
       mockWooOutreachSenderConfiguration(fixture.senderConfiguration);
       vi.spyOn(
         outboundWhatsAppAdmissionService,
@@ -179,6 +179,12 @@ describe.runIf(
       expect(send).not.toHaveBeenCalled();
 
       failBeforeSending.mockImplementation(dispatch);
+      catalogueReads.mockResolvedValue({
+        contractVersion: "commerce.v1",
+        status: "ERROR",
+        code: "DENIED",
+        retryable: false,
+      });
       await approveFromQueue();
       await expect.poll(readRecovery, { timeout: 20_000 }).toMatchObject({
         status: "MESSAGE_SENT",
@@ -189,6 +195,7 @@ describe.runIf(
         runtime.orchestrator.onInitialDispatch(recoveryId, attempt.id),
       ).resolves.toMatchObject({ kind: "already-initialized" });
       await enqueueApprovedRecoveries(5);
+      expect(catalogueReads).toHaveBeenCalled();
       expect(send).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           languageCode: expect.any(String),

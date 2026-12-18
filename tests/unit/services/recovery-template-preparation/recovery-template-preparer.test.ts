@@ -2100,6 +2100,7 @@ function formatFixture(
   options: {
     offer?: "NO_OFFER" | "CODE_OFFER" | "AUTOMATIC_OFFER";
     brandBody?: boolean;
+    headerMediaRole?: "LOGO" | "CHECKOUT_PRODUCT";
     name?: string;
     language?: string;
     languageCode?: string;
@@ -2130,7 +2131,7 @@ function formatFixture(
     bindings: {
       promotionTarget: "CHECKOUT",
       ...(format === "IMAGE"
-        ? { schemaVersion: 1, headerMediaRole: "LOGO" }
+        ? { schemaVersion: 1, headerMediaRole: options.headerMediaRole ?? "LOGO" }
         : {}),
       header: [],
       body: variables.map((variable, i) => ({ position: i + 1, variable })),
@@ -2160,6 +2161,83 @@ const readyLogo: ReadyBrandMedia = {
 };
 
 describe("Independent recovery IMAGE and TEXT assignments", () => {
+  it("uses a company header for the saved basket when there is no catalogue image", async () => {
+    const company = formatFixture("INITIAL", "IMAGE");
+    const product = formatFixture("INITIAL", "IMAGE", {
+      name: "initial_product_image",
+      headerMediaRole: "CHECKOUT_PRODUCT",
+    });
+    const text = formatFixture("INITIAL", "TEXT");
+    const { service } = setup([product, company, text], {
+      media: readyLogo,
+      mediaHosts: ["assets.moda-cdn.test"],
+    });
+
+    await expect(service.prepare(input({
+      selection: { kind: "CHECKOUT_SNAPSHOT" },
+      outreachEvaluation: undefined,
+    }))).resolves.toMatchObject({
+      outcome: "prepared",
+      variantId: company.id,
+      template: {
+        components: expect.arrayContaining([{
+          type: "header",
+          parameters: [{ type: "image", image: { link: readyLogo.httpsUrl } }],
+        }]),
+      },
+    });
+  });
+
+  it.each([true, false])(
+    "tries the company header before TEXT on product image failure (logo ready: %s)",
+    async (logoReady) => {
+      const product = formatFixture("INITIAL", "IMAGE", {
+        name: "initial_product_fr",
+        language: "fr",
+        languageCode: "fr",
+        headerMediaRole: "CHECKOUT_PRODUCT",
+      });
+      const company = formatFixture("INITIAL", "IMAGE");
+      const text = formatFixture("INITIAL", "TEXT");
+      const mediaHosts = ["assets.moda-cdn.test"];
+      const configured = setup([product, company, text], {
+        media: logoReady ? readyLogo : null,
+        mediaHosts,
+      });
+      const prepareForBinding = vi.fn(async () => ({
+        result: { kind: "UNAVAILABLE" as const, reason: "PRODUCT_IMAGE_UNAVAILABLE" as const },
+      }));
+      const service = new RecoveryTemplatePreparer(
+        configured.repo,
+        configured.resolveConfiguredSender,
+        configured.resolveMedia,
+        mediaHosts,
+        () => now,
+        { warn: vi.fn(), error: vi.fn() },
+        () => ({ prepareForBinding }) as never,
+      );
+
+      await expect(service.prepare(input({
+        conversationLanguageTag: "fr",
+        selection: { kind: "CHECKOUT_SNAPSHOT" },
+        outreachEvaluation: undefined,
+        productImage: {
+          shopId: "shop-1",
+          checkoutRecoveryId: "recovery-1",
+          outreachAttemptId: "attempt-1",
+          generation: 1,
+          productId: "gid://shopify/Product/1",
+          variantId: null,
+        },
+      }))).resolves.toMatchObject({
+        outcome: "prepared",
+        variantId: logoReady ? company.id : text.id,
+      });
+      expect(prepareForBinding).toHaveBeenCalledOnce();
+      expect(configured.resolveMedia).toHaveBeenCalledWith("shop-1", "LOGO");
+    },
+  );
+
   it.each(["INITIAL", "FOLLOW_UP"] as const)(
     "keeps the same %s purpose and verified offer when branding is absent",
     async (stage) => {

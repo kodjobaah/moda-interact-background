@@ -251,49 +251,57 @@ export class RecoveryTemplatePreparer {
       const selectWith = (
         headerFormat: "TEXT" | "IMAGE",
         languageSelection = selectionInput,
+        productHeaderAvailable = Boolean(input.productImage) ||
+          (initialImageFirst && !snapshotOnly),
       ) =>
         selectRecoveryAssignment({
           ...languageSelection,
           variants,
           headerFormat,
           checkoutProductHeaderAvailable:
-            input.stage === "INITIAL" &&
-            (initialImageFirst || Boolean(input.productImage)),
-          outreachCompositeHeaderAvailable:
-            initialImageFirst || Boolean(input.productImage),
+            input.stage === "INITIAL" && productHeaderAvailable,
+          outreachCompositeHeaderAvailable: productHeaderAvailable,
         });
       const shopperFallback = proactive
         ? supportedOutreachLocale(input.shopperLanguageFallbackTag ?? null)
         : null;
-      const select = (format: "TEXT" | "IMAGE") => {
+      const select = (
+        format: "TEXT" | "IMAGE",
+        productHeaderAvailable?: boolean,
+      ) => {
         if (
           !shopperFallback ||
           shopperFallback === input.conversationLanguageTag
         )
-          return selectWith(format);
+          return selectWith(format, selectionInput, productHeaderAvailable);
 
         // Keep the shared registration checks for each language. A missing
         // assignment can advance to the next locale; a rejected slot cannot.
         for (const locale of [input.conversationLanguageTag, shopperFallback]) {
           if (!locale) continue;
-          const match = selectWith(format, {
-            ...selectionInput,
-            shop: { ...selectionInput.shop, defaultLanguageTag: null },
-            conversationLanguageTag: locale,
-            merchantLanguageTag: null,
-            platformFallbackEnabled: false,
-            platformFallbackLanguageTag: null,
-          });
+          const match = selectWith(
+            format,
+            {
+              ...selectionInput,
+              shop: { ...selectionInput.shop, defaultLanguageTag: null },
+              conversationLanguageTag: locale,
+              merchantLanguageTag: null,
+              platformFallbackEnabled: false,
+              platformFallbackLanguageTag: null,
+            },
+            productHeaderAvailable,
+          );
           if (
             match.outcome === "selected" ||
             match.reason !== "NO_APPROVED_ASSIGNMENT"
           )
             return match;
         }
-        return selectWith(format, {
-          ...selectionInput,
-          conversationLanguageTag: null,
-        });
+        return selectWith(
+          format,
+          { ...selectionInput, conversationLanguageTag: null },
+          productHeaderAvailable,
+        );
       };
       const languagePriority = (assignment: SelectedAssignment) => {
         if (
@@ -652,7 +660,24 @@ export class RecoveryTemplatePreparer {
           bindingFingerprint: rendered.templateProvenance.bindingFingerprint,
         };
       };
-      let preparedBindings: Awaited<ReturnType<typeof prepareFrozenComponents>>;
+      const prepareAlternative = (
+        assignment: SelectedAssignment,
+        format: "IMAGE" | "TEXT",
+      ) => {
+        selectedAssignment = assignment;
+        selectedFormat = format;
+        registration = assignment.variant.metaRegistration!;
+        checkoutItemsDecision = decideInitialCheckoutItemsBinding({
+          stage: input.stage,
+          parameterBindingsSnapshot: registration.parameterBindingsSnapshot,
+        });
+        if (!checkoutItemsDecision.ok)
+          throw new BindingUnavailable(checkoutItemsDecision.reason);
+        return prepareSelected();
+      };
+      let preparedBindings:
+        | Awaited<ReturnType<typeof prepareFrozenComponents>>
+        | undefined;
       try {
         if (
           selectedFormat === "IMAGE" &&
@@ -698,40 +723,61 @@ export class RecoveryTemplatePreparer {
             )?.headerMediaRole ?? null,
           productSourcePresent: Boolean(input.productImage),
         };
-        const textFallback = select("TEXT");
-        if (textFallback.outcome !== "selected") {
-          this.logger.warn(
-            "recovery_template.prepare.text_fallback_unavailable",
-            {
-              shopId: input.shopId,
-              purpose,
-              ...imageDiagnostic,
-              textReason: textFallback.reason,
-            },
-          );
-          return unavailable(
-            textFallback.reason === "NO_APPROVED_ASSIGNMENT"
-              ? error.reason
-              : textFallback.reason,
-          );
+        if (
+          initialImageFirst &&
+          input.offerPresentation === "NO_OFFER" &&
+          (imageDiagnostic.headerMediaRole === "CHECKOUT_PRODUCT" ||
+            imageDiagnostic.headerMediaRole === "OUTREACH_COMPOSITE")
+        ) {
+          const companyHeader = select("IMAGE", false);
+          if (companyHeader.outcome === "selected") {
+            try {
+              preparedBindings = await prepareAlternative(
+                companyHeader.value,
+                "IMAGE",
+              );
+            } catch (companyError) {
+              if (
+                !(companyError instanceof BindingUnavailable) ||
+                companyError.reason !== "MEDIA_NOT_READY" ||
+                headerFailureStage !== "HEADER_BINDING"
+              )
+                throw companyError;
+            }
+          } else if (companyHeader.reason !== "NO_APPROVED_ASSIGNMENT") {
+            return unavailable(companyHeader.reason);
+          }
         }
-        selectedAssignment = textFallback.value;
-        selectedFormat = "TEXT";
-        registration = selectedAssignment.variant.metaRegistration!;
-        checkoutItemsDecision = decideInitialCheckoutItemsBinding({
-          stage: input.stage,
-          parameterBindingsSnapshot: registration.parameterBindingsSnapshot,
-        });
-        if (!checkoutItemsDecision.ok)
-          return unavailable(checkoutItemsDecision.reason);
-        preparedBindings = await prepareSelected(undefined);
-        this.logger.warn("recovery_template.prepare.text_fallback_selected", {
-          shopId: input.shopId,
-          purpose,
-          ...imageDiagnostic,
-          textVariantId: selectedAssignment.variant.id,
-          languageTag: selectedAssignment.canonicalLanguageTag,
-        });
+        if (!preparedBindings) {
+          const textFallback = select("TEXT");
+          if (textFallback.outcome !== "selected") {
+            this.logger.warn(
+              "recovery_template.prepare.text_fallback_unavailable",
+              {
+                shopId: input.shopId,
+                purpose,
+                ...imageDiagnostic,
+                textReason: textFallback.reason,
+              },
+            );
+            return unavailable(
+              textFallback.reason === "NO_APPROVED_ASSIGNMENT"
+                ? error.reason
+                : textFallback.reason,
+            );
+          }
+          preparedBindings = await prepareAlternative(
+            textFallback.value,
+            "TEXT",
+          );
+          this.logger.warn("recovery_template.prepare.text_fallback_selected", {
+            shopId: input.shopId,
+            purpose,
+            ...imageDiagnostic,
+            textVariantId: textFallback.value.variant.id,
+            languageTag: textFallback.value.canonicalLanguageTag,
+          });
+        }
       }
       if (
         imageSelectionFailure &&

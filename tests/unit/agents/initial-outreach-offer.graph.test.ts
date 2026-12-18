@@ -598,6 +598,20 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
     expect(selector.call).toHaveBeenCalledTimes(1);
   });
 
+  it("identifies a denied MCP connection as an optional catalogue failure", async () => {
+    const { graph, selector } = fixture([]);
+    selector.connect.mockRejectedValueOnce(
+      Object.assign(new Error("MCP connection denied"), { code: "DENIED" }),
+    );
+
+    expect((await graph.invoke()).finalDecision).toMatchObject({
+      kind: "FAILURE",
+      code: "DENIED",
+      optionalEnrichmentFailure: "MCP_UNAVAILABLE",
+    });
+    expect(selector.call).not.toHaveBeenCalled();
+  });
+
   it.each(["UNAVAILABLE", "DENIED", "BUDGET_EXHAUSTED"])(
     "does not create neutral evidence when exact product access returns %s",
     async (code) => {
@@ -607,12 +621,25 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
           error: Object.assign(new Error("product read failed"), { code }),
         },
       });
+      if (code === "DENIED") {
+        selector.call.mockResolvedValueOnce({
+          contractVersion: "commerce.v1",
+          status: "ERROR",
+          code: "DENIED",
+          retryable: false,
+        });
+      }
       const result = (await graph.invoke()).finalDecision;
       expect(result).toMatchObject({
         kind: "FAILURE",
         code,
         retryable: code !== "DENIED",
       });
+      if (code === "DENIED")
+        expect(result).toHaveProperty(
+          "optionalEnrichmentFailure",
+          "MCP_UNAVAILABLE",
+        );
       expect(result).not.toHaveProperty("evaluation");
       expect(selector.call).toHaveBeenCalledTimes(1);
       expect(requests).toHaveLength(0);
@@ -884,6 +911,7 @@ describe("checkout-only ports reject unrelated generic outreach reads", () => {
     );
     const result = (await graph.invoke()).finalDecision;
     expect(result).toMatchObject({ kind: "FAILURE", code: "DENIED" });
+    expect(result).not.toHaveProperty("optionalEnrichmentFailure");
     expect(result).not.toHaveProperty("evaluation");
     expect(selector.call).not.toHaveBeenCalled();
     expect(requests).toHaveLength(0);

@@ -1557,6 +1557,16 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     [
       {
         kind: "FAILURE",
+        code: "DENIED",
+        reasonCode: "OUTREACH_EVALUATION_DENIED",
+        optionalEnrichmentFailure: "MCP_UNAVAILABLE",
+        retryable: false,
+      },
+      "MCP_UNAVAILABLE",
+    ],
+    [
+      {
+        kind: "FAILURE",
         code: "UNAVAILABLE",
         reasonCode: "MCP_UNAVAILABLE",
         retryable: true,

@@ -487,9 +487,16 @@ withDatabase(
       f.ports.upsertRecovery.mockImplementation(() =>
         f.db.checkoutRecovery.findUniqueOrThrow({ where: { id: recovery.id } }),
       );
+      f.catalogueReads.mockResolvedValue({
+        contractVersion: "commerce.v1",
+        status: "ERROR",
+        code: "DENIED",
+        retryable: false,
+      });
       await f.service.handleCheckoutCreated(f.event, 1, f.phone);
       await f.service.handleCheckoutCreated(f.event, 1, f.phone);
 
+      expect(f.catalogueReads).toHaveBeenCalled();
       expect(f.providerSend).toHaveBeenCalledOnce();
       expect(await f.db.recoveryOutreachAttempt.findMany({
         where: { checkoutRecoveryId: recovery.id },

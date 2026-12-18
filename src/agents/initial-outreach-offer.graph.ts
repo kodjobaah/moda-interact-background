@@ -66,6 +66,7 @@ export function createInitialOutreachOfferGraph(
         });
       let connected = false;
       let listed = new Set<string>();
+      let failedMcpTool: string | undefined;
       let model: CommerceModelInvoker | undefined;
       let publishedBehaviourPrompt = "";
       let modelSteps = 0,
@@ -131,11 +132,17 @@ export function createInitialOutreachOfferGraph(
         signal: deps.signal,
         now: deps.now ?? (() => new Date()),
         callTool: async (call) => {
+          failedMcpTool = undefined;
           if (!connected) {
-            await deps.selector.connect();
-            listed = new Set(
-              (await deps.selector.tools()).map((tool) => tool.name),
-            );
+            try {
+              await deps.selector.connect();
+              listed = new Set(
+                (await deps.selector.tools()).map((tool) => tool.name),
+              );
+            } catch (error) {
+              failedMcpTool = call.name;
+              throw error;
+            }
             publishedBehaviourPrompt =
               deps.selector.profile?.()?.behaviourPrompt ?? "";
             connected = true;
@@ -159,11 +166,12 @@ export function createInitialOutreachOfferGraph(
             },
             call.arguments,
           );
-          const result = await deps.selector.call(
-            call.name,
-            call.arguments,
-            call.signal,
-          );
+          const result = await deps.selector
+            .call(call.name, call.arguments, call.signal)
+            .catch((error: unknown) => {
+              failedMcpTool = call.name;
+              throw error;
+            });
           verbose(
             "tool.response",
             {
@@ -173,7 +181,8 @@ export function createInitialOutreachOfferGraph(
             },
             result,
           );
-          if (result.status === "ERROR")
+          if (result.status === "ERROR") {
+            failedMcpTool = call.name;
             throw Object.assign(
               new Error(result.renderedText ?? "OUTREACH_PROVIDER_REFUSAL"),
               {
@@ -181,6 +190,7 @@ export function createInitialOutreachOfferGraph(
                 retryable: result.retryable,
               },
             );
+          }
           return result.data;
         },
         modelInvoker: {
@@ -225,6 +235,19 @@ export function createInitialOutreachOfferGraph(
         );
       let finalDecision: InitialOutreachAgentResult;
       if (evaluation.kind === "refused") {
+        const failedCall = evaluation.toolActivity.at(-1);
+        const mcpEnrichmentUnavailable =
+          failedCall?.status === "ERROR" &&
+          failedCall.toolName === failedMcpTool &&
+          failedCall.errorCode === evaluation.reasonCode &&
+          ["DENIED", "PROVIDER_UNAVAILABLE", "DEADLINE"].includes(
+            evaluation.reasonCode,
+          ) &&
+          [
+            "commerce_get_product",
+            "commerce_get_discount_options",
+            "commerce_get_discount_details",
+          ].includes(failedCall.toolName);
         const code =
           evaluation.reasonCode === "PROVIDER_UNAVAILABLE"
             ? "UNAVAILABLE"
@@ -250,6 +273,9 @@ export function createInitialOutreachOfferGraph(
                   ? "_NON_RETRYABLE"
                   : ""
               }`,
+          ...(mcpEnrichmentUnavailable
+            ? { optionalEnrichmentFailure: "MCP_UNAVAILABLE" as const }
+            : {}),
           retryable:
             !explicitlyNonRetryable &&
             [

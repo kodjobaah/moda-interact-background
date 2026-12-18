@@ -448,6 +448,9 @@ export class AutomatedRecoveryTemplateService {
         { kind: "FAILURE" }
       >,
     ): InitialFallbackTrigger | null => {
+      if (failure.optionalEnrichmentFailure === "MCP_UNAVAILABLE") {
+        return failure.optionalEnrichmentFailure;
+      }
       if (failure.reasonCode === "OUTREACH_EVALUATION_RESULT_TOO_LARGE") {
         return "ENRICHMENT_TOO_LARGE";
       }

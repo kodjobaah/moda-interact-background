@@ -303,9 +303,10 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
       const textOnly =
         Boolean(input.lateImageProduct) ||
         input.trigger === "OUTREACH_BUDGET_EXHAUSTED";
-      const imageProduct = textOnly
-        ? null
-        : checkoutImageProduct(recovery.lineItems);
+      const imageProduct =
+        textOnly || input.trigger === "MCP_UNAVAILABLE"
+          ? null
+          : checkoutImageProduct(recovery.lineItems);
       const prepared = await this.preparer.prepare({
         shopId: recovery.shopId,
         ...(input.outreachEvaluation
