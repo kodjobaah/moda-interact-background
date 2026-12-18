@@ -23,6 +23,12 @@ export function registerInstructionCompositionTests() {
       const shop = instructions.indexOf("Shop business guidance.");
       const feature = instructions.indexOf("Synthetic Feature behavior.");
       expect(recovery).toBeGreaterThanOrEqual(0);
+      expect(instructions).toContain(
+        "Direct the shopper to open the checkout link and edit their basket on the store.",
+      );
+      expect(instructions).toContain(
+        "Never say or imply that a basket change has been made.",
+      );
       expect(captured?.instructions).toContain(PRODUCT_DISCOVERY_INSTRUCTION);
       expect(platform).toBeGreaterThan(recovery);
       expect(shop).toBeGreaterThan(platform);
