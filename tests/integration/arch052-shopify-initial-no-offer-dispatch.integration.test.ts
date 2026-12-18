@@ -463,18 +463,27 @@ withDatabase(
       const recovery = await f.db.checkoutRecovery.findFirstOrThrow({
         where: { shopId: f.shopId, checkoutToken: f.checkoutToken },
       });
-      expect(recovery).toMatchObject({
-        status: "DETECTED",
-        manualApprovalRequestedAt: expect.any(Date),
-        manualApprovalGrantedAt: null,
-      });
+      expect(recovery.status).toBe("DETECTED");
+      await expect(f.db.$queryRaw`
+        SELECT "manualApprovalRequestedAt", "manualApprovalGrantedAt"
+        FROM commerce."CheckoutRecovery"
+        WHERE id = ${recovery.id} AND "shopId" = ${f.shopId}
+      `).resolves.toEqual([
+        {
+          manualApprovalRequestedAt: expect.any(Date),
+          manualApprovalGrantedAt: null,
+        },
+      ]);
       expect(f.catalogueReads).not.toHaveBeenCalled();
       expect(f.providerSend).not.toHaveBeenCalled();
 
-      await f.db.checkoutRecovery.update({
-        where: { id: recovery.id },
-        data: { manualApprovalGrantedAt: new Date() },
-      });
+      await expect(f.db.$executeRaw`
+        UPDATE commerce."CheckoutRecovery"
+        SET "manualApprovalGrantedAt" = CURRENT_TIMESTAMP
+        WHERE id = ${recovery.id} AND "shopId" = ${f.shopId} AND status = 'DETECTED'
+          AND "manualApprovalRequestedAt" IS NOT NULL
+          AND "manualApprovalGrantedAt" IS NULL
+      `).resolves.toBe(1);
       f.ports.upsertRecovery.mockImplementation(() =>
         f.db.checkoutRecovery.findUniqueOrThrow({ where: { id: recovery.id } }),
       );
