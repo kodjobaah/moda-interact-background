@@ -8,6 +8,7 @@ const redisMock = {
     return "OK";
   }),
   get: vi.fn(async (key: string) => redisStore.get(key) ?? null),
+  pexpire: vi.fn(async () => 1),
   del: vi.fn(async (...keys: string[]) => {
     let count = 0;
     for (const key of keys) {
@@ -53,6 +54,19 @@ describe("PendingRecoveryCandidateIndexStore", () => {
     redisStore.clear();
     redisZsets.clear();
     for (const mock of Object.values(redisMock)) mock.mockClear();
+  });
+
+  it("indexes a verified first-send cooldown and clears it on ordinary activity", async () => {
+    const store = new PendingRecoveryCandidateIndexStore();
+    const index = domain.pendingCandidateMarketingIndexKey(candidate.shopId);
+    const scheduled = { candidate, jobId: "held", delayMinutes: 30, dueAtMs: Date.now() + 60_000, shouldIndexShop: true };
+    await store.upsert({ ...scheduled, initialMarketingHold: true });
+    expect(redisZsets.get(index)?.get("held")).toBe(scheduled.dueAtMs);
+    await store.upsert({ ...scheduled, dueAtMs: scheduled.dueAtMs + 1000 });
+    expect(redisZsets.has(index)).toBe(false);
+    await store.upsert({ ...scheduled, initialMarketingHold: true });
+    await store.remove(candidate, "held");
+    expect(redisZsets.has(index)).toBe(false);
   });
 
   it("writes checkout, cart and shop indexes with the bounded candidate TTL", async () => {

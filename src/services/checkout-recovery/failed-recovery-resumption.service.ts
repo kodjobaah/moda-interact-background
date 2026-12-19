@@ -6,11 +6,13 @@ import {
   SHOPIFY_FAILED_RESUMPTION_SOURCE,
 } from "../../domain/failed-recovery-resumption.js";
 import { lockRecoveryContext } from "../recovery-conversation/recovery-conversation.sql.js";
+import { canSupersedeSentRecovery, SHOPIFY_CHECKOUT_RESUMPTION_REASON } from "../../domain/sent-recovery-resumption.js";
+import { closeUnsentApprovalCheckout } from "./pending-approval-resumption.js";
 
 export type FailedRecoveryResumptionResult = "successor" | "unchanged";
 type Database = Pick<
   PrismaClient,
-  "$transaction" | "checkoutRecoveryStatusHistory" | "checkoutRecovery"
+  "$queryRaw" | "$transaction" | "checkoutRecoveryStatusHistory" | "checkoutRecovery"
 >;
 type Existing = {
   id: string;
@@ -37,7 +39,7 @@ export async function isFailedRecoverySuccessor(
     where: {
       checkoutRecoveryId: recovery.id,
       toStatus: "CANCELLED",
-      reason: SHOPIFY_FAILED_RESUMPTION_REASON,
+      reason: { in: [SHOPIFY_FAILED_RESUMPTION_REASON, SHOPIFY_CHECKOUT_RESUMPTION_REASON] },
       source: SHOPIFY_FAILED_RESUMPTION_SOURCE,
     },
     orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
@@ -92,8 +94,13 @@ export class FailedRecoveryResumptionService {
         ? "successor"
         : "unchanged";
     }
-    if (!["DETECTED", "MESSAGE_SENT"].includes(existing.status))
+    if (!["DETECTED", "MESSAGE_SENT", "ENGAGED"].includes(existing.status))
       return "unchanged";
+    if (existing.status === "DETECTED" && activityAt > existing.lastExternalActivityAt) {
+      const { id, shopId, checkoutToken, generation } = existing;
+      if (await closeUnsentApprovalCheckout(this.db, { id, shopId, checkoutToken, generation }, activityAt))
+        return "successor";
+    }
     // Avoid opening a transaction for ordinary checkout updates. This read is
     // a filter only: the definitive decision is made under owner locks below.
     const pointer = await this.db.checkoutRecovery.findFirst({
@@ -102,14 +109,19 @@ export class FailedRecoveryResumptionService {
         shopId: existing.shopId,
         generation: existing.generation,
         shop: { platform: "SHOPIFY" },
-        outreachAttempts: {
-          some: {
-            sequence: 1,
-            trigger: "INITIAL",
-            status: "FAILED",
-            deliveryRetryIntent: { isNot: null },
+        OR: [
+          { status: { in: ["MESSAGE_SENT", "ENGAGED"] }, messageSentAt: { lt: activityAt } },
+          {
+            outreachAttempts: {
+              some: {
+                sequence: 1,
+                trigger: "INITIAL",
+                status: "FAILED",
+                deliveryRetryIntent: { isNot: null },
+              },
+            },
           },
-        },
+        ],
       },
       select: { conversation: { select: { id: true } } },
     });
@@ -151,6 +163,7 @@ export class FailedRecoveryResumptionService {
                     senderType: true,
                     status: true,
                     providerMessageId: true,
+                    sentAt: true,
                     providerFailureCode: true,
                     failedAt: true,
                     deliveredAt: true,
@@ -179,10 +192,25 @@ export class FailedRecoveryResumptionService {
           !recovery ||
           recovery.shopId !== existing.shopId ||
           recovery.checkoutToken !== existing.checkoutToken ||
-          recovery.generation !== existing.generation ||
-          !canSupersedeFailedRecovery(recovery, activityAt)
+          recovery.generation !== existing.generation
         )
           return "unchanged";
+        const failed = canSupersedeFailedRecovery(recovery, activityAt);
+        if (!failed) {
+          if (!canSupersedeSentRecovery(recovery, activityAt)) return "unchanged";
+          const unresolved = await tx.conversationMessage.findFirst({
+            where: {
+              conversationId,
+              direction: "OUTBOUND",
+              OR: [
+                { status: "PENDING", providerDispatchAdmittedAt: { not: null } },
+                { deliveryParts: { some: { state: { in: ["ADMITTED", "UNKNOWN"] } } } },
+              ],
+            },
+            select: { id: true },
+          });
+          if (unresolved) return "unchanged";
+        }
         const latest = await tx.checkoutRecovery.findFirst({
           where: {
             shopId: recovery.shopId,
@@ -213,7 +241,9 @@ export class FailedRecoveryResumptionService {
             fromStatus: recovery.status,
             toStatus: "CANCELLED",
             source: SHOPIFY_FAILED_RESUMPTION_SOURCE,
-            reason: SHOPIFY_FAILED_RESUMPTION_REASON,
+            reason: failed
+              ? SHOPIFY_FAILED_RESUMPTION_REASON
+              : SHOPIFY_CHECKOUT_RESUMPTION_REASON,
             metadata: {
               nextGeneration: recovery.generation + 1,
               activityAt: activityAt.toISOString(),

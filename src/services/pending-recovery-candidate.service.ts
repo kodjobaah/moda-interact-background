@@ -672,6 +672,7 @@ export class PendingRecoveryCandidateService {
     jobId: string,
     dueAtMs: number,
     move: (dueAtMs: number) => Promise<void>,
+    initialMarketingHold = false,
   ): Promise<"deferred" | "superseded" | "order-completed"> {
     return this.checkoutOrderGuard.withCheckoutLock<
       "deferred" | "superseded" | "order-completed"
@@ -694,6 +695,7 @@ export class PendingRecoveryCandidateService {
         delayMinutes: 0,
         dueAtMs: nextDue,
         shouldIndexShop: true,
+        ...(initialMarketingHold ? { initialMarketingHold: true } as const : {}),
       });
       await move(nextDue);
       return "deferred";
