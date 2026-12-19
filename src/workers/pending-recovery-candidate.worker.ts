@@ -361,6 +361,8 @@ export function createPendingRecoveryCandidateWorker(
                   job.id,
                   initialDueAtMs,
                   (dueAtMs) => job.moveToDelayed(dueAtMs, token),
+                  materializationOutcome === "deferred-marketing-cooldown" &&
+                    initialDeferralReason === "recipient-retry-cooldown",
                 );
               if (deferred === "deferred") {
                 logger.info(
