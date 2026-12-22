@@ -105,6 +105,14 @@ export class WooPaidEntitlementTimeReconciliationService {
       OR: [
         { nextReconcileAt: { lte: now } },
         { nextReconcileAt: null, providerCoverageEndAt: { not: null } },
+        {
+          providerSubscriptionId: { startsWith: "cs_" },
+          NOT: {
+            currentPeriodEnd: {
+              equals: prisma.subscription.fields.providerCoverageEndAt,
+            },
+          },
+        },
       ],
     };
     const base = {

@@ -1,4 +1,5 @@
 import type { FinancialEvidence } from "./subscription-evidence-reducer.js";
+import { isStripeSubscriptionReference } from "./paid-entitlement-window.js";
 import { latestCompletedBillingIntentPayment } from "./subscription-renewal-payment-evidence.js";
 
 export type WooSubscriptionTopic =
@@ -94,6 +95,21 @@ export function parseWooSubscriptionEvidence(
 
   const providerModifiedAt = parseProviderDate(contract.date_modified);
   const nextPaymentAt = parseProviderDate(contract.next_payment_date);
+  const stripe = isStripeSubscriptionReference(expectedContractId);
+  const stripePaidInvoice =
+    stripe &&
+    (topic === "saas_billing_contract.activated" ||
+      topic === "saas_billing_contract.renewed");
+  const coverageStartAt = stripePaidInvoice
+    ? parseProviderDate(contract.coverage_start_date)
+    : null;
+  if (
+    stripePaidInvoice &&
+    Object.hasOwn(contract, "coverage_start_date") &&
+    (!coverageStartAt || !nextPaymentAt || coverageStartAt >= nextPaymentAt)
+  ) {
+    throw new PermanentSubscriptionEvidenceError("STRIPE_PAID_PERIOD_INVALID");
+  }
   const activationAt =
     topic === "saas_billing_contract.activated"
       ? earliest(completedPayments.map(({ at }) => at))
@@ -106,7 +122,7 @@ export function parseWooSubscriptionEvidence(
 
   const financialTopic =
     topic === "saas_billing_contract.activated" ||
-    topic === "saas_billing_contract.updated" ||
+    (topic === "saas_billing_contract.updated" && !stripe) ||
     topic === "saas_billing_contract.renewed" ||
     topic === "saas_billing_contract.paused";
   const paymentAt = latest(completedPayments.map(({ at }) => at));
@@ -162,6 +178,7 @@ export function parseWooSubscriptionEvidence(
           health:
             topic === "saas_billing_contract.paused" ? "PAUSED" : "ACTIVE",
           providerAt: providerAt!,
+          ...(coverageStartAt ? { coverageStartAt } : {}),
           coverageEndAt:
             topic === "saas_billing_contract.paused" ? null : nextPaymentAt,
           paymentId:
