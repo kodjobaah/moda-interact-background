@@ -5,6 +5,7 @@ import {
   nextWooEntitlementReconciliationAt,
 } from "../../../../src/services/woocommerce-billing/paid-entitlement-window.js";
 import { WooPaidEntitlementTimeReconciliationService } from "../../../../src/services/woocommerce-billing/paid-entitlement-time-reconciliation.service.js";
+import { transitionWooSubscription } from "../../../../src/services/woocommerce-billing/subscription-transition.service.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const activationEnd = new Date("2026-10-31T09:30:00.000Z");
@@ -236,6 +237,39 @@ describe("Woo paid entitlement time reconciliation scheduling", () => {
     expect(harness.transaction.billingPeriod.updateMany).not.toHaveBeenCalled();
   });
 
+  it("repairs an existing Stripe period without granting credits on day 30", async () => {
+    const providerEnd = new Date("2026-11-01T09:30:00Z");
+    const state = currentSubscription({
+      now: activationEnd,
+      coverageEnd: providerEnd,
+      cancelAtPeriodEnd: false,
+    });
+    state.providerSubscriptionId = "cs_test_existing";
+    const harness = transitionHarness(state, activationEnd);
+    const resume = { schedule: vi.fn() };
+    const service = new WooPaidEntitlementTimeReconciliationService(
+      harness.database as never,
+      resume,
+      () => activationEnd,
+    );
+
+    expect(await service.reconcileOnce(10)).toMatchObject({
+      unchanged: 1,
+      rolledOver: 0,
+      errors: 0,
+    });
+    expect(state.currentPeriodEnd).toEqual(providerEnd);
+    expect(state.nextReconcileAt).toEqual(providerEnd);
+    expect(harness.transaction.billingPeriod.update).toHaveBeenCalledWith({
+      where: { id: "period-old" },
+      data: { periodEnd: providerEnd },
+    });
+    expect(
+      harness.transaction.billingPeriodEntitlementCounter.upsert,
+    ).not.toHaveBeenCalled();
+    expect(resume.schedule).not.toHaveBeenCalled();
+  });
+
   it("finalizes a scheduled cancellation at the coverage deadline and never resumes paid capacity", async () => {
     const now = new Date("2026-11-02T09:30:00.000Z");
     const coverageEnd = new Date("2026-11-01T09:30:00.000Z");
@@ -290,6 +324,231 @@ describe("Woo paid entitlement time reconciliation scheduling", () => {
     );
     expect(resume.schedule).not.toHaveBeenCalled();
   });
+});
+
+it("freezes an unpaid Stripe renewal, then uses the paid invoice dates and grants once after a late successful retry", async () => {
+  const providerStart = new Date("2027-02-22T09:30:00Z");
+  const renewal = new Date("2027-03-22T09:30:00Z");
+  const payment = new Date("2027-02-24T09:30:00Z");
+  const state = currentSubscription({
+    now: providerStart,
+    coverageEnd: providerStart,
+    cancelAtPeriodEnd: false,
+  });
+  state.providerSubscriptionId = "cs_test_existing";
+  state.currentPeriodStart = state.billingPeriod.periodStart = new Date(
+    "2027-01-22T09:30:00Z",
+  );
+  state.currentPeriodEnd = state.billingPeriod.periodEnd = providerStart;
+  const { transaction } = transitionHarness(state, payment);
+  const wrap = (event: string, subscription: Record<string, unknown>) => ({
+    topic: `saas_billing_contract.${event}`,
+    normalizedPayload: {
+      subscription: { id: state.providerSubscriptionId, ...subscription },
+    },
+  });
+  const failed = wrap("paused", {
+    status: "paused",
+    billing_intents: [
+      {
+        id: "in_renewal",
+        status: "failed",
+        updated_at: providerStart.toISOString(),
+      },
+    ],
+  });
+  const paid = wrap("renewed", {
+    status: "active",
+    coverage_start_date: providerStart.toISOString(),
+    next_payment_date: renewal.toISOString(),
+    billing_intents: [
+      {
+        id: "in_renewal",
+        status: "completed",
+        updated_at: payment.toISOString(),
+      },
+    ],
+    transactions: [
+      {
+        id: "in_renewal",
+        billing_intent_id: "in_renewal",
+        completed_at: payment.toISOString(),
+      },
+    ],
+  });
+  const input = {
+    shopId: state.shopId,
+    contractId: state.providerSubscriptionId,
+    current: state as never,
+    operations: [],
+  };
+
+  await transitionWooSubscription(transaction as never, {
+    ...input,
+    claimedReceipt: failed,
+    receipts: [failed],
+    now: providerStart,
+  });
+  expect(state.status).toBe("FROZEN");
+  expect(transaction.billingPeriod.create).not.toHaveBeenCalled();
+
+  expect(
+    await transitionWooSubscription(transaction as never, {
+      ...input,
+      claimedReceipt: paid,
+      receipts: [failed, paid],
+      now: payment,
+    }),
+  ).toMatchObject({ paidPeriodRenewed: true });
+  expect(state).toMatchObject({
+    status: "ACTIVE",
+    currentPeriodStart: providerStart,
+    currentPeriodEnd: renewal,
+    nextReconcileAt: renewal,
+  });
+  expect(transaction.billingPeriod.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({
+        periodStart: providerStart,
+        periodEnd: renewal,
+        includedRecoveryCreditsGranted: 80,
+      }),
+    }),
+  );
+
+  await transitionWooSubscription(transaction as never, {
+    ...input,
+    claimedReceipt: paid,
+    receipts: [paid, failed],
+    now: payment,
+  });
+  const latePaymentForPriorPeriod = new Date("2027-02-25T09:30:00Z");
+  const olderPeriod = wrap("renewed", {
+    status: "active",
+    coverage_start_date: "2027-01-22T09:30:00.000Z",
+    next_payment_date: providerStart.toISOString(),
+    billing_intents: [
+      {
+        id: "in_older",
+        status: "completed",
+        updated_at: latePaymentForPriorPeriod.toISOString(),
+      },
+    ],
+    transactions: [
+      {
+        id: "in_older",
+        billing_intent_id: "in_older",
+        completed_at: latePaymentForPriorPeriod.toISOString(),
+      },
+    ],
+  });
+  await transitionWooSubscription(transaction as never, {
+    ...input,
+    claimedReceipt: olderPeriod,
+    receipts: [olderPeriod, paid, failed],
+    now: latePaymentForPriorPeriod,
+  });
+  expect(state).toMatchObject({ status: "ACTIVE", currentPeriodEnd: renewal });
+  expect(transaction.billingPeriod.create).toHaveBeenCalledTimes(1);
+  expect(
+    transaction.billingPeriodEntitlementCounter.upsert,
+  ).toHaveBeenCalledTimes(1);
+});
+
+it("switches Stripe Starter to Growth without moving the paid period or resetting usage", async () => {
+  const now = new Date("2026-10-15T09:30:00Z");
+  const providerEnd = new Date("2026-11-01T09:30:00Z");
+  const state = currentSubscription({
+    now,
+    coverageEnd: providerEnd,
+    cancelAtPeriodEnd: false,
+  });
+  state.providerSubscriptionId = "cs_test_existing";
+  state.currentPeriodEnd = state.billingPeriod.periodEnd = providerEnd;
+  const { transaction } = transitionHarness(state, now);
+  transaction.billingPeriodEntitlementCounter.findUnique
+    .mockReset()
+    .mockResolvedValue({
+      id: "counter-old",
+      shopId: state.shopId,
+      grantedQuantity: 10,
+      committedQuantity: 3,
+      reservedQuantity: 2,
+      forfeitedQuantity: 0,
+    });
+  const tx = {
+    ...transaction,
+    billingOperation: {
+      findUnique: vi.fn().mockResolvedValue({
+        shopId: state.shopId,
+        merchantPricingPlan: { shopifyPlanHandle: "growth" },
+      }),
+      updateMany: vi.fn(),
+    },
+    billingPlan: {
+      findUnique: vi.fn().mockResolvedValue({
+        id: "growth-plan",
+        name: "Growth",
+        kind: "PAID_METERED",
+        shopifyPlanHandle: "growth",
+        includedRecoveryConversationAllowance: 25,
+      }),
+    },
+  };
+  const receipt = {
+    topic: "saas_billing_contract.updated",
+    normalizedPayload: {
+      subscription: {
+        id: state.providerSubscriptionId,
+        status: "active",
+        name: "Growth",
+        price: "75.00",
+        date_modified: now.toISOString(),
+        next_payment_date: providerEnd.toISOString(),
+      },
+    },
+  };
+  await transitionWooSubscription(tx as never, {
+    shopId: state.shopId,
+    contractId: state.providerSubscriptionId,
+    current: state as never,
+    claimedReceipt: receipt,
+    receipts: [receipt],
+    now,
+    operations: [
+      {
+        id: "switch",
+        kind: "PLAN_SWITCH",
+        state: "AWAITING_CONFIRMATION",
+        createdAt: now,
+        merchantPricingPlanId: "growth-catalogue",
+        quotedAmountMinor: 7500,
+        merchantPricingPlan: {
+          displayName: "Growth",
+          shopifyPlanHandle: "growth",
+        },
+        providerReference: state.providerSubscriptionId,
+      },
+    ],
+  });
+
+  expect(state).toMatchObject({
+    planId: "growth-plan",
+    billingPeriodId: "period-old",
+    currentPeriodEnd: providerEnd,
+  });
+  expect(
+    transaction.billingPeriodEntitlementCounter.update,
+  ).toHaveBeenCalledWith({
+    where: { id: "counter-old" },
+    data: {
+      currentAllowanceQuantity: 25,
+      grantedQuantity: 25,
+      version: { increment: 1 },
+    },
+  });
+  expect(transaction.billingPeriod.create).not.toHaveBeenCalled();
+  expect(transaction.usageReservation.updateMany).not.toHaveBeenCalled();
 });
 
 function currentSubscription(input: {
