@@ -198,6 +198,18 @@ export async function replaceDeferredFunding(
   });
   // Do NOT release the scratch reservation: its already-reserved capacity is
   // transferred to the canonical row. Both mutations roll back together.
+  if (fresh.lifetimeCreditDay) {
+    const detached = await tx.usageReservation.updateMany({
+      where: {
+        id: fresh.id,
+        shopId: scope.shopId,
+        status: "RESERVED",
+        lifetimeCreditDay: fresh.lifetimeCreditDay,
+      },
+      data: { lifetimeCreditDay: null },
+    });
+    requireLineage(detached.count === 1, "replacement daily credit hold changed");
+  }
   const removed = await tx.usageReservation.deleteMany({
     where: {
       id: fresh.id,
@@ -223,6 +235,7 @@ export async function replaceDeferredFunding(
       ...fundingOwnerSnapshot(fresh),
       sourceKey: key,
       status: "RESERVED",
+      lifetimeCreditDay: fresh.lifetimeCreditDay,
       releaseReason: null,
       expiresAt: null,
       marketingDeferredAt: null,

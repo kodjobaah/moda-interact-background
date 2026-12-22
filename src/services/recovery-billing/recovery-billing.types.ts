@@ -38,6 +38,7 @@ export type RecoveryBillingAdmissionResult =
       reason:
         | "paused"
         | "capacity-exhausted"
+        | "daily-lifetime-cap-reached"
         | "reservation-in-flight"
         | "billing-period-closing"
         | "billing-period-reconciliation"

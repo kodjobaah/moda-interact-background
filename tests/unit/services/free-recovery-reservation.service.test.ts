@@ -50,6 +50,7 @@ function createHarness(
   };
 
   const transaction = {
+    $queryRaw: vi.fn(async () => [{ day: new Date("2026-12-22T00:00:00Z") }]),
     shop: { findUnique: vi.fn(async () => ({ platform: provider })) },
     shopEntitlementCounter: {
       findUnique: vi.fn(
@@ -143,6 +144,26 @@ function createHarness(
 }
 
 describe("FreeRecoveryReservationService", () => {
+  it("keeps the shop credit available when the platform day has no capacity", async () => {
+    const { service, transaction, state } = createHarness();
+    transaction.$queryRaw.mockResolvedValueOnce([]);
+    const input = { shopId: "shop-1", sourceKey: "recovery:daily-cap" };
+
+    await expect(service.reserve(input)).resolves.toEqual({
+      kind: "daily-lifetime-cap-reached",
+    });
+    expect(state.counter.reservedQuantity).toBe(0);
+    expect(transaction.usageReservation.create).not.toHaveBeenCalled();
+
+    transaction.$queryRaw.mockResolvedValueOnce([{ day: new Date("2026-12-23T00:00:00Z") }]);
+    await expect(service.reserve(input)).resolves.toMatchObject({
+      kind: "reserved",
+      reservation: { lifetimeCreditDay: new Date("2026-12-23T00:00:00Z") },
+    });
+    await expect(service.reserve(input)).resolves.toMatchObject({ kind: "already-reserved" });
+    expect(transaction.$queryRaw).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps same-transaction commits direct and preserves the owner's original error", async () => {
     const { service, database } = createHarness();
     const original = new Error("owner transaction failed");

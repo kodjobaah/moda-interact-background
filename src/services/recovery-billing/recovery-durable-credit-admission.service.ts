@@ -69,6 +69,8 @@ export class RecoveryDurableCreditAdmissionService {
               shopId: input.shopId,
               sourceKey: input.sourceKey,
             });
+        if (reactivated.kind === "daily-lifetime-cap-reached")
+          return { kind: "blocked", reason: reactivated.kind };
         if (!isAdmittedReplay(reactivated, "LIFETIME_FREE_RECOVERY_CREDITS")) {
           return { kind: "blocked", reason: "reservation-in-flight" };
         }
@@ -119,6 +121,8 @@ export class RecoveryDurableCreditAdmissionService {
       };
     }
 
+    if (reservation.kind === "daily-lifetime-cap-reached")
+      return { kind: "blocked", reason: reservation.kind };
     if (reservation.kind === "allowance-exhausted") return null;
     if (reservation.kind === "paused") {
       return { kind: "blocked", reason: "paused" };

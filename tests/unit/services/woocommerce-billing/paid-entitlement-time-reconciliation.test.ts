@@ -455,6 +455,116 @@ it("freezes an unpaid Stripe renewal, then uses the paid invoice dates and grant
   ).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  { plan: "Growth", allowance: 25, previousGrant: 10, price: 7500 },
+  { plan: "Starter", allowance: 10, previousGrant: 25, price: 3500 },
+])(
+  "switches Stripe to $plan without moving the paid period or resetting usage",
+  async ({ plan, allowance, previousGrant, price }) => {
+    const now = new Date("2026-10-15T09:30:00Z");
+    const providerEnd = new Date("2026-11-01T09:30:00Z");
+    const handle = plan.toLowerCase();
+    const granted = Math.max(previousGrant, allowance);
+    const state = currentSubscription({
+      now,
+      coverageEnd: providerEnd,
+      cancelAtPeriodEnd: false,
+    });
+    state.providerSubscriptionId = "cs_test_existing";
+    state.currentPeriodEnd = state.billingPeriod.periodEnd = providerEnd;
+    const { transaction } = transitionHarness(state, now);
+    transaction.billingPeriodEntitlementCounter.findUnique
+      .mockReset()
+      .mockResolvedValue({
+        id: "counter-old",
+        shopId: state.shopId,
+        grantedQuantity: previousGrant,
+        committedQuantity: 3,
+        reservedQuantity: 2,
+        forfeitedQuantity: 0,
+      });
+    const tx = {
+      ...transaction,
+      billingOperation: {
+        findUnique: vi.fn().mockResolvedValue({
+          shopId: state.shopId,
+          merchantPricingPlan: { shopifyPlanHandle: handle },
+        }),
+        updateMany: vi.fn(),
+      },
+      billingPlan: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: `${handle}-plan`,
+          name: plan,
+          kind: "PAID_METERED",
+          shopifyPlanHandle: handle,
+          includedRecoveryConversationAllowance: allowance,
+        }),
+      },
+    };
+    const receipt = {
+      topic: "saas_billing_contract.updated",
+      normalizedPayload: {
+        subscription: {
+          id: state.providerSubscriptionId,
+          status: "active",
+          name: plan,
+          price: (price / 100).toFixed(2),
+          date_modified: now.toISOString(),
+          next_payment_date: providerEnd.toISOString(),
+        },
+      },
+    };
+    await transitionWooSubscription(tx as never, {
+      shopId: state.shopId,
+      contractId: state.providerSubscriptionId,
+      current: state as never,
+      claimedReceipt: receipt,
+      receipts: [receipt],
+      now,
+      operations: [
+        {
+          id: "switch",
+          kind: "PLAN_SWITCH",
+          state: "AWAITING_CONFIRMATION",
+          createdAt: now,
+          merchantPricingPlanId: `${handle}-catalogue`,
+          quotedAmountMinor: price,
+          merchantPricingPlan: {
+            displayName: plan,
+            shopifyPlanHandle: handle,
+          },
+          providerReference: state.providerSubscriptionId,
+        },
+      ],
+    });
+
+    expect(state).toMatchObject({
+      planId: `${handle}-plan`,
+      billingPeriodId: "period-old",
+      currentPeriodEnd: providerEnd,
+    });
+    expect(transaction.billingPeriod.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          includedRecoveryCreditsGranted: granted,
+        }),
+      }),
+    );
+    expect(
+      transaction.billingPeriodEntitlementCounter.update,
+    ).toHaveBeenCalledWith({
+      where: { id: "counter-old" },
+      data: {
+        currentAllowanceQuantity: allowance,
+        grantedQuantity: granted,
+        version: { increment: 1 },
+      },
+    });
+    expect(transaction.billingPeriod.create).not.toHaveBeenCalled();
+    expect(transaction.usageReservation.updateMany).not.toHaveBeenCalled();
+  },
+);
 it("switches Stripe Starter to Growth without moving the paid period or resetting usage", async () => {
   const now = new Date("2026-10-15T09:30:00Z");
   const providerEnd = new Date("2026-11-01T09:30:00Z");

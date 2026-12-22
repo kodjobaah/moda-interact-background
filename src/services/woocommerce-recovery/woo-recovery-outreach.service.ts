@@ -1,4 +1,5 @@
 import type { admitInitialOutreach } from "../initial-outreach-gate.service.js";
+import { holdForLifetimeDailyCap } from "../manual-recovery-approval.service.js";
 import { configuredInitialPreparationDeferral } from "../platform-configuration/delivery-continuity.js";
 import { readRecoveryExecutionPolicy } from "../platform-configuration/consumers.js";
 import {
@@ -772,6 +773,10 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
             );
           }
           if (billing.kind === "blocked") {
+            if (billing.reason === "daily-lifetime-cap-reached") {
+              await holdForLifetimeDailyCap(creditIdentity);
+              return this.dispatchOutcome(state, "deferred", billing.reason);
+            }
             if (preparedMessageId || retained.kind === "held") {
               this.logOutcome(
                 state,

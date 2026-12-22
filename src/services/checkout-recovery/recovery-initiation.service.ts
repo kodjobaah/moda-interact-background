@@ -1,4 +1,5 @@
 import { isRecoveryErasurePending } from "../customer-erasure/recovery-fence.js";
+import { holdForLifetimeDailyCap } from "../manual-recovery-approval.service.js";
 import { configuredInitialPreparationDeferral } from "../platform-configuration/delivery-continuity.js";
 import { readRecoveryExecutionPolicy } from "../platform-configuration/consumers.js";
 import {
@@ -880,6 +881,10 @@ export class RecoveryInitiationService {
               )
             : await this.billingService.admit(initialScope);
       if (billing.kind === "blocked") {
+        if (billing.reason === "daily-lifetime-cap-reached") {
+          await holdForLifetimeDailyCap(initialScope);
+          return recovery;
+        }
         if (
           admissionProgress.kind === "prepared" ||
           retainedCredit.kind === "held"
