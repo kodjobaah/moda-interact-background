@@ -11,7 +11,10 @@ import type {
   CurrentWooSubscription,
   WooPaidPlan,
 } from "./subscription-period-projection.js";
-import { nextWooEntitlementReconciliationAt } from "./paid-entitlement-window.js";
+import {
+  isStripeSubscriptionReference,
+  nextWooEntitlementReconciliationAt,
+} from "./paid-entitlement-window.js";
 
 type Transaction = Prisma.TransactionClient;
 
@@ -40,7 +43,13 @@ export async function activateWooPaidSubscription(
     );
   }
   const periodStart = activationAt;
-  const periodEnd = new Date(periodStart.getTime() + WOO_MODA_PERIOD_MS);
+  const periodEnd = isStripeSubscriptionReference(contractId)
+    ? coverageEndAt
+    : new Date(periodStart.getTime() + WOO_MODA_PERIOD_MS);
+  if (periodEnd <= periodStart)
+    throw new PermanentSubscriptionEvidenceError(
+      "PAID_PERIOD_BOUNDARY_INVALID",
+    );
   const period = await transaction.billingPeriod.create({
     data: {
       shopId: current.shopId,

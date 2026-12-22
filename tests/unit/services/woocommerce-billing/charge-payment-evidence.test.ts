@@ -20,6 +20,40 @@ const paidCharge = {
 };
 
 describe("Woo one-time charge payment evidence", () => {
+  it("records Stripe evidence only against the original quote and Stripe channel", () => {
+    const charge = {
+      stripe_payment: {
+        paymentIntentId: "pi_fixture",
+        amountMinor: 500,
+        currency: "usd",
+      },
+    };
+    const quote = { amountMinor: 500, currency: "USD" };
+    expect(parseChargePaymentEvidence(charge).errorCode).toBe(
+      "CHARGE_PAYMENT_EVIDENCE_INCOMPLETE",
+    );
+    expect(
+      parseChargePaymentEvidence(charge, { ...quote, amountMinor: 501 })
+        .errorCode,
+    ).toBe("CHARGE_PAYMENT_AMOUNT_INVALID");
+    const { evidence } = parseChargePaymentEvidence(charge, quote);
+    expect(evidence).toBeDefined();
+    expect(
+      createWooChargePriceSnapshot(
+        {
+          quotedAmountMinor: quote.amountMinor,
+          quotedCurrency: quote.currency,
+          merchantPricingUsageEventId: "bundle_fixture",
+        },
+        evidence!,
+      ),
+    ).toMatchObject({
+      provider: "STRIPE",
+      providerPaymentIntentId: "pi_fixture",
+      providerTransactionAmount: "5",
+    });
+  });
+
   it("accepts one completed payment above the frozen pre-tax quote and emits only the exact v1 fields", () => {
     const result = parseChargePaymentEvidence(paidCharge);
     expect(result.evidence).toBeDefined();

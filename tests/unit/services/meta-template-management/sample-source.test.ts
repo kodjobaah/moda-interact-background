@@ -18,6 +18,21 @@ const policy = {
   bucketName: "public-media",
   publicOrigin: "https://media.example.com",
 };
+
+function stalledMetaResponse(status: number) {
+  const read = Promise.withResolvers<void>();
+  const cancel = vi.fn();
+  const body = new ReadableStream(
+    { pull: () => read.resolve(), cancel },
+    { highWaterMark: 0 },
+  );
+  return {
+    response: new Response(body, { status }),
+    readStarted: read.promise,
+    cancel,
+  };
+}
+
 describe("fixed R2 sample source", () => {
   it("validates exact bytes and composes source through Meta with no website request", async () => {
     const bytes = await readPackagedMetaTemplateSample();
@@ -128,9 +143,8 @@ describe("fixed R2 sample source", () => {
   it("bounds never-ending Meta body by caller cancellation", async () => {
     const bytes = await readPackagedMetaTemplateSample();
     const controller = new AbortController();
-    const request = vi.fn(
-      async () => new Response(new ReadableStream({ start() {} })),
-    );
+    const stalled = stalledMetaResponse(200);
+    const request = vi.fn(async () => stalled.response);
     const promise = new MetaImageHeaderSampleUploader(request, {
       read: async () => ({ bytes, declaredContentType: "image/jpeg" }),
     }).upload({
@@ -139,8 +153,13 @@ describe("fixed R2 sample source", () => {
       graphBase: "https://graph.facebook.com",
       signal: controller.signal,
     });
-    setTimeout(() => controller.abort(), 5);
-    await expect(promise).rejects.toMatchObject({ disposition: "uncertain" });
+    await Promise.race([stalled.readStarted, promise]);
+    controller.abort();
+    await expect(promise).rejects.toMatchObject({
+      code: "META_SAMPLE_SESSION_TRANSPORT",
+      disposition: "uncertain",
+    });
+    expect(stalled.cancel).toHaveBeenCalledOnce();
   });
 });
 
@@ -164,11 +183,9 @@ it("rejects oversized success JSON and bounds stalled failure body", async () =>
     }),
   ).rejects.toMatchObject({ disposition: "uncertain" });
   const controller = new AbortController();
+  const stalled = stalledMetaResponse(503);
   const pending = new MetaImageHeaderSampleUploader(
-    vi.fn(
-      async () =>
-        new Response(new ReadableStream({ start() {} }), { status: 503 }),
-    ),
+    vi.fn(async () => stalled.response),
     source,
   ).upload({
     appId: "123",
@@ -176,8 +193,14 @@ it("rejects oversized success JSON and bounds stalled failure body", async () =>
     graphBase: "https://graph.facebook.com",
     signal: controller.signal,
   });
-  setTimeout(() => controller.abort(), 5);
-  await expect(pending).rejects.toMatchObject({ disposition: "uncertain" });
+  await Promise.race([stalled.readStarted, pending]);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({
+    code: "META_SAMPLE_SESSION_TRANSIENT",
+    disposition: "uncertain",
+    diagnostics: { httpStatus: 503 },
+  });
+  expect(stalled.cancel).toHaveBeenCalledOnce();
 });
 
 it("blocks private DNS before any HTTP and never uses the website", async () => {

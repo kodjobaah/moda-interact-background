@@ -113,7 +113,15 @@ export async function processNextWooChargeReceipt(
         const link = correlation.link;
         const payment =
           receipt.topic === "saas_billing_contract.activated"
-            ? parseChargePaymentEvidence(wrapper.charge)
+            ? parseChargePaymentEvidence(
+                wrapper.charge,
+                /^cs_(test|live)_[A-Za-z0-9]+$/.test(receipt.providerContractId)
+                  ? {
+                      amountMinor: link.operation.quotedAmountMinor,
+                      currency: link.operation.quotedCurrency,
+                    }
+                  : undefined,
+              )
             : undefined;
         if (payment && !payment.evidence) {
           await recordChargeReceiptError(
