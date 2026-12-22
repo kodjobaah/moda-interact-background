@@ -349,10 +349,12 @@ export class MetaImageHeaderSampleUploader {
     const sessionSignal = input.signal
       ? AbortSignal.any([input.signal, sessionTimeout])
       : sessionTimeout;
-    await input.beforeHttp?.();
-    sessionSignal.throwIfAborted();
+    const sessionFailure = (error: unknown) =>
+      sourceFailure(error, "sample_session", input.accessToken);
+    await checkHttpFence(input.beforeHttp, sessionSignal, sessionFailure);
     let session: Response;
     try {
+      sessionSignal.throwIfAborted();
       session = await withSignal(
         this.request(sessionUrl, {
           method: "POST",
@@ -362,7 +364,7 @@ export class MetaImageHeaderSampleUploader {
         sessionSignal,
       );
     } catch (error) {
-      throw sourceFailure(error, "sample_session", input.accessToken);
+      throw sessionFailure(error);
     }
     if (!session.ok)
       throw await failure(
@@ -375,7 +377,7 @@ export class MetaImageHeaderSampleUploader {
     try {
       sessionJson = await boundedJson(session, sessionSignal);
     } catch (error) {
-      throw sourceFailure(error, "sample_session", input.accessToken);
+      throw sessionFailure(error);
     }
     const sessionId =
       sessionJson && typeof sessionJson === "object" && "id" in sessionJson
@@ -407,10 +409,12 @@ export class MetaImageHeaderSampleUploader {
     const uploadSignal = input.signal
       ? AbortSignal.any([input.signal, uploadTimeout])
       : uploadTimeout;
-    await input.beforeHttp?.();
-    uploadSignal.throwIfAborted();
+    const uploadFailure = (error: unknown) =>
+      sourceFailure(error, "sample_upload", input.accessToken, sensitive);
+    await checkHttpFence(input.beforeHttp, uploadSignal, uploadFailure);
     let uploaded: Response;
     try {
+      uploadSignal.throwIfAborted();
       uploaded = await withSignal(
         this.request(uploadUrl, {
           method: "POST",
@@ -425,7 +429,7 @@ export class MetaImageHeaderSampleUploader {
         uploadSignal,
       );
     } catch (error) {
-      throw sourceFailure(error, "sample_upload", input.accessToken, sensitive);
+      throw uploadFailure(error);
     }
     if (!uploaded.ok)
       throw await failure(
@@ -439,7 +443,7 @@ export class MetaImageHeaderSampleUploader {
     try {
       uploadedJson = await boundedJson(uploaded, uploadSignal);
     } catch (error) {
-      throw sourceFailure(error, "sample_upload", input.accessToken, sensitive);
+      throw uploadFailure(error);
     }
     const handle =
       uploadedJson && typeof uploadedJson === "object" && "h" in uploadedJson
@@ -468,6 +472,21 @@ export class MetaImageHeaderSampleUploader {
     const trusted = Object.freeze({ value: handle });
     trustedHandles.add(trusted);
     return trusted;
+  }
+}
+
+async function checkHttpFence(
+  beforeHttp: (() => Promise<void>) | undefined,
+  signal: AbortSignal,
+  cancellationFailure: (error: unknown) => MetaManagementError,
+): Promise<void> {
+  try {
+    signal.throwIfAborted();
+    await beforeHttp?.();
+  } catch (error) {
+    if (signal.aborted && error === signal.reason)
+      throw cancellationFailure(error);
+    throw error;
   }
 }
 

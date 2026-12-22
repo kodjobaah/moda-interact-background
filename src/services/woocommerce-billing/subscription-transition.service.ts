@@ -25,7 +25,11 @@ import {
   findPaidPlan,
 } from "./subscription-plan-intent-projection.js";
 import { operationForReceipt } from "./subscription-receipt-operation-correlation.js";
-import { nextWooEntitlementReconciliationAt } from "./paid-entitlement-window.js";
+import {
+  isStripeSubscriptionReference,
+  nextWooEntitlementReconciliationAt,
+} from "./paid-entitlement-window.js";
+import { applyStripePaidPeriod } from "./paid-entitlement-transition.js";
 import {
   endWooPaidSubscription,
   type CurrentWooSubscription,
@@ -39,6 +43,7 @@ type Transaction = Prisma.TransactionClient;
 export type SubscriptionTransitionResult = {
   kind: "projected" | "unchanged" | "historical";
   billingOperationId: string | null;
+  paidPeriodRenewed?: boolean;
 };
 
 export async function transitionWooSubscription(
@@ -53,6 +58,7 @@ export async function transitionWooSubscription(
     now: Date;
   },
 ): Promise<SubscriptionTransitionResult> {
+  const stripe = isStripeSubscriptionReference(input.contractId);
   const evidence = input.receipts.map((receipt) =>
     parseWooSubscriptionEvidence(
       receipt.topic,
@@ -128,8 +134,9 @@ export async function transitionWooSubscription(
       current,
       target,
       input.contractId,
-      activation.activationAt,
-      paidCoverage.evidence.coverageEndAt,
+      activation.financial.coverageStartAt ?? activation.activationAt,
+      (stripe ? activation.financial.coverageEndAt : null) ??
+        paidCoverage.evidence.coverageEndAt,
       input.now,
     );
     await confirmWooOperation(transaction, resolution.operation.id);
@@ -177,24 +184,65 @@ export async function transitionWooSubscription(
     evidence,
   );
   assertRenewalPaymentIsCausal(claimedEvidence, evidence);
-  const financial = reduceFinancialEvidence(
-    evidence.flatMap(({ financial }) => (financial ? [financial] : [])),
+  const observations = evidence.flatMap(({ financial }) =>
+    financial ? [financial] : [],
   );
+  const latestPaidCoverage = stripe
+    ? Math.max(...observations.map(({ coverageEndAt }) => coverageEndAt?.getTime() ?? 0))
+    : 0;
+  const financial = reduceFinancialEvidence(observations.filter(({ coverageEndAt }) =>
+    !latestPaidCoverage || !coverageEndAt || coverageEndAt.getTime() === latestPaidCoverage,
+  ));
   if (financial.kind === "conflict")
     throw new PermanentSubscriptionEvidenceError(financial.reason);
+  let paidPeriodRenewed = false;
+  let periodEnd = current.currentPeriodEnd;
   if (financial.kind === "resolved") {
+    const coverageEnd = financial.evidence.coverageEndAt;
+    if (
+      stripe &&
+      financial.evidence.health === "ACTIVE" &&
+      coverageEnd &&
+      coverageEnd > input.now
+    ) {
+      if (planResult) {
+        const switched = await transaction.subscription.findUnique({
+          where: { id: current.id },
+          include: {
+            plan: true,
+            billingPeriod: { include: { entitlementCounters: true } },
+          },
+        });
+        if (!switched)
+          throw new Error(
+            "Stripe subscription could not be reloaded after plan switch",
+          );
+        current = switched;
+      }
+      const applied = await applyStripePaidPeriod(
+        transaction,
+        current,
+        financial.evidence.coverageStartAt ?? null,
+        coverageEnd,
+        input.now,
+      );
+      paidPeriodRenewed = applied.rolledOver;
+      periodEnd = applied.periodEnd;
+    }
+    const frozen =
+      financial.evidence.health === "PAUSED" ||
+      (stripe && (!coverageEnd || coverageEnd <= input.now));
     await transaction.subscription.update({
       where: { id: current.id },
       data: {
-        status:
-          financial.evidence.health === "PAUSED"
-            ? SubscriptionProjectionStatus.FROZEN
-            : SubscriptionProjectionStatus.ACTIVE,
+        status: frozen
+          ? SubscriptionProjectionStatus.FROZEN
+          : SubscriptionProjectionStatus.ACTIVE,
         nextReconcileAt:
-          financial.evidence.health === "PAUSED" || !current.currentPeriodEnd
+          frozen || !periodEnd
             ? null
             : nextWooEntitlementReconciliationAt(
-                current.currentPeriodEnd,
+                periodEnd,
                 financial.evidence.coverageEndAt ??
                   current.providerCoverageEndAt ??
                   input.now,
@@ -221,11 +269,8 @@ export async function transitionWooSubscription(
         status: SubscriptionProjectionStatus.ACTIVE,
         cancelAtPeriodEnd: true,
         providerCoverageEndAt: termination.endAt,
-        nextReconcileAt: current.currentPeriodEnd
-          ? nextWooEntitlementReconciliationAt(
-              current.currentPeriodEnd,
-              termination.endAt,
-            )
+        nextReconcileAt: periodEnd
+          ? nextWooEntitlementReconciliationAt(periodEnd, termination.endAt)
           : termination.endAt,
         lastSyncedAt: input.now,
         lastSyncErrorCode: null,
@@ -248,6 +293,7 @@ export async function transitionWooSubscription(
           ? "projected"
           : "unchanged",
     billingOperationId,
+    ...(paidPeriodRenewed ? { paidPeriodRenewed } : {}),
   };
 }
 

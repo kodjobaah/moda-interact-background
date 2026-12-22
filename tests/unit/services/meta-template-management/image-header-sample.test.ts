@@ -396,6 +396,35 @@ describe("trusted Meta template image sample upload", () => {
     await expect(operation).rejects.toMatchObject({ disposition: "uncertain" });
     expect(request).not.toHaveBeenCalled();
   });
+  it.each([
+    [1, "META_SAMPLE_SESSION_TRANSPORT", false],
+    [1, "META_SAMPLE_SESSION_TRANSPORT", true],
+    [2, "META_SAMPLE_UPLOAD_TRANSPORT", false],
+    [2, "META_SAMPLE_UPLOAD_TRANSPORT", true],
+  ] as const)(
+    "classifies cancellation at HTTP check %i as %s when the fence checks the signal: %s",
+    async (phase, code, fenceChecksSignal) => {
+      const controller = new AbortController();
+      const request = vi.fn(async () =>
+        Response.json({ id: "upload:abcdefgh" }),
+      );
+      let checks = 0;
+      const uploader = new MetaImageHeaderSampleUploader(request, fetcher());
+
+      await expect(
+        uploader.upload({
+          ...input,
+          signal: controller.signal,
+          beforeHttp: async () => {
+            checks += 1;
+            if (checks === phase) controller.abort();
+            if (fenceChecksSignal) controller.signal.throwIfAborted();
+          },
+        }),
+      ).rejects.toMatchObject({ code, disposition: "uncertain" });
+      expect(request).toHaveBeenCalledTimes(phase - 1);
+    },
+  );
   it("retains safe original Meta error code/message while redacting echoed credentials", async () => {
     const request = vi.fn(
       async () =>

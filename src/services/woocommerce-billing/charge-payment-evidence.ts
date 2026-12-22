@@ -5,12 +5,20 @@ export type ChargePaymentEvidenceError =
   | "CHARGE_PAYMENT_EVIDENCE_AMBIGUOUS"
   | "CHARGE_PAYMENT_AMOUNT_INVALID";
 
-export type ChargePaymentEvidence = {
+type WooChargePaymentEvidence = {
   billingIntentId: number;
   transactionId: number;
   amount: Prisma.Decimal;
   amountRefunded: Prisma.Decimal;
 };
+
+type StripeChargePaymentEvidence = {
+  paymentIntentId: string;
+  amount: Prisma.Decimal;
+};
+
+export type ChargePaymentEvidence =
+  WooChargePaymentEvidence | StripeChargePaymentEvidence;
 
 export type ChargePaymentEvidenceResult =
   | { evidence: ChargePaymentEvidence; errorCode?: never }
@@ -24,8 +32,32 @@ export type WooChargePriceSnapshotInput = {
 
 export function parseChargePaymentEvidence(
   charge: unknown,
+  stripeQuote?: { amountMinor: number | null; currency: string | null },
 ): ChargePaymentEvidenceResult {
   if (!isRecord(charge)) return incomplete();
+  if (stripeQuote) {
+    const payment = charge.stripe_payment;
+    if (
+      !isRecord(payment) ||
+      typeof payment.paymentIntentId !== "string" ||
+      !/^pi_[A-Za-z0-9]+$/.test(payment.paymentIntentId)
+    )
+      return incomplete();
+    if (
+      typeof payment.amountMinor !== "number" ||
+      !Number.isSafeInteger(payment.amountMinor) ||
+      payment.amountMinor <= 0 ||
+      payment.amountMinor !== stripeQuote.amountMinor ||
+      payment.currency !== stripeQuote.currency?.toLowerCase()
+    )
+      return { errorCode: "CHARGE_PAYMENT_AMOUNT_INVALID" };
+    return {
+      evidence: {
+        paymentIntentId: payment.paymentIntentId,
+        amount: new Prisma.Decimal(payment.amountMinor).div(100),
+      },
+    };
+  }
   const intents = Array.isArray(charge.billing_intents)
     ? charge.billing_intents
     : [];
@@ -85,13 +117,24 @@ export function createWooChargePriceSnapshot(
   operation: WooChargePriceSnapshotInput,
   evidence: ChargePaymentEvidence,
 ): Prisma.InputJsonObject {
-  return {
+  const quote = {
     schemaVersion: 1,
-    provider: "WOOCOMMERCE",
     kind: "ONE_TIME_CHARGE",
     merchantPricingUsageEventId: operation.merchantPricingUsageEventId,
     quotedAmountMinor: operation.quotedAmountMinor,
     quotedCurrency: operation.quotedCurrency,
+  };
+  if ("paymentIntentId" in evidence) {
+    return {
+      ...quote,
+      provider: "STRIPE",
+      providerPaymentIntentId: evidence.paymentIntentId,
+      providerTransactionAmount: canonicalDecimal(evidence.amount),
+    };
+  }
+  return {
+    ...quote,
+    provider: "WOOCOMMERCE",
     providerBillingIntentId: String(evidence.billingIntentId),
     providerTransactionId: String(evidence.transactionId),
     providerTransactionAmount: canonicalDecimal(evidence.amount),

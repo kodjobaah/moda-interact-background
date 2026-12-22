@@ -5,6 +5,10 @@ export type WooEntitlementWindow = {
   periodEnd: Date;
 };
 
+export function isStripeSubscriptionReference(reference: string): boolean {
+  return /^cs_(test|live)_[A-Za-z0-9]+$/.test(reference);
+}
+
 export function currentWooEntitlementWindow(
   previousPeriodEnd: Date,
   now: Date,

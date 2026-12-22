@@ -1,6 +1,7 @@
 export type FinancialEvidence = {
   health: "ACTIVE" | "PAUSED";
   providerAt: Date;
+  coverageStartAt?: Date;
   coverageEndAt: Date | null;
   paymentId: string | null;
 };
@@ -21,18 +22,22 @@ export function reduceFinancialEvidence(
   const latest = observations.filter(
     ({ providerAt }) => providerAt.getTime() === latestAt,
   );
-  const first = latest[0];
-  if (!first || !Number.isFinite(latestAt)) {
+  const current =
+    latest.find(({ coverageStartAt }) => coverageStartAt) ?? latest[0];
+  if (!current || !Number.isFinite(latestAt)) {
     return { kind: "conflict", reason: "CONTRADICTORY_FINANCIAL_EVIDENCE" };
   }
 
   const agrees = latest.every(
     (evidence) =>
-      evidence.health === first.health &&
-      evidence.coverageEndAt?.getTime() === first.coverageEndAt?.getTime() &&
-      evidence.paymentId === first.paymentId,
+      evidence.health === current.health &&
+      (!evidence.coverageStartAt ||
+        evidence.coverageStartAt.getTime() ===
+          current.coverageStartAt?.getTime()) &&
+      evidence.coverageEndAt?.getTime() === current.coverageEndAt?.getTime() &&
+      evidence.paymentId === current.paymentId,
   );
   return agrees
-    ? { kind: "resolved", evidence: first }
+    ? { kind: "resolved", evidence: current }
     : { kind: "conflict", reason: "CONTRADICTORY_FINANCIAL_EVIDENCE" };
 }
