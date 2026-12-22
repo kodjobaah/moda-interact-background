@@ -2,6 +2,7 @@ import {
   pendingCandidateCartIndexKey,
   pendingCandidateCheckoutIndexKey,
   pendingCandidateIndexTtlMs,
+  pendingCandidateMarketingIndexKey,
   pendingCandidateShopIndexKey,
 } from "../../domain/pending-recovery-candidate.js";
 import { connectionRedis } from "../../lib/redis.js";
@@ -44,6 +45,7 @@ export class PendingRecoveryCandidateIndexStore {
     delayMinutes: number;
     dueAtMs: number;
     shouldIndexShop: boolean;
+    initialMarketingHold?: true;
     /** Woo's outage/replay horizon can exceed the legacy Shopify index TTL. */
     retentionMs?: number;
   }) {
@@ -89,6 +91,16 @@ export class PendingRecoveryCandidateIndexStore {
       );
     } else {
       await this.removeShopMember(input.candidate.shopId, input.jobId);
+    }
+    if (input.shouldIndexShop) {
+      const marketing = pendingCandidateMarketingIndexKey(input.candidate.shopId);
+      if (input.initialMarketingHold) {
+        await connectionRedis.zadd(marketing, input.dueAtMs, input.jobId);
+        await connectionRedis.pexpire(marketing, ttlMs, "GT");
+        await connectionRedis.pexpire(marketing, ttlMs, "NX");
+      } else {
+        await connectionRedis.zrem(marketing, input.jobId);
+      }
     }
   }
 
@@ -137,6 +149,7 @@ export class PendingRecoveryCandidateIndexStore {
 
   async removeShopMember(shopId: string, jobId: string) {
     await connectionRedis.zrem(pendingCandidateShopIndexKey(shopId), jobId);
+    await connectionRedis.zrem(pendingCandidateMarketingIndexKey(shopId), jobId);
   }
 
   async removeCartAlias(shopId: string, cartToken: string) {

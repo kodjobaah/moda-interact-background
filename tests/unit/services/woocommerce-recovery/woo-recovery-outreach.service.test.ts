@@ -24,6 +24,7 @@ vi.mock(
 );
 import { OutboundPreparationRetryError } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/contracts.js";
 import { classifyRefusal } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
+import * as approval from "../../../../src/services/manual-recovery-approval.service.js";
 import { readFileSync } from "node:fs";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import type { RecoveryBillingAdmission } from "../../../../src/services/recovery-billing.service.js";
@@ -361,6 +362,39 @@ it("holds a queued recovery before offer preparation and resumes after approval"
 });
 
 describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {
+  it("holds at the lifetime cap, rechecks after approval, and can retry with purchased funding", async () => {
+    const held = vi.spyOn(approval, "holdForLifetimeDailyCap").mockResolvedValue();
+    const f = makeFixture();
+    vi.mocked(f.deps.billing.admit)
+      .mockResolvedValueOnce({ kind: "blocked", reason: "daily-lifetime-cap-reached" })
+      .mockResolvedValueOnce({ kind: "blocked", reason: "daily-lifetime-cap-reached" });
+
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
+      kind: "deferred",
+      reason: "daily-lifetime-cap-reached",
+    });
+    expect(held).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+
+    vi.mocked(f.deps.admitInitialOutreach).mockResolvedValueOnce("awaiting-approval");
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
+      kind: "suppressed",
+      reason: "awaiting-manual-approval",
+    });
+    expect(f.deps.billing.admit).toHaveBeenCalledOnce();
+
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
+      kind: "deferred",
+      reason: "daily-lifetime-cap-reached",
+    });
+    expect(held).toHaveBeenCalledTimes(2);
+    expect(f.send).not.toHaveBeenCalled();
+
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({ kind: "sent" });
+    expect(f.deps.billing.admit).toHaveBeenCalledTimes(3);
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+
   it("records credit exhaustion and clears the block when credit can be reserved", async () => {
     const f = makeFixture();
     vi.mocked(f.deps.billing.admit).mockResolvedValueOnce({ kind: "blocked", reason: "capacity-exhausted" });

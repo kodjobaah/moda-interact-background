@@ -169,9 +169,8 @@ export class CheckoutEventOrchestratorService {
       } as const;
     }
 
-    // Renewed checkout activity invalidates a settled failed generation before
-    // the pending-index fast path can acknowledge the event. Do not modify
-    // healthy or uncertain generations; their existing refresh path is intact.
+    // Resolve checkout resumption before the pending-index fast path. A verified
+    // newer checkout update can close settled outreach and schedule a fresh cycle.
     if (this.failedResumption) {
       const resumed =
         await this.pendingRecoveryCandidateService.withCheckoutLock(

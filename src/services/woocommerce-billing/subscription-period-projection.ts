@@ -71,6 +71,8 @@ export async function switchWooSubscriptionPlan(
       "CURRENT_PAID_COUNTER_INCONSISTENT",
     );
   }
+  const allowance = plan.includedRecoveryConversationAllowance!;
+  const granted = Math.max(counter.grantedQuantity, allowance);
   await transaction.billingPeriod.update({
     where: { id: period.id },
     data: {
@@ -78,19 +80,14 @@ export async function switchWooSubscriptionPlan(
       shopifyPlanHandleSnapshot: plan.shopifyPlanHandle,
       planNameSnapshot: plan.name,
       planKindSnapshot: BillingPlanKind.PAID_METERED,
-      includedRecoveryCreditsGranted:
-        plan.includedRecoveryConversationAllowance,
+      includedRecoveryCreditsGranted: granted,
     },
   });
   await transaction.billingPeriodEntitlementCounter.update({
     where: { id: counter.id },
     data: {
-      currentAllowanceQuantity: plan.includedRecoveryConversationAllowance,
-      grantedQuantity: Math.max(
-        counter.grantedQuantity,
-        obligations,
-        plan.includedRecoveryConversationAllowance!,
-      ),
+      currentAllowanceQuantity: allowance,
+      grantedQuantity: granted,
       version: { increment: 1 },
     },
   });

@@ -15,7 +15,9 @@ import {
 import { endWooPaidSubscription } from "./subscription-period-projection.js";
 import {
   currentWooEntitlementWindow,
+  isStripeSubscriptionReference,
   nextWooEntitlementReconciliationAt,
+  type WooEntitlementWindow,
 } from "./paid-entitlement-window.js";
 
 type Transaction = Prisma.TransactionClient;
@@ -68,20 +70,13 @@ export async function reconcileWooPaidSubscriptionInTransaction(
     return "frozen";
   }
 
-  const period = current.billingPeriod;
-  const previousPeriodEnd = current.currentPeriodEnd;
-  if (
-    !previousPeriodEnd ||
-    !current.currentPeriodStart ||
-    !period ||
-    current.billingPeriodId !== period.id ||
-    period.status !== BillingPeriodStatus.OPEN ||
-    period.planKindSnapshot !== BillingPlanKind.PAID_METERED ||
-    period.periodStart.getTime() !== current.currentPeriodStart.getTime() ||
-    period.periodEnd.getTime() !== previousPeriodEnd.getTime()
-  ) {
-    throw new Error("Woo current paid entitlement period is inconsistent");
+  const period = requireOpenPeriod(current);
+  if (isStripeSubscriptionReference(current.providerSubscriptionId)) {
+    // Previously opened Stripe periods used the Woo 30-day boundary.
+    await alignStripePeriodEnd(transaction, current, coverageEnd);
+    return "unchanged";
   }
+  const previousPeriodEnd = period.periodEnd;
   if (previousPeriodEnd.getTime() > now.getTime()) {
     await transaction.subscription.update({
       where: { id: current.id },
@@ -95,17 +90,121 @@ export async function reconcileWooPaidSubscriptionInTransaction(
     return "unchanged";
   }
 
-  const allowance = current.plan.includedRecoveryConversationAllowance;
+  return rollWooPaidPeriod(
+    transaction,
+    current,
+    currentWooEntitlementWindow(previousPeriodEnd, now),
+    coverageEnd,
+    now,
+  );
+}
+
+export async function applyStripePaidPeriod(
+  transaction: Transaction,
+  current: CurrentSubscription,
+  periodStart: Date | null,
+  periodEnd: Date,
+  now: Date,
+): Promise<{ rolledOver: boolean; periodEnd: Date }> {
+  const currentPeriod = requireOpenPeriod(current);
+  const start = periodStart ?? current.providerCoverageEndAt;
+  if (
+    start &&
+    start > currentPeriod.periodStart &&
+    periodEnd > currentPeriod.periodEnd &&
+    start <= now &&
+    periodEnd > now
+  ) {
+    const outcome = await rollWooPaidPeriod(
+      transaction,
+      current,
+      {
+        periodStart: start,
+        periodEnd,
+      },
+      periodEnd,
+      now,
+    );
+    return { rolledOver: outcome === "rolled-over", periodEnd };
+  }
+  if (
+    periodEnd > now &&
+    (!start ||
+      start <= currentPeriod.periodStart ||
+      current.providerCoverageEndAt?.getTime() === periodEnd.getTime())
+  ) {
+    await alignStripePeriodEnd(transaction, current, periodEnd);
+    return { rolledOver: false, periodEnd };
+  }
+  return { rolledOver: false, periodEnd: currentPeriod.periodEnd };
+}
+
+function requireOpenPeriod(current: CurrentSubscription) {
+  const period = current.billingPeriod;
+  if (
+    !current.currentPeriodEnd ||
+    !current.currentPeriodStart ||
+    !period ||
+    current.billingPeriodId !== period.id ||
+    period.status !== BillingPeriodStatus.OPEN ||
+    period.planKindSnapshot !== BillingPlanKind.PAID_METERED ||
+    period.periodStart.getTime() !== current.currentPeriodStart.getTime() ||
+    period.periodEnd.getTime() !== current.currentPeriodEnd.getTime()
+  ) {
+    throw new Error("Woo current paid entitlement period is inconsistent");
+  }
+  return period;
+}
+
+async function alignStripePeriodEnd(
+  transaction: Transaction,
+  current: CurrentSubscription,
+  coverageEnd: Date,
+): Promise<void> {
+  const period = requireOpenPeriod(current);
+  if (coverageEnd <= period.periodStart)
+    throw new Error(
+      "Stripe coverage does not cover the open entitlement period",
+    );
+  const boundaryChanged = period.periodEnd.getTime() !== coverageEnd.getTime();
+  if (boundaryChanged) {
+    await transaction.billingPeriod.update({
+      where: { id: period.id },
+      data: { periodEnd: coverageEnd },
+    });
+  }
+  if (
+    boundaryChanged ||
+    current.nextReconcileAt?.getTime() !== coverageEnd.getTime()
+  ) {
+    await transaction.subscription.update({
+      where: { id: current.id },
+      data: { currentPeriodEnd: coverageEnd, nextReconcileAt: coverageEnd },
+    });
+  }
+}
+
+async function rollWooPaidPeriod(
+  transaction: Transaction,
+  current: CurrentSubscription,
+  window: WooEntitlementWindow,
+  coverageEnd: Date,
+  now: Date,
+): Promise<WooPaidEntitlementOutcome> {
+  const period = requireOpenPeriod(current);
+  const plan = current.plan;
+  if (!plan || plan.kind !== BillingPlanKind.PAID_METERED)
+    throw new Error("Woo paid plan is missing");
+  const allowance = plan.includedRecoveryConversationAllowance;
   if (!Number.isSafeInteger(allowance) || (allowance ?? -1) < 0) {
     throw new Error("Woo paid plan allowance is invalid");
   }
-  const window = currentWooEntitlementWindow(previousPeriodEnd, now);
   const successorInput = {
     shopId: current.shopId,
     subscriptionId: current.id,
-    planId: current.plan.id,
-    shopifyPlanHandleSnapshot: current.plan.shopifyPlanHandle,
-    planNameSnapshot: current.plan.name,
+    planId: plan.id,
+    shopifyPlanHandleSnapshot: plan.shopifyPlanHandle,
+    planNameSnapshot: plan.name,
     planKindSnapshot: BillingPlanKind.PAID_METERED,
     includedRecoveryCreditsGranted: allowance,
     periodStart: window.periodStart,
@@ -126,10 +225,20 @@ export async function reconcileWooPaidSubscriptionInTransaction(
   if (existingSuccessor && current.billingPeriodId === existingSuccessor.id)
     return "unchanged";
 
+  const closedAt =
+    window.periodStart < period.periodEnd
+      ? window.periodStart
+      : period.periodEnd;
+  if (closedAt < period.periodEnd) {
+    await transaction.billingPeriod.update({
+      where: { id: period.id },
+      data: { periodEnd: closedAt },
+    });
+  }
   await closeBillingPeriod(transaction, {
     billingPeriodId: period.id,
     planKind: BillingPlanKind.PAID_METERED,
-    closedAt: period.periodEnd,
+    closedAt,
     closeReason: BillingPeriodCloseReason.RENEWED_SAME_PLAN,
     openPeriodFailureMessage:
       "Woo paid entitlement period changed during close",

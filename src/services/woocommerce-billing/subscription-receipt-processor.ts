@@ -45,6 +45,7 @@ export async function processNextWooSubscriptionReceipt(
   let claimedId: string | null = null;
   let contractId: string | null = null;
   let resumeShopId: string | null = null;
+  let resumeTrigger = "woo-provider-restored";
   try {
     const outcome = await database.$transaction(async (transaction) => {
       const [receipt] = await transaction.$queryRaw<ClaimRow[]>(Prisma.sql`
@@ -153,7 +154,10 @@ export async function processNextWooSubscriptionReceipt(
         receipt.providerContractId,
       );
       await completeWooReceipt(transaction, receipt.id, now, operationId);
-      if (current.status === "FROZEN" && result.kind !== "historical") {
+      if (result.paidPeriodRenewed) {
+        resumeShopId = shopId;
+        resumeTrigger = "woo-billing-period-rollover";
+      } else if (current.status === "FROZEN" && result.kind !== "historical") {
         const restored = await transaction.subscription.findUnique({
           where: { id: current.id },
           select: {
@@ -179,7 +183,7 @@ export async function processNextWooSubscriptionReceipt(
       try {
         await resumeService.schedule({
           shopId: resumeShopId,
-          trigger: "woo-provider-restored",
+          trigger: resumeTrigger,
         });
       } catch (error) {
         console.warn("Woo recovery capacity resume enqueue failed", {

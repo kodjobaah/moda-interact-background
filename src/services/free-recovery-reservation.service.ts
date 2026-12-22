@@ -61,6 +61,7 @@ export type ReservationOutcome =
       counter: ReservationCounter;
     }
   | { kind: "allowance-exhausted"; remaining: number }
+  | { kind: "daily-lifetime-cap-reached" }
   | { kind: "paused" };
 
 export class FreeRecoveryReservationError extends Error {
@@ -71,6 +72,30 @@ export class FreeRecoveryReservationError extends Error {
 }
 
 type ReservationTransaction = Prisma.TransactionClient;
+
+async function reserveLifetimeCreditDay(
+  transaction: ReservationTransaction,
+  quantity: number,
+): Promise<Date | null> {
+  const rows = await transaction.$queryRaw<{ day: Date }[]>`
+    WITH limits AS (
+      SELECT COALESCE((
+        SELECT "dailyLifetimeFreeRecoveryLimit" FROM billing."PlatformBillingPolicy"
+        WHERE id = 'default'
+      ), 2147483647) AS capacity
+    )
+    INSERT INTO billing."PlatformLifetimeCreditDay" AS daily ("day", "reservedQuantity")
+    SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date, ${quantity}::integer
+    FROM limits WHERE ${quantity}::integer <= capacity
+    ON CONFLICT ("day") DO UPDATE
+      SET "reservedQuantity" = daily."reservedQuantity" + EXCLUDED."reservedQuantity"
+      WHERE daily."reservedQuantity"::bigint + daily."committedQuantity" +
+        EXCLUDED."reservedQuantity" <= (SELECT capacity FROM limits)
+    RETURNING "day"
+  `;
+  return rows[0]?.day ?? null;
+}
+
 type ReservationDatabase = Pick<
   PrismaClient,
   "$transaction" | "usageReservation" | "shopEntitlementCounter" | "usageEvent"
@@ -253,6 +278,8 @@ export class FreeRecoveryReservationService {
           lifetimeCounter.committedQuantity -
           lifetimeCounter.reservedQuantity;
         if (remaining < quantity) return replayOutcome(existing, counter);
+        const lifetimeCreditDay = await reserveLifetimeCreditDay(transaction, quantity);
+        if (!lifetimeCreditDay) return { kind: "daily-lifetime-cap-reached" };
         const updatedCounter =
           await transaction.shopEntitlementCounter.updateMany({
             where: { id: lifetimeCounter.id, version: lifetimeCounter.version },
@@ -265,7 +292,7 @@ export class FreeRecoveryReservationService {
           throw new RecoveryReservationConcurrencyConflict();
         const reactivated = await transaction.usageReservation.update({
           where: { id: existing.id },
-          data: { status: UsageReservationStatus.RESERVED },
+          data: { status: UsageReservationStatus.RESERVED, lifetimeCreditDay },
         });
         return { kind: "reserved", reservation: reactivated, counter };
       }
@@ -305,6 +332,8 @@ export class FreeRecoveryReservationService {
     if (remaining < quantity) {
       return { kind: "allowance-exhausted", remaining };
     }
+    const lifetimeCreditDay = await reserveLifetimeCreditDay(transaction, quantity);
+    if (!lifetimeCreditDay) return { kind: "daily-lifetime-cap-reached" };
 
     const updated = await transaction.shopEntitlementCounter.updateMany({
       where: { id: counter.id, version: counter.version },
@@ -321,6 +350,7 @@ export class FreeRecoveryReservationService {
         counterId: counter.id,
         sourceKey: input.sourceKey,
         quantity,
+        lifetimeCreditDay,
       },
     });
     return {

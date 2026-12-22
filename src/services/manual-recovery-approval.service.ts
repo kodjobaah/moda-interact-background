@@ -39,6 +39,52 @@ export async function holdForManualApproval(
   return rows.length > 0;
 }
 
+/** A denied initial send can be tried again only after a fresh merchant approval. */
+export async function holdForLifetimeDailyCap(
+  { recoveryId, shopId, outreachAttemptId }: {
+    recoveryId: string;
+    shopId: string;
+    outreachAttemptId: string;
+  },
+  db: Pick<PrismaClient, "$executeRaw"> = prisma,
+): Promise<void> {
+  await db.$executeRaw`
+    WITH held AS (
+      UPDATE commerce."CheckoutRecovery" r
+      SET "manualApprovalRequestedAt" = COALESCE(r."manualApprovalRequestedAt", CURRENT_TIMESTAMP),
+          "manualApprovalGrantedAt" = NULL,
+          "manualApprovalQueuedAt" = NULL,
+          "admissionBlockReason" = CASE
+            WHEN r."admissionBlockReason" = 'RECOVERY_CAPACITY_EXHAUSTED' THEN NULL
+            ELSE r."admissionBlockReason"
+          END
+      FROM commerce."Shop" s
+      WHERE r.id = ${recoveryId} AND r."shopId" = ${shopId}
+        AND s.id = r."shopId" AND s.status = 'ACTIVE' AND r.status = 'DETECTED'
+        AND r."completedAt" IS NULL AND r."expiredAt" IS NULL AND r."messageSentAt" IS NULL
+        AND EXISTS (
+          SELECT 1 FROM commerce."RecoveryOutreachAttempt" a
+          WHERE a.id = ${outreachAttemptId} AND a."checkoutRecoveryId" = r.id
+            AND a.sequence = 1 AND a.trigger = 'INITIAL'
+            AND a.status IN ('PENDING', 'CAPACITY_BLOCKED')
+            AND a."sentAt" IS NULL AND a."outboundMessageId" IS NULL
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM commerce."CheckoutRecovery" newer
+          WHERE newer."shopId" = r."shopId" AND newer."checkoutToken" = r."checkoutToken"
+            AND newer.generation > r.generation
+        )
+      RETURNING r.id
+    )
+    UPDATE commerce."RecoveryOutreachAttempt" a
+    SET status = 'CAPACITY_BLOCKED', "updatedAt" = CURRENT_TIMESTAMP
+    FROM held
+    WHERE a.id = ${outreachAttemptId} AND a."checkoutRecoveryId" = held.id
+      AND a.status IN ('PENDING', 'CAPACITY_BLOCKED')
+      AND a."sentAt" IS NULL AND a."outboundMessageId" IS NULL
+  `;
+}
+
 export async function wasManuallyApproved(
   recoveryId: string,
   shopId: string,
