@@ -565,6 +565,101 @@ it.each([
     expect(transaction.usageReservation.updateMany).not.toHaveBeenCalled();
   },
 );
+it("switches Stripe Starter to Growth without moving the paid period or resetting usage", async () => {
+  const now = new Date("2026-10-15T09:30:00Z");
+  const providerEnd = new Date("2026-11-01T09:30:00Z");
+  const state = currentSubscription({
+    now,
+    coverageEnd: providerEnd,
+    cancelAtPeriodEnd: false,
+  });
+  state.providerSubscriptionId = "cs_test_existing";
+  state.currentPeriodEnd = state.billingPeriod.periodEnd = providerEnd;
+  const { transaction } = transitionHarness(state, now);
+  transaction.billingPeriodEntitlementCounter.findUnique
+    .mockReset()
+    .mockResolvedValue({
+      id: "counter-old",
+      shopId: state.shopId,
+      grantedQuantity: 10,
+      committedQuantity: 3,
+      reservedQuantity: 2,
+      forfeitedQuantity: 0,
+    });
+  const tx = {
+    ...transaction,
+    billingOperation: {
+      findUnique: vi.fn().mockResolvedValue({
+        shopId: state.shopId,
+        merchantPricingPlan: { shopifyPlanHandle: "growth" },
+      }),
+      updateMany: vi.fn(),
+    },
+    billingPlan: {
+      findUnique: vi.fn().mockResolvedValue({
+        id: "growth-plan",
+        name: "Growth",
+        kind: "PAID_METERED",
+        shopifyPlanHandle: "growth",
+        includedRecoveryConversationAllowance: 25,
+      }),
+    },
+  };
+  const receipt = {
+    topic: "saas_billing_contract.updated",
+    normalizedPayload: {
+      subscription: {
+        id: state.providerSubscriptionId,
+        status: "active",
+        name: "Growth",
+        price: "75.00",
+        date_modified: now.toISOString(),
+        next_payment_date: providerEnd.toISOString(),
+      },
+    },
+  };
+  await transitionWooSubscription(tx as never, {
+    shopId: state.shopId,
+    contractId: state.providerSubscriptionId,
+    current: state as never,
+    claimedReceipt: receipt,
+    receipts: [receipt],
+    now,
+    operations: [
+      {
+        id: "switch",
+        kind: "PLAN_SWITCH",
+        state: "AWAITING_CONFIRMATION",
+        createdAt: now,
+        merchantPricingPlanId: "growth-catalogue",
+        quotedAmountMinor: 7500,
+        merchantPricingPlan: {
+          displayName: "Growth",
+          shopifyPlanHandle: "growth",
+        },
+        providerReference: state.providerSubscriptionId,
+      },
+    ],
+  });
+
+  expect(state).toMatchObject({
+    planId: "growth-plan",
+    billingPeriodId: "period-old",
+    currentPeriodEnd: providerEnd,
+  });
+  expect(
+    transaction.billingPeriodEntitlementCounter.update,
+  ).toHaveBeenCalledWith({
+    where: { id: "counter-old" },
+    data: {
+      currentAllowanceQuantity: 25,
+      grantedQuantity: 25,
+      version: { increment: 1 },
+    },
+  });
+  expect(transaction.billingPeriod.create).not.toHaveBeenCalled();
+  expect(transaction.usageReservation.updateMany).not.toHaveBeenCalled();
+});
 
 function currentSubscription(input: {
   now: Date;
