@@ -612,6 +612,23 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
     expect(selector.call).not.toHaveBeenCalled();
   });
 
+  it("permits the no-offer fallback for an invalid MCP product response", async () => {
+    const { graph, selector } = fixture([]);
+    selector.call.mockRejectedValueOnce(
+      Object.assign(new Error("Invalid MCP product result"), {
+        code: "INVALID_RESULT",
+        retryable: false,
+      }),
+    );
+
+    expect((await graph.invoke()).finalDecision).toMatchObject({
+      kind: "FAILURE",
+      code: "INVALID_RESULT",
+      optionalEnrichmentFailure: "MCP_UNAVAILABLE",
+    });
+    expect(selector.call).toHaveBeenCalledOnce();
+  });
+
   it.each(["UNAVAILABLE", "DENIED", "BUDGET_EXHAUSTED"])(
     "does not create neutral evidence when exact product access returns %s",
     async (code) => {
