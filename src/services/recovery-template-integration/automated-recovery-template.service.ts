@@ -16,10 +16,11 @@ import {
 import prisma from "../../lib/db.js";
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
 import { recoveryOfferResolver } from "../recovery-offers/recovery-offer-resolver.service.js";
-import { initialOutreachOfferSelectionService } from "../recovery-offers/initial-outreach-offer-selection.service.js";
 import { fingerprintRecoveryPricingBasket } from "../recovery-pricing/price-comparison.js";
 import {
   InitialOfferEnrichmentError,
+  initialOutreachOfferSelectionService,
+  isInitialOutreachMcpFailure,
   type InitialOutreachOfferSelectionService,
 } from "../recovery-offers/initial-outreach-offer-selection.service.js";
 import type { CurrentOutreachOfferAdmissionToken } from "../recovery-offers/current-outreach-offer-revalidation.service.js";
@@ -679,6 +680,10 @@ export class AutomatedRecoveryTemplateService {
           }
           if (error instanceof InitialOfferEnrichmentError) {
             return await prepareFallback(error.trigger, error.cause);
+          }
+          // Pricing and offer revalidation can call MCP outside the agent.
+          if (isInitialOutreachMcpFailure(error)) {
+            return await prepareFallback("MCP_UNAVAILABLE", error);
           }
           throw error;
         }
