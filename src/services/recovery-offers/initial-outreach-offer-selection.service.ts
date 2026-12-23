@@ -60,14 +60,23 @@ export class InitialOfferEnrichmentError extends Error {
   }
 }
 
+/** A failed Commerce read is separate from cancellation of the outreach itself. */
+export function isInitialOutreachMcpFailure(error: unknown): boolean {
+  if (!(error instanceof CommerceHostError)) return false;
+  if (error.code === "UNAVAILABLE" && error.retryable) return true;
+  const { diagnostic } = error;
+  if (!diagnostic) return false;
+  return (
+    diagnostic.stage.startsWith("mcp.") ||
+    diagnostic.reasonCode === "CONFIG_URL_INVALID" ||
+    diagnostic.reasonCode === "CONFIG_ENDPOINT_INVALID"
+  );
+}
+
 function optionalAgentFailure(
   error: unknown,
 ): "AI_UNAVAILABLE" | "MCP_UNAVAILABLE" | null {
-  if (error instanceof CommerceHostError) {
-    return error.code === "UNAVAILABLE" && error.retryable
-      ? "MCP_UNAVAILABLE"
-      : null;
-  }
+  if (isInitialOutreachMcpFailure(error)) return "MCP_UNAVAILABLE";
   if (
     error instanceof CommerceModelInvocationFailure &&
     error.diagnostic.stage === "model.invoke"
@@ -323,6 +332,7 @@ export class InitialOutreachOfferSelectionService {
         logger: this.logger,
       });
     } catch (error) {
+      input.signal?.throwIfAborted();
       const trigger = optionalAgentFailure(error);
       if (!trigger) {
         this.logger.error(
@@ -348,6 +358,7 @@ export class InitialOutreachOfferSelectionService {
       });
       throw new InitialOfferEnrichmentError(trigger, error);
     }
+    input.signal?.throwIfAborted();
     if (result.kind === "FAILURE" && result.optionalEnrichmentFailure) {
       // The no-offer preparer re-reads the checkout and attempt from storage.
       return { result, context, currentContext: context, signal };
