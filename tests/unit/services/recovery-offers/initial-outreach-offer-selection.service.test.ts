@@ -2,6 +2,7 @@ import { RECOVERY_EXECUTION_DEFAULTS } from "../../../../src/services/platform-c
 import { describe, expect, it, vi } from "vitest";
 import { CommerceModelInvocationFailure } from "@modainteract/moda-interact-shared/commerce/runner";
 import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
+import { hostDiagnostic } from "../../../../src/commerce/host-diagnostics.js";
 import { InitialOutreachOfferSelectionService } from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
 
 describe("InitialOutreachOfferSelectionService", () => {
@@ -171,6 +172,17 @@ describe("InitialOutreachOfferSelectionService", () => {
       "MCP_UNAVAILABLE",
     ],
     [
+      "a denied MCP tool session",
+      new CommerceHostError(
+        "DENIED",
+        false,
+        hostDiagnostic("mcp.authorization", "MCP_HTTP_FORBIDDEN", {
+          statusCode: 403,
+        }),
+      ),
+      "MCP_UNAVAILABLE",
+    ],
+    [
       "typed model invocation failure",
       new CommerceModelInvocationFailure({
         stage: "model.invoke",
@@ -179,7 +191,7 @@ describe("InitialOutreachOfferSelectionService", () => {
       "AI_UNAVAILABLE",
     ],
   ] as const)(
-    "classifies only %s as optional enrichment",
+    "classifies %s as optional enrichment",
     async (_label, failure, trigger) => {
       const builtContext = {
         shopId: "shop-1",
@@ -239,4 +251,31 @@ describe("InitialOutreachOfferSelectionService", () => {
       ).rejects.toBe(failure);
     },
   );
+
+  it("preserves cancellation of the outreach when MCP fails at the same time", async () => {
+    const controller = new AbortController();
+    const stop = new Error("outreach cancelled");
+    const mcpError = new CommerceHostError(
+      "CANCELLED",
+      false,
+      hostDiagnostic("mcp.connection", "HOST_CANCELLED"),
+    );
+    const contextBuilder = { build: vi.fn(async () => ({}) as never) };
+    const service = new InitialOutreachOfferSelectionService({
+      contextBuilder,
+      agent: async () => {
+        controller.abort(stop);
+        throw mcpError;
+      },
+    });
+
+    await expect(
+      service.resolve({
+        shopId: "shop-1",
+        checkoutRecoveryId: "recovery-1",
+        outreachAttemptId: "attempt-1",
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(stop);
+  });
 });
