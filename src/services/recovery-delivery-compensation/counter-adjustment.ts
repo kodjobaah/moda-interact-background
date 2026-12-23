@@ -98,7 +98,10 @@ export async function correctCommittedCounter(
   );
   const grant = await tx.promotionalCreditGrant.findUnique({
     where: { id: reservation.promotionalCreditGrantId! },
-    include: { campaign: true },
+    include: {
+      campaign: true,
+      billingPeriod: { select: { periodEnd: true, status: true } },
+    },
   });
   requireLineage(
     grant?.shopId === reservation.shopId &&
@@ -108,7 +111,8 @@ export async function correctCommittedCounter(
   const spendable =
     grant.campaign.status === PromotionCampaignStatus.ACTIVE &&
     grant.campaign.startsAt <= now &&
-    grant.campaign.expiresAt > now;
+    (grant.billingPeriod?.periodEnd ?? grant.campaign.expiresAt) > now &&
+    (!grant.billingPeriod || grant.billingPeriod.status === "OPEN");
   // A promotional grant has no forfeited counter. An expired/closed grant must
   // retain its consumed quantity, otherwise reopening the campaign later would
   // mint a new spendable credit from historical-only compensation.

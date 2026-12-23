@@ -146,7 +146,11 @@ export class MerchantPricingTranslationReconciliationService {
     };
 
     const startedRuns = await this.database.$queryRaw<
-      Array<{ id: string; shopifyPlanHandle: string }>
+      Array<{
+        id: string;
+        shopifyPlanHandle: string | null;
+        promotionCampaignId: string | null;
+      }>
     >(Prisma.sql`
       UPDATE "billing"."MerchantPricingTranslationRun"
       SET "status" = 'PROCESSING', "startedAt" = COALESCE("startedAt", NOW()), "updatedAt" = NOW()
@@ -158,13 +162,14 @@ export class MerchantPricingTranslationReconciliationService {
         LIMIT ${snapshot.translationReconciliationPageSize}
         FOR UPDATE SKIP LOCKED
       )
-      RETURNING "id", "shopifyPlanHandle"
+      RETURNING "id", "shopifyPlanHandle", "promotionCampaignId"
     `);
     result.runsStarted = startedRuns.length;
     for (const run of startedRuns) {
       logger.info("background.merchant_pricing_translation.run_started", {
         runId: run.id,
         shopifyPlanHandle: run.shopifyPlanHandle,
+        promotionCampaignId: run.promotionCampaignId,
       });
     }
 

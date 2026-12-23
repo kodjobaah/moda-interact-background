@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { PromotionSelectionExpiryReconciliationService } from "../../../src/services/promotion-selection-expiry-reconciliation.service.js";
 
 const cutoff = new Date("2026-09-20T00:00:00.000Z");
+const expiredGrant = {
+  OR: [
+    { billingPeriodId: null, campaign: { expiresAt: { lte: cutoff } } },
+    { billingPeriod: { periodEnd: { lte: cutoff } } },
+  ],
+};
 
 function createDatabase(
   candidates: unknown[] = [],
@@ -41,7 +47,7 @@ describe("PromotionSelectionExpiryReconciliationService", () => {
 
     expect(database.merchantPromotionSelection.findMany).toHaveBeenCalledWith({
       where: {
-        promotionalCreditGrant: { campaign: { expiresAt: { lte: cutoff } } },
+        promotionalCreditGrant: expiredGrant,
       },
       orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
       take: 17,
@@ -91,7 +97,7 @@ describe("PromotionSelectionExpiryReconciliationService", () => {
           id: candidate.id,
           shopId: candidate.shopId,
           promotionalCreditGrantId: candidate.promotionalCreditGrantId,
-          promotionalCreditGrant: { campaign: { expiresAt: { lte: cutoff } } },
+          promotionalCreditGrant: expiredGrant,
         },
       },
     );

@@ -48,7 +48,7 @@ type ExpectedItem = {
 
 type ItemRecord = {
   translationItemId: string;
-  sourceEntityKind: "PLAN" | "HIGHLIGHT";
+  sourceEntityKind: "PLAN" | "HIGHLIGHT" | "PROMOTION";
   sourceField: "TITLE" | "DESCRIPTION";
   status: string;
   currentBatchId: string | null;

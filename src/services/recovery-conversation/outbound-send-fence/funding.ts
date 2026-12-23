@@ -177,6 +177,8 @@ export async function hasExactInitialCredit(
     LEFT JOIN "billing"."Subscription" sub ON sub."shopId"=r."shopId"
     LEFT JOIN "billing"."PromotionalCreditGrant" g ON g."id"=r."promotionalCreditGrantId"
     LEFT JOIN "billing"."PromotionCampaign" campaign ON campaign."id"=g."campaignId"
+    LEFT JOIN "billing"."BillingPeriod" promo_period
+      ON promo_period."id"=g."billingPeriodId" AND promo_period."shopId"=g."shopId"
     LEFT JOIN "billing"."MerchantPromotionSelection" sel ON sel."shopId"=r."shopId"
     WHERE r."id"=$1 AND r."shopId"=$2 AND r."status"='RESERVED' AND r."quantity"=1
       AND r."committedUsageEventId" IS NULL AND r."compensationUsageEventId" IS NULL
@@ -192,7 +194,10 @@ export async function hasExactInitialCredit(
           OR (r."counterId" IS NULL AND r."purchasedCreditPurchaseId" IS NULL
             AND r."billingPeriodEntitlementCounterId" IS NULL AND g."shopId"=$2
             AND sel."promotionalCreditGrantId"=g."id" AND campaign."status"='ACTIVE'
-            AND campaign."startsAt"<=$3 AND campaign."expiresAt">$3
+            AND campaign."startsAt"<=$3
+            AND ((g."billingPeriodId" IS NULL AND campaign."expiresAt">$3)
+              OR (promo_period."status"='OPEN' AND promo_period."periodEnd">$3
+                AND sub."billingPeriodId"=promo_period."id"))
             AND ((campaign."scope"='SHOP' AND campaign."targetShopId"=$2)
               OR (campaign."scope"='PLAN' AND campaign."targetPlanId"=sub."planId")
               OR (campaign."scope"='GLOBAL' AND campaign."targetShopId" IS NULL AND campaign."targetPlanId" IS NULL)))

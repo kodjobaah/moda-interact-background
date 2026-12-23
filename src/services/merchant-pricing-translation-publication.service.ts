@@ -4,6 +4,7 @@ import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import prisma from "../lib/db.js";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import { finalizeMerchantPricingTranslationRun } from "./merchant-pricing-translation/publication-persistence.js";
+import { finalizePromotionTranslations } from "./merchant-pricing-translation/promotion-publication.js";
 import type {
   MerchantPricingPublicationTransaction,
   MerchantPricingTranslationPublicationOutcome,
@@ -48,14 +49,15 @@ export class MerchantPricingTranslationPublicationService {
     limit: number,
   ): Promise<MerchantPricingTranslationPublicationReconciliationResult> {
     const rows = await this.database.$queryRaw<
-      Array<{ id: string }>
+      Array<{ id: string; promotionCampaignId: string | null }>
     >(Prisma.sql`
-      SELECT run."id"
+      SELECT run."id", run."promotionCampaignId"
       FROM "billing"."MerchantPricingTranslationRun" run
-      INNER JOIN "billing"."MerchantPricingPlan" plan
+      LEFT JOIN "billing"."MerchantPricingPlan" plan
         ON plan."currentTranslationRunId" = run."id"
-      WHERE plan."publicationStatus" = 'TRANSLATING'
-        AND run."status" IN ('READY_TO_APPLY', 'FAILED', 'STALE')
+      WHERE (plan."publicationStatus" = 'TRANSLATING'
+        AND run."status" IN ('READY_TO_APPLY', 'FAILED', 'STALE'))
+        OR (run."promotionCampaignId" IS NOT NULL AND run."status" = 'READY_TO_APPLY')
       ORDER BY COALESCE(run."readyToApplyAt", run."completedAt", run."requestedAt"), run."id"
       LIMIT ${limit}
     `);
@@ -70,6 +72,29 @@ export class MerchantPricingTranslationPublicationService {
 
     for (const row of rows) {
       try {
+        const campaignId = row.promotionCampaignId;
+        if (campaignId) {
+          const outcome = await this.database.$transaction(
+            (transaction) =>
+              finalizePromotionTranslations(transaction, row.id, campaignId),
+            {
+              isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+              maxWait: 10_000,
+              timeout: 20_000,
+            },
+          );
+          if (outcome.status === "promotion-published") result.published += 1;
+          if (outcome.status === "promotion-stale") result.stale += 1;
+          if (outcome.status === "promotion-failed") result.failed += 1;
+          if (outcome.status !== "skipped") {
+            logger.info("background.promotion_translation.finalized", {
+              runId: row.id,
+              campaignId,
+              outcome: outcome.status,
+            });
+          }
+          continue;
+        }
         const outcome = await this.finalize({ translationRunId: row.id });
         if (outcome.status === "published") result.published += 1;
         if (outcome.status === "failure-recorded") result.failuresRecorded += 1;

@@ -484,7 +484,14 @@ export class PromotionalRecoveryReservationService {
     if (policy.newRecoveriesPaused) return null;
     const selection = await transaction.merchantPromotionSelection.findUnique({
       where: { shopId: input.shopId },
-      include: { promotionalCreditGrant: { include: { campaign: true } } },
+      include: {
+        promotionalCreditGrant: {
+          include: {
+            campaign: true,
+            billingPeriod: { select: { periodEnd: true, status: true } },
+          },
+        },
+      },
     });
     const grant = selection?.promotionalCreditGrant;
     const campaign = grant?.campaign;
@@ -497,7 +504,8 @@ export class PromotionalRecoveryReservationService {
       return null;
     if (
       campaign.startsAt > now ||
-      campaign.expiresAt <= now ||
+      (grant.billingPeriod?.periodEnd ?? campaign.expiresAt) <= now ||
+      (grant.billingPeriod && grant.billingPeriod.status !== "OPEN") ||
       grant.campaignId !== campaign.id
     )
       return null;
