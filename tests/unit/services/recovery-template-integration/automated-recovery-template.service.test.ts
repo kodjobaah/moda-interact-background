@@ -19,6 +19,8 @@ import { fingerprintRecoveryPricingBasket } from "../../../../src/services/recov
 import { RecoveryTemplatePreparer } from "../../../../src/services/recovery-template-preparation/recovery-template-preparer.service.js";
 import { templateSendFields } from "../../../../src/services/recovery-template-integration/prepared-template-send.js";
 import { CheckoutRecoveryLifetimePolicyUnavailableError } from "../../../../src/services/recovery-lifetime/checkout-recovery-lifetime.js";
+import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
+import { hostDiagnostic } from "../../../../src/commerce/host-diagnostics.js";
 import type {
   AssignedVariantRow,
   RecoveryTemplateRepository,
@@ -582,24 +584,86 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
     });
   });
 
-  it("does not prepare a fallback for an unclassified offer-agent exception", async () => {
-    const f = fixture();
-    const original = new Error("unexpected offer-agent failure");
-    f.initialOffers.resolve.mockRejectedValueOnce(original);
+  it.each([
+    new CommerceHostError(
+      "UNAVAILABLE",
+      false,
+      hostDiagnostic("mcp.connection", "MCP_HTTP_SERVICE_UNAVAILABLE", {
+        statusCode: 503,
+      }),
+    ),
+    new CommerceHostError(
+      "DENIED",
+      false,
+      hostDiagnostic("mcp.authorization", "MCP_HTTP_FORBIDDEN", {
+        statusCode: 403,
+      }),
+    ),
+    new CommerceHostError(
+      "CANCELLED",
+      false,
+      hostDiagnostic("mcp.connection", "HOST_CANCELLED"),
+    ),
+    new CommerceHostError(
+      "INVALID_INPUT",
+      false,
+      hostDiagnostic("mcp.authorization", "CONTEXT_ASSERTION_INVALID"),
+    ),
+  ])(
+    "prepares an approved no-offer fallback for an MCP failure outside the offer agent",
+    async (failure) => {
+      const f = fixture();
+      f.initialOffers.resolve.mockRejectedValueOnce(failure);
 
-    await expect(
-      f.service.prepare({
+      const result = await f.service.prepare({
         shopId: "shop-1",
         recoveryId: "recovery-1",
         stage: "INITIAL",
         policy: { ...policy, recoveryOfferMode: "AI_BEST_APPLICABLE" } as never,
         conversationLanguageTag: null,
         outreachAttemptId: "attempt-1",
-      }),
-    ).rejects.toBe(original);
+      });
 
-    expect(f.initialFallback.prepare).not.toHaveBeenCalled();
-  });
+      expect(result.kind).toBe("prepared");
+      if (result.kind !== "prepared") throw new Error("missing preparation");
+      expect(result.send.recoveryPromise).toEqual({ kind: "NO_OFFER" });
+      expect(f.initialFallback.prepare).toHaveBeenCalledOnce();
+      expect(f.initialFallback.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          trigger: "MCP_UNAVAILABLE",
+          expectedGeneration: recovered.generation,
+          expectedBasketFingerprint: expect.any(String),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    new Error("unexpected offer-agent failure"),
+    new CommerceHostError("DENIED", false),
+  ])(
+    "does not prepare a fallback for an unclassified or unsafe exception",
+    async (original) => {
+      const f = fixture();
+      f.initialOffers.resolve.mockRejectedValueOnce(original);
+
+      await expect(
+        f.service.prepare({
+          shopId: "shop-1",
+          recoveryId: "recovery-1",
+          stage: "INITIAL",
+          policy: {
+            ...policy,
+            recoveryOfferMode: "AI_BEST_APPLICABLE",
+          } as never,
+          conversationLanguageTag: null,
+          outreachAttemptId: "attempt-1",
+        }),
+      ).rejects.toBe(original);
+
+      expect(f.initialFallback.prepare).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
     "passes the exact persisted %s checkout URL to template preparation",
