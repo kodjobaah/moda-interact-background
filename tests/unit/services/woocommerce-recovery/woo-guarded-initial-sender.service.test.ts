@@ -118,31 +118,43 @@ function harness() {
 }
 
 describe("ARCH-046-BACKGROUND-004 Woo initial sender adapter", () => {
-  it("uses one existing outbound reservation and an injected Woo-only delivery permit", async () => {
-    const f = harness();
-    expect(await f.service.sendInitial(input)).toEqual({ kind: "admitted" });
-    expect(f.reserve).toHaveBeenCalledWith({
-      shopId: "shop-1",
-      conversationId: "conversation-1",
-      senderType: "AUTOMATION",
-      idempotencyKey,
-      recoveryCreditSourceKey,
-      initialOutreach: {
+  it.each([
+    recoveryCreditSourceKey,
+    `paid-included:period-1:${recoveryCreditSourceKey}`,
+  ])(
+    "passes the exact funding key %s to the Woo-only delivery permit",
+    async (sourceKey) => {
+      const f = harness();
+      expect(
+        await f.service.sendInitial({
+          ...input,
+          recoveryCreditSourceKey: sourceKey,
+        }),
+      ).toEqual({ kind: "admitted" });
+      expect(f.reserve).toHaveBeenCalledWith({
         shopId: "shop-1",
-        recoveryId: "recovery-1",
-        outreachAttemptId: attemptId,
-      },
-    });
-    expect(f.sendPreparedWooInitialTemplate).toHaveBeenCalledWith(
-      expect.objectContaining({ messageId: "message-1" }),
-      { ...input.template.sendFields, to: input.recipient },
-      expect.objectContaining({
-        recoveryId: "recovery-1",
-        attemptId,
-        consent: input.consent,
-      }),
-    );
-  });
+        conversationId: "conversation-1",
+        senderType: "AUTOMATION",
+        idempotencyKey,
+        recoveryCreditSourceKey: sourceKey,
+        initialOutreach: {
+          shopId: "shop-1",
+          recoveryId: "recovery-1",
+          outreachAttemptId: attemptId,
+        },
+      });
+      expect(f.sendPreparedWooInitialTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "message-1" }),
+        { ...input.template.sendFields, to: input.recipient },
+        expect.objectContaining({
+          recoveryId: "recovery-1",
+          attemptId,
+          consent: input.consent,
+          recoveryCreditSourceKey: sourceKey,
+        }),
+      );
+    },
+  );
 
   it("preserves the delivery outcome from the final template permit", async () => {
     const f = harness();
@@ -191,6 +203,13 @@ describe("ARCH-046-BACKGROUND-004 Woo initial sender adapter", () => {
     for (const tampered of [
       { ...input, idempotencyKey: "recovery-outreach:other" },
       { ...input, recoveryCreditSourceKey: "different" },
+      {
+        ...input,
+        recoveryCreditSourceKey: `paid-included:period-1:${createRecoveryIdempotencyKey(
+          "shop-1",
+          "recovery-outreach:other",
+        )}`,
+      },
       { ...input, recipient: "+447400654321" },
       { ...input, consent: { ...input.consent, customerId: "different" } },
       {

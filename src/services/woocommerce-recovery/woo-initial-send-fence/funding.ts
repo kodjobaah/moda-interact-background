@@ -20,7 +20,7 @@ export async function checkWooInitialFunding(
       shopId: input.shopId,
       idempotencyKey: input.idempotencyKey,
       sourceKey: input.recoveryCreditSourceKey,
-      allowPaid: false,
+      allowPaid: true,
       clock,
     }))
   ) {
