@@ -103,6 +103,95 @@ withDatabase("ARCH-046 Woo initial permit: real PostgreSQL", () => {
     });
   }, 45_000);
 
+  it("admits the exact Woo paid-period credit only while its period is current", async () => {
+    const db = client();
+    const { input, sender } = await seed(db);
+    const now = new Date();
+    const periodStart = new Date(now.getTime() - 60_000);
+    const periodEnd = new Date(now.getTime() + 60_000);
+    const recoveryCreditSourceKey = await db.$transaction(async (tx) => {
+      const subscription = await tx.subscription.create({
+        data: {
+          shopId: input.shopId,
+          status: "ACTIVE",
+          currentPeriodStart: periodStart,
+          currentPeriodEnd: periodEnd,
+        },
+      });
+      const period = await tx.billingPeriod.create({
+        data: {
+          shopId: input.shopId,
+          subscriptionId: subscription.id,
+          periodStart,
+          periodEnd,
+          status: "OPEN",
+        },
+      });
+      await tx.subscription.update({
+        where: { id: subscription.id },
+        data: { billingPeriodId: period.id },
+      });
+      const counter = await tx.billingPeriodEntitlementCounter.create({
+        data: {
+          shopId: input.shopId,
+          billingPeriodId: period.id,
+          counter: "INCLUDED_RECOVERY_CREDITS",
+          grantedQuantity: 1,
+          reservedQuantity: 1,
+        },
+      });
+      const sourceKey = `paid-included:${period.id}:${input.recoveryCreditSourceKey}`;
+      await tx.usageReservation.update({
+        where: { sourceKey: input.recoveryCreditSourceKey },
+        data: {
+          sourceKey,
+          counterId: null,
+          billingPeriodEntitlementCounterId: counter.id,
+        },
+      });
+      await tx.shopEntitlementCounter.update({
+        where: {
+          shopId_counter: {
+            shopId: input.shopId,
+            counter: "LIFETIME_FREE_RECOVERY_CREDITS",
+          },
+        },
+        data: { reservedQuantity: 0 },
+      });
+      return sourceKey;
+    });
+    const paidInput = { ...input, recoveryCreditSourceKey };
+    const fenceAt = (at: Date) =>
+      new WooInitialSendFenceService(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => at,
+      );
+
+    await expect(
+      fenceAt(now).admitFinalSend({
+        ...paidInput,
+        recoveryCreditSourceKey: `paid-included:another-period:${input.recoveryCreditSourceKey}`,
+      }),
+    ).resolves.toEqual({
+      kind: "suppressed",
+      reason: "woo-recovery-credit-not-reserved",
+    });
+    await expect(fenceAt(periodEnd).admitFinalSend(paidInput)).resolves.toEqual(
+      {
+        kind: "suppressed",
+        reason: "woo-recovery-credit-not-reserved",
+      },
+    );
+    await expect(fenceAt(now).admitFinalSend(paidInput)).resolves.toEqual({
+      kind: "admitted",
+      sender,
+    });
+  }, 45_000);
+
   it("suppresses a recovery at the configured inactivity cutoff without an expiry sweep", async () => {
     const db = client();
     const { input } = await seed(db);

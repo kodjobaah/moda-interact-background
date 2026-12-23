@@ -192,6 +192,7 @@ function harness() {
     fence,
     outcomes,
     queries,
+    queryRaw,
     transaction,
     confirm,
     noContact,
@@ -474,13 +475,36 @@ describe("ARCH-046-BACKGROUND-004 final Woo SQL permit", () => {
     ).toBe(false);
   });
 
+  it("checks an exact paid-plan reservation under the final lock", async () => {
+    const f = harness();
+    const recoveryCreditSourceKey = `paid-included:period-1:${scope.recoveryCreditSourceKey}`;
+    f.outcomes['FROM "billing"."UsageReservation"'] = [
+      { id: "credit", sourceKey: recoveryCreditSourceKey },
+    ];
+
+    expect(
+      await f.fence.admitFinalSend({ ...scope, recoveryCreditSourceKey }),
+    ).toMatchObject({ kind: "admitted" });
+    expect(f.queryRaw).toHaveBeenCalledWith(
+      expect.stringContaining('JOIN "billing"."BillingPeriod"'),
+      "credit",
+      scope.shopId,
+      now,
+      scope.recoveryCreditSourceKey,
+      true,
+    );
+  });
+
   it("rejects other shop/attempt billing identity without opening a transaction", async () => {
     const f = harness();
     expect(
       (
         await f.fence.admitFinalSend({
           ...scope,
-          recoveryCreditSourceKey: "wrong",
+          recoveryCreditSourceKey: `paid-included:period-1:${createRecoveryIdempotencyKey(
+            "other-shop",
+            scope.idempotencyKey,
+          )}`,
         })
       ).kind,
     ).toBe("suppressed");

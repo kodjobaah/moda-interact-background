@@ -60,14 +60,23 @@ export class InitialOfferEnrichmentError extends Error {
   }
 }
 
+/** A failed Commerce read is separate from cancellation of the outreach itself. */
+export function isInitialOutreachMcpFailure(error: unknown): boolean {
+  if (!(error instanceof CommerceHostError)) return false;
+  if (error.code === "UNAVAILABLE" && error.retryable) return true;
+  const { diagnostic } = error;
+  if (!diagnostic) return false;
+  return (
+    diagnostic.stage.startsWith("mcp.") ||
+    diagnostic.reasonCode === "CONFIG_URL_INVALID" ||
+    diagnostic.reasonCode === "CONFIG_ENDPOINT_INVALID"
+  );
+}
+
 function optionalAgentFailure(
   error: unknown,
 ): "AI_UNAVAILABLE" | "MCP_UNAVAILABLE" | null {
-  if (error instanceof CommerceHostError) {
-    return error.code === "UNAVAILABLE" && error.retryable
-      ? "MCP_UNAVAILABLE"
-      : null;
-  }
+  if (isInitialOutreachMcpFailure(error)) return "MCP_UNAVAILABLE";
   if (
     error instanceof CommerceModelInvocationFailure &&
     error.diagnostic.stage === "model.invoke"
@@ -147,27 +156,39 @@ function createExactProductReader(
   createSelector: NonNullable<
     InitialOutreachOfferSelectionDependencies["createSelector"]
   >,
+  stage: "INITIAL" | "FOLLOW_UP",
 ): ExactProductReader {
   return {
     async read(input) {
-      const selector = createSelector({
-        shopId: input.shopId,
-        signal: input.signal,
-        ...(input.initialOutreach ? { initialOutreach: input.initialOutreach } : {}),
-      });
       try {
-        await selector.connect();
-        await selector.tools();
-        return await selector.call(
-          "commerce_get_product",
-          {
-            productId: input.productId,
-            variantId: input.variantId,
-          },
-          input.signal,
-        );
-      } finally {
-        await selector.close();
+        const selector = createSelector({
+          shopId: input.shopId,
+          signal: input.signal,
+          ...(input.initialOutreach ? { initialOutreach: input.initialOutreach } : {}),
+        });
+        try {
+          await selector.connect();
+          await selector.tools();
+          const result = await selector.call(
+            "commerce_get_product",
+            {
+              productId: input.productId,
+              variantId: input.variantId,
+            },
+            input.signal,
+          );
+          if (stage === "INITIAL" && result.status === "ERROR") {
+            throw new CommerceHostError(result.code, result.retryable);
+          }
+          return result;
+        } finally {
+          await selector.close();
+        }
+      } catch (error) {
+        if (stage !== "INITIAL") throw error;
+        input.signal.throwIfAborted();
+        // This boundary only reads MCP. A failure may lack host diagnostics.
+        throw new InitialOfferEnrichmentError("MCP_UNAVAILABLE", error);
       }
     },
   };
@@ -184,7 +205,7 @@ export function productionContextBuilder(
   const prices = new CheckoutPriceReconciliationService({
     stage,
     recoveryAttemptReader: createTrustedRecoveryAttemptReader(db),
-    productReader: createExactProductReader(createSelector),
+    productReader: createExactProductReader(createSelector, stage),
     environment,
     logger,
   });
@@ -323,6 +344,7 @@ export class InitialOutreachOfferSelectionService {
         logger: this.logger,
       });
     } catch (error) {
+      input.signal?.throwIfAborted();
       const trigger = optionalAgentFailure(error);
       if (!trigger) {
         this.logger.error(
@@ -348,6 +370,7 @@ export class InitialOutreachOfferSelectionService {
       });
       throw new InitialOfferEnrichmentError(trigger, error);
     }
+    input.signal?.throwIfAborted();
     if (result.kind === "FAILURE" && result.optionalEnrichmentFailure) {
       // The no-offer preparer re-reads the checkout and attempt from storage.
       return { result, context, currentContext: context, signal };
