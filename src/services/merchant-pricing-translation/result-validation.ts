@@ -1,5 +1,5 @@
 export type MerchantPricingTranslationResultField = {
-  sourceEntityKind: "PLAN" | "HIGHLIGHT";
+  sourceEntityKind: "PLAN" | "HIGHLIGHT" | "PROMOTION";
   sourceField: "TITLE" | "DESCRIPTION";
 };
 
@@ -13,6 +13,11 @@ export function validateMerchantPricingTranslatedText(
 ): string | null {
   const value = translatedText?.trim();
   if (!value) return null;
+
+  if (field.sourceEntityKind === "PROMOTION") {
+    const maxLength = field.sourceField === "TITLE" ? 255 : 10_000;
+    return Array.from(value).length <= maxLength ? value : null;
+  }
 
   if (field.sourceEntityKind === "PLAN") {
     return field.sourceField === "DESCRIPTION" &&

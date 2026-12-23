@@ -32,3 +32,11 @@ export type MerchantPricingTranslationPublicationOutcome =
       failureCode: string;
     }
   | { status: "skipped"; runId: string };
+
+export type PromotionTranslationPublicationOutcome =
+  | {
+      status: "promotion-published" | "promotion-stale" | "promotion-failed";
+      runId: string;
+      promotionCampaignId: string;
+    }
+  | { status: "skipped"; runId: string };

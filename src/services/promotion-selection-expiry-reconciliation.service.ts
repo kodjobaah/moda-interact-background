@@ -22,13 +22,15 @@ export class PromotionSelectionExpiryReconciliationService {
     >,
   ): Promise<PromotionSelectionExpiryReconciliationResult> {
     const cutoff = this.now();
+    const expiredGrant = {
+      OR: [
+        { billingPeriodId: null, campaign: { expiresAt: { lte: cutoff } } },
+        { billingPeriod: { periodEnd: { lte: cutoff } } },
+      ],
+    };
     const candidates = await this.database.merchantPromotionSelection.findMany({
       where: {
-        promotionalCreditGrant: {
-          campaign: {
-            expiresAt: { lte: cutoff },
-          },
-        },
+        promotionalCreditGrant: expiredGrant,
       },
       orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
       take: runtimeConfig.billingReconciliationShopBatchSize,
@@ -48,11 +50,7 @@ export class PromotionSelectionExpiryReconciliationService {
             id: candidate.id,
             shopId: candidate.shopId,
             promotionalCreditGrantId: candidate.promotionalCreditGrantId,
-            promotionalCreditGrant: {
-              campaign: {
-                expiresAt: { lte: cutoff },
-              },
-            },
+            promotionalCreditGrant: expiredGrant,
           },
         });
 

@@ -10,6 +10,7 @@ import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-envir
 import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 import { canonicalWhatsAppSender } from "../whatsapp-contact-opt-out/phone.js";
 import { hasLocalNoContact } from "../whatsapp-contact-opt-out/local-no-contact.js";
+import { matchesInitialCreditSourceKey } from "../recovery-conversation/outbound-send-fence/funding.js";
 import { confirmCurrentWooConsent } from "./woo-recovery-admission-evidence.js";
 import prisma from "../../lib/db.js";
 import {
@@ -81,8 +82,10 @@ export class WooInitialSendFenceService {
         input.verifiedCategory !== "MARKETING" ||
         !input.templateRegistration ||
         input.idempotencyKey !== `recovery-outreach:${input.attemptId}` ||
-        input.recoveryCreditSourceKey !==
-          createRecoveryIdempotencyKey(input.shopId, input.idempotencyKey) ||
+        !matchesInitialCreditSourceKey(
+          input.recoveryCreditSourceKey,
+          createRecoveryIdempotencyKey(input.shopId, input.idempotencyKey),
+        ) ||
         canonicalWhatsAppSender(input.recipient) !==
           input.consent.canonicalRecipient ||
         input.consent.shopId !== input.shopId ||

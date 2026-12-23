@@ -4,6 +4,7 @@ import type { StructuredLogger } from "@modainteract/moda-interact-shared/loggin
 import { createRecoveryIdempotencyKey } from "@modainteract/moda-interact-shared/billing";
 import { outboundWhatsAppAdmissionService } from "../outbound-whatsapp-admission.service.js";
 import { OutboundMessageDeliveryService } from "../outbound-whatsapp-admission/outbound-message-delivery.service.js";
+import { matchesInitialCreditSourceKey } from "../recovery-conversation/outbound-send-fence/funding.js";
 import { canonicalWhatsAppSender } from "../whatsapp-contact-opt-out/phone.js";
 import type { WooObservedOrderStateReader } from "./contracts.js";
 import type { DeliveryOutcome } from "../outbound-whatsapp-admission/outbound-message-delivery/delivery-outcome.js";
@@ -65,8 +66,10 @@ export class WooGuardedInitialSenderService implements WooGuardedInitialSender {
         ) ||
         recovery.completedAt ||
         input.idempotencyKey !== `recovery-outreach:${input.attemptId}` ||
-        input.recoveryCreditSourceKey !==
-          createRecoveryIdempotencyKey(recovery.shopId, input.idempotencyKey) ||
+        !matchesInitialCreditSourceKey(
+          input.recoveryCreditSourceKey,
+          createRecoveryIdempotencyKey(recovery.shopId, input.idempotencyKey),
+        ) ||
         template.verifiedCategory !== "MARKETING" ||
         !template.name ||
         !template.languageCode ||

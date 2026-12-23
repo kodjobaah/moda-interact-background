@@ -240,9 +240,14 @@ export function createInitialOutreachOfferGraph(
           failedCall?.status === "ERROR" &&
           failedCall.toolName === failedMcpTool &&
           failedCall.errorCode === evaluation.reasonCode &&
-          ["DENIED", "PROVIDER_UNAVAILABLE", "DEADLINE"].includes(
-            evaluation.reasonCode,
-          ) &&
+          (evaluation.reasonCode !== "CANCELLED" || !deps.signal.aborted) &&
+          [
+            "CANCELLED",
+            "DENIED",
+            "PROVIDER_UNAVAILABLE",
+            "DEADLINE",
+            "INVALID_RESULT",
+          ].includes(evaluation.reasonCode) &&
           [
             "commerce_get_product",
             "commerce_get_discount_options",
