@@ -21,6 +21,7 @@ import { templateSendFields } from "../../../../src/services/recovery-template-i
 import { CheckoutRecoveryLifetimePolicyUnavailableError } from "../../../../src/services/recovery-lifetime/checkout-recovery-lifetime.js";
 import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
 import { hostDiagnostic } from "../../../../src/commerce/host-diagnostics.js";
+import { InitialOfferEnrichmentError } from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
 import type {
   AssignedVariantRow,
   RecoveryTemplateRepository,
@@ -585,6 +586,10 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
   });
 
   it.each([
+    new InitialOfferEnrichmentError(
+      "MCP_UNAVAILABLE",
+      new CommerceHostError("DENIED", false),
+    ),
     new CommerceHostError(
       "UNAVAILABLE",
       false,

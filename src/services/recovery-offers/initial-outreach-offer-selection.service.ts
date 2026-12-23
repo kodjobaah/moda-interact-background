@@ -156,27 +156,39 @@ function createExactProductReader(
   createSelector: NonNullable<
     InitialOutreachOfferSelectionDependencies["createSelector"]
   >,
+  stage: "INITIAL" | "FOLLOW_UP",
 ): ExactProductReader {
   return {
     async read(input) {
-      const selector = createSelector({
-        shopId: input.shopId,
-        signal: input.signal,
-        ...(input.initialOutreach ? { initialOutreach: input.initialOutreach } : {}),
-      });
       try {
-        await selector.connect();
-        await selector.tools();
-        return await selector.call(
-          "commerce_get_product",
-          {
-            productId: input.productId,
-            variantId: input.variantId,
-          },
-          input.signal,
-        );
-      } finally {
-        await selector.close();
+        const selector = createSelector({
+          shopId: input.shopId,
+          signal: input.signal,
+          ...(input.initialOutreach ? { initialOutreach: input.initialOutreach } : {}),
+        });
+        try {
+          await selector.connect();
+          await selector.tools();
+          const result = await selector.call(
+            "commerce_get_product",
+            {
+              productId: input.productId,
+              variantId: input.variantId,
+            },
+            input.signal,
+          );
+          if (stage === "INITIAL" && result.status === "ERROR") {
+            throw new CommerceHostError(result.code, result.retryable);
+          }
+          return result;
+        } finally {
+          await selector.close();
+        }
+      } catch (error) {
+        if (stage !== "INITIAL") throw error;
+        input.signal.throwIfAborted();
+        // This boundary only reads MCP. A failure may lack host diagnostics.
+        throw new InitialOfferEnrichmentError("MCP_UNAVAILABLE", error);
       }
     },
   };
@@ -193,7 +205,7 @@ export function productionContextBuilder(
   const prices = new CheckoutPriceReconciliationService({
     stage,
     recoveryAttemptReader: createTrustedRecoveryAttemptReader(db),
-    productReader: createExactProductReader(createSelector),
+    productReader: createExactProductReader(createSelector, stage),
     environment,
     logger,
   });
