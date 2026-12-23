@@ -213,6 +213,19 @@ export async function hasExactInitialCredit(
   return valid !== null;
 }
 
+/** Check the attempt suffix before the stored reservation and period are validated. */
+export function matchesInitialCreditSourceKey(
+  sourceKey: unknown,
+  logicalSourceKey: string,
+): boolean {
+  return (
+    sourceKey === logicalSourceKey ||
+    (typeof sourceKey === "string" &&
+      sourceKey.startsWith("paid-included:") &&
+      sourceKey.endsWith(`:${logicalSourceKey}`))
+  );
+}
+
 /** A scheduling hint only. The complete prepared-message/credit proof is
  * performed under owner locks before any reactivation. A stale invocation
  * cannot turn another worker's funding deferral into a terminal send. */
@@ -229,14 +242,7 @@ export async function hasDeferredOrExpiredInitialCredit(
     input.shopId,
     input.idempotencyKey,
   );
-  if (
-    input.sourceKey !== logical &&
-    !(
-      input.sourceKey.startsWith("paid-included:") &&
-      input.sourceKey.endsWith(`:${logical}`)
-    )
-  )
-    return false;
+  if (!matchesInitialCreditSourceKey(input.sourceKey, logical)) return false;
   const row = await first<{ deferred: boolean }>(
     tx,
     `
