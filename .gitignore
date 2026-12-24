@@ -33,3 +33,4 @@ database.sqlite
 /src/generated/prisma
 
 dist-cli/
+/logs/render/
