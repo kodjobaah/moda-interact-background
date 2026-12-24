@@ -35,8 +35,11 @@ export function registerClaimAndStateCases(
     });
 
     expect(test.conversation.completeTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.abuseAdmission.admitSettledTurn).not.toHaveBeenCalled();
     expect(test.admission.reserve).not.toHaveBeenCalled();
@@ -57,8 +60,11 @@ export function registerClaimAndStateCases(
     });
 
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.queue.add).not.toHaveBeenCalled();
     expect(test.runAgent).not.toHaveBeenCalled();
@@ -88,7 +94,7 @@ export function registerClaimAndStateCases(
         controlMode: "AI",
       }),
     );
-    test.conversation.claimTurn.mockResolvedValue(false);
+    test.conversation.claimTurn.mockResolvedValue(null);
 
     await test.processor.process({
       conversationId: "conversation-1",
@@ -105,6 +111,7 @@ export function registerClaimAndStateCases(
       "conversation-1",
       3,
       2,
+      undefined,
     );
     expect(test.admission.reserve).not.toHaveBeenCalled();
     expect(test.runAgent).not.toHaveBeenCalled();
@@ -114,8 +121,14 @@ export function registerClaimAndStateCases(
   it("lets only one racing worker claim and process a conversation", async () => {
     const test = harness();
     test.conversation.claimTurn
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
+      .mockImplementationOnce(
+        async (conversationId, inboundVersion, claimedAt) => ({
+          conversationId,
+          inboundVersion,
+          claimedAt,
+        }),
+      )
+      .mockResolvedValueOnce(null);
 
     await Promise.all([
       test.processor.process({
@@ -137,7 +150,7 @@ export function registerClaimAndStateCases(
 
   it("enqueues a newer inbound version when it wins the race against claim", async () => {
     const test = harness();
-    test.conversation.claimTurn.mockResolvedValue(false);
+    test.conversation.claimTurn.mockResolvedValue(null);
     test.conversation.getTurnState
       .mockResolvedValueOnce(state())
       .mockResolvedValueOnce(

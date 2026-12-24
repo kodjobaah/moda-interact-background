@@ -86,6 +86,12 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
     });
     test.aiWrapper.renderConversationResponse.mockImplementation(async () => {
       test.conversation.hasChanged.mockResolvedValue(true);
+      test.conversation.getTurnState.mockResolvedValue({
+        ...context.state(),
+        inboundVersion: 4,
+        processingInboundVersion: 3,
+        processingStartedAt: new Date(first.getTime() + 20_000),
+      });
       return rendered("composed B");
     });
     await test.processor.process({
@@ -93,7 +99,10 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
       observedVersion: 3,
     });
     expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
-    expect(test.admission.failPrepared).toHaveBeenCalledWith("message-1");
+    expect(test.admission.failPrepared).toHaveBeenCalledWith(
+      "message-1",
+      expect.objectContaining({ claimedAt: expect.any(Date) }),
+    );
   });
   it("does not submit context from refused composition or replayed application", async () => {
     for (const replay of [false, true]) {
@@ -205,8 +214,11 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
       }),
     );
     expect(test.conversation.completeTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
   });
 
@@ -237,10 +249,14 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
       expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
       expect(test.admission.failPrepared).toHaveBeenCalledExactlyOnceWith(
         "message-1",
+        expect.objectContaining({ claimedAt: expect.any(Date) }),
       );
       expect(test.conversation.completeTurn).toHaveBeenCalledWith(
-        "conversation-1",
-        3,
+        expect.objectContaining({
+          conversationId: "conversation-1",
+          inboundVersion: 3,
+          claimedAt: expect.any(Date),
+        }),
       );
       expect(test.logger.warn).toHaveBeenCalledWith(
         "whatsapp.turn.ai_wrapper_refused",
@@ -267,7 +283,10 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
         errorName: "Error",
       }),
     );
-    expect(test.admission.failPrepared).toHaveBeenCalledWith("message-1");
+    expect(test.admission.failPrepared).toHaveBeenCalledWith(
+      "message-1",
+      expect.objectContaining({ claimedAt: expect.any(Date) }),
+    );
     expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
     expect(test.conversation.releaseTurn).toHaveBeenCalled();
   });
@@ -311,13 +330,22 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
       .mockResolvedValueOnce(true);
     test.conversation.getTurnState
       .mockResolvedValueOnce(state())
-      .mockResolvedValueOnce(state({ inboundVersion: 4 }));
+      .mockResolvedValueOnce(
+        state({
+          inboundVersion: 4,
+          processingInboundVersion: 3,
+          processingStartedAt: new Date(first.getTime() + 20_000),
+        }),
+      );
     await test.processor.process({
       conversationId: "conversation-1",
       observedVersion: 3,
     });
     expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
-    expect(test.admission.failPrepared).toHaveBeenCalledWith("message-1");
+    expect(test.admission.failPrepared).toHaveBeenCalledWith(
+      "message-1",
+      expect.objectContaining({ claimedAt: expect.any(Date) }),
+    );
     expect(test.queue.add).toHaveBeenCalledWith(
       "process-conversation-turn",
       { conversationId: "conversation-1", observedVersion: 4 },
@@ -374,7 +402,10 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
     });
     expect(ownership.checkAutomatedTurn).toHaveBeenCalledTimes(6);
     expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
-    expect(test.admission.failPrepared).toHaveBeenCalledWith("message-1");
+    expect(test.admission.failPrepared).toHaveBeenCalledWith(
+      "message-1",
+      expect.objectContaining({ claimedAt: expect.any(Date) }),
+    );
   });
 
   it("does not compose or send another reply on redelivery of the same turn", async () => {

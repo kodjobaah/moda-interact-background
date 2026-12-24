@@ -149,6 +149,43 @@ suite("ARCH076 dispatch identity and enrollment serialization", () => {
       dispatchProviderPhoneNumberId: phone,
     });
   });
+  it("a reclaimed inbound authorizes one provider attempt through its replacement lease", async () => {
+    const f = await fixture();
+    const claimedAt = new Date();
+    const turnLease = { conversationId: f.c.id, inboundVersion: 1, claimedAt };
+    const former = {
+      ...turnLease,
+      claimedAt: new Date(claimedAt.getTime() - 120_001),
+    };
+    await db.conversation.update({
+      where: { id: f.c.id },
+      data: {
+        inboundVersion: 1,
+        processingInboundVersion: 1,
+        processingStartedAt: claimedAt,
+        pendingTurnStartedAt: former.claimedAt,
+      },
+    });
+    const service = new GeneralOutboundSendFenceService(db);
+    const request = { ...input(f), expectedInboundVersion: 1 };
+
+    expect(
+      await service.admitFinalSend({ ...request, turnLease: former }),
+    ).toEqual({
+      kind: "suppressed",
+      reason: "turn-lease-lost",
+    });
+    expect(
+      await db.conversationMessage.findUnique({ where: { id: f.m.id } }),
+    ).toMatchObject({ providerDispatchKey: null });
+    expect(
+      await service.admitFinalSend({ ...request, turnLease }),
+    ).toMatchObject({ kind: "admitted" });
+    expect(await service.admitFinalSend({ ...request, turnLease })).toEqual({
+      kind: "suppressed",
+      reason: "already-admitted-or-sent",
+    });
+  });
   it("disabled inventory prevents new standalone permits", async () => {
     await db.whatsAppPoolSender.create({
       data: {

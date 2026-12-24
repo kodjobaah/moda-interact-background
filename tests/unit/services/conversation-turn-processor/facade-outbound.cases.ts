@@ -18,8 +18,11 @@ export function registerOutboundCases(context: ConversationTurnFacadeContext) {
 
     expect(test.runAgent).not.toHaveBeenCalled();
     expect(test.conversation.completeTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
   });
 
@@ -82,8 +85,11 @@ export function registerOutboundCases(context: ConversationTurnFacadeContext) {
         expect.objectContaining({ outcome: "agent-response-sent" }),
       );
       expect(test.conversation.completeTurn).toHaveBeenCalledWith(
-        "conversation-1",
-        3,
+        expect.objectContaining({
+          conversationId: "conversation-1",
+          inboundVersion: 3,
+          claimedAt: expect.any(Date),
+        }),
       );
       expect(test.admission.failPrepared).not.toHaveBeenCalled();
     },
@@ -103,8 +109,11 @@ export function registerOutboundCases(context: ConversationTurnFacadeContext) {
 
     expect(test.admission.failPrepared).not.toHaveBeenCalled();
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
   });
 
@@ -123,8 +132,11 @@ export function registerOutboundCases(context: ConversationTurnFacadeContext) {
 
     expect(test.admission.failPrepared).not.toHaveBeenCalled();
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
   });
 
@@ -152,8 +164,11 @@ export function registerOutboundCases(context: ConversationTurnFacadeContext) {
     );
     expect(test.conversation.applyDetectedLanguage).toHaveBeenCalledTimes(1);
     expect(test.conversation.completeTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.admission.failPrepared).not.toHaveBeenCalled();
   });

@@ -62,8 +62,11 @@ export function registerSchedulingCases(
 
     expect(test.abuseAdmission.admitSettledTurn).toHaveBeenCalledOnce();
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.queue.add).toHaveBeenCalledWith(
       "process-conversation-turn",

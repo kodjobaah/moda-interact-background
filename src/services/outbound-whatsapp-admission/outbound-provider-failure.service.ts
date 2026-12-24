@@ -1,3 +1,7 @@
+import {
+  lockTurnLease,
+  type ConversationTurnLease,
+} from "../conversation-turn-lease.js";
 import { isInitialRetryId } from "../../domain/recovery-outreach-identity.js";
 import { readRetryFundingLineage } from "../recovery-delivery-retry/funding-lineage.js";
 import { lockRecoveryContext } from "../recovery-conversation/recovery-conversation.sql.js";
@@ -39,6 +43,7 @@ export class OutboundProviderFailureService {
   async failPrepared(
     messageId: string,
     expectedReservation?: UntouchedReservationIdentity,
+    turnLease?: ConversationTurnLease,
   ): Promise<void> {
     await this.database.$transaction(async (tx) => {
       let owned = await this.readOwnedUsage(tx, messageId);
@@ -53,6 +58,15 @@ export class OutboundProviderFailureService {
         );
         if (!owner || owner.shopId !== owned.shopId)
           throw new Error("ALLOWANCE_FAILURE_OWNER_MISMATCH");
+        owned = await this.readOwnedUsage(tx, messageId);
+        if (!owned) return;
+      }
+      if (turnLease) {
+        if (
+          turnLease.conversationId !== owned.message.conversationId ||
+          !(await lockTurnLease(tx, turnLease, { allowObsoleteInbound: true }))
+        )
+          return;
         owned = await this.readOwnedUsage(tx, messageId);
         if (!owned) return;
       }

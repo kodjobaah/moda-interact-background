@@ -1,3 +1,9 @@
+import {
+  isCurrentTurnLease,
+  turnLeaseSelect,
+  turnLeaseWhere,
+  type ConversationTurnLease,
+} from "../../src/services/conversation-turn-lease.js";
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
@@ -203,42 +209,45 @@ function createProcessor(
               processingStartedAt: startedAt,
             },
           })
-        ).count === 1,
-      completeTurn: async (id, version) =>
+        ).count === 1
+          ? {
+              conversationId: id,
+              inboundVersion: version,
+              claimedAt: startedAt,
+            }
+          : null,
+      completeTurn: async (lease: ConversationTurnLease) =>
         (
           await db.conversation.updateMany({
             where: {
-              id,
-              inboundVersion: version,
-              processingInboundVersion: version,
+              ...turnLeaseWhere(lease),
+              inboundVersion: lease.inboundVersion,
             },
             data: {
-              lastProcessedVersion: version,
+              lastProcessedVersion: lease.inboundVersion,
               pendingTurnStartedAt: null,
               processingInboundVersion: null,
               processingStartedAt: null,
             },
           })
         ).count === 1,
-      releaseTurn: async (id, version) => {
-        await db.conversation.updateMany({
-          where: { id, processingInboundVersion: version },
-          data: { processingInboundVersion: null, processingStartedAt: null },
-        });
-      },
-      hasChanged: async (id, version) => {
-        const row = await db.conversation.findUniqueOrThrow({
-          where: { id },
-          select: {
-            inboundVersion: true,
-            processingInboundVersion: true,
-          },
-        });
-        return (
-          row.inboundVersion !== version ||
-          row.processingInboundVersion !== version
-        );
-      },
+      suppressStaleTurn: async () => false,
+      releaseTurn: async (lease: ConversationTurnLease) =>
+        (
+          await db.conversation.updateMany({
+            where: turnLeaseWhere(lease),
+            data: { processingInboundVersion: null, processingStartedAt: null },
+          })
+        ).count === 1,
+      hasChanged: async (lease: ConversationTurnLease, now?: number) =>
+        !isCurrentTurnLease(
+          await db.conversation.findUnique({
+            where: { id: lease.conversationId },
+            select: turnLeaseSelect,
+          }),
+          lease,
+          now,
+        ),
       applyDetectedLanguage: async () => true,
     },
     admission: {

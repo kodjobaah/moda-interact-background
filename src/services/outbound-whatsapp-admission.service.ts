@@ -1,3 +1,4 @@
+import type { ConversationTurnLease } from "./conversation-turn-lease.js";
 import {
   hasConfirmedAgentTurnReceipt,
   type AgentTurnIdentity,
@@ -327,6 +328,7 @@ export class OutboundWhatsAppAdmissionService {
       replyToProviderMessageId?: string;
       expectedControlRevision?: number;
       expectedInboundVersion?: number;
+      turnLease?: ConversationTurnLease;
       prepareRecoveryFooter?: true;
       recoveryShopHeader?: RecoveryShopHeaderReceipt;
       productContextUpdate?: CommerceConversationProductContext;
@@ -347,6 +349,7 @@ export class OutboundWhatsAppAdmissionService {
       replyToProviderMessageId?: string;
       expectedControlRevision?: number;
       expectedInboundVersion?: number;
+      turnLease?: ConversationTurnLease;
       prepareRecoveryFooter?: true;
       recoveryShopHeader?: RecoveryShopHeaderReceipt;
       productContextUpdate?: CommerceConversationProductContext;
@@ -356,8 +359,13 @@ export class OutboundWhatsAppAdmissionService {
     return this.delivery.sendPreparedConversation(input);
   }
 
-  async failPrepared(messageId: string): Promise<void> {
-    await this.delivery.failPrepared(messageId);
+  async failPrepared(
+    messageId: string,
+    turnLease?: ConversationTurnLease,
+  ): Promise<void> {
+    if (turnLease)
+      await this.delivery.failPrepared(messageId, undefined, turnLease);
+    else await this.delivery.failPrepared(messageId);
   }
 }
 

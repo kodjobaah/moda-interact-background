@@ -1,3 +1,4 @@
+import type { ConversationTurnLease } from "../../conversation-turn-lease.js";
 import type { WhatsAppSenderIdentity } from "../../../integration/whatsapp/types.js";
 import type { CommerceConversationProductContext } from "@modainteract/moda-interact-shared/commerce";
 import type { ConversationMediaDeliveryPlan } from "@modainteract/moda-interact-shared/commerce/presentation";
@@ -46,6 +47,7 @@ export type DispatchInput = {
   recoveryId: string;
   expectedControlRevision: number;
   expectedInboundVersion?: number;
+  turnLease?: ConversationTurnLease;
   productContextUpdate?: CommerceConversationProductContext;
   expectedContent?: string;
   agentTextReplay?: AgentTextReplayIdentity;

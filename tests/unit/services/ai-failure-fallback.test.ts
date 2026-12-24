@@ -313,7 +313,12 @@ describe("technical-generation failure recovery", () => {
     vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = fixture();
     for (const title of ["Album", "Beanie", "Beanie with Logo"])
-      f.row.checkoutRecovery.lineItems.push({title, quantity: 1, price: "12345", stock: 999});
+      f.row.checkoutRecovery.lineItems.push({
+        title,
+        quantity: 1,
+        price: "12345",
+        stock: 999,
+      });
     const fallback = await f.service.prepare(f.input);
     expect(fallback!.replyText).toContain(
       "Saved basket snapshot\n2 × Saved board\n1 × Album\n1 × Beanie\n1 × Beanie with Logo",
@@ -378,10 +383,10 @@ describe("technical-generation failure recovery", () => {
     const title = "x".repeat(150),
       items = Array.from({ length: 15 }, () => ({ title, quantity: 1 }));
     const result = formatWholeCheckoutItemsSummary(items, "en")!;
-    expect(result.split("\n")).toEqual(
-      items.map(() => `1 × ${title}`),
-    );
-    expect(formatWholeCheckoutItemsSummary([...items, ...items], "en")).toBeNull();
+    expect(result.split("\n")).toEqual(items.map(() => `1 × ${title}`));
+    expect(
+      formatWholeCheckoutItemsSummary([...items, ...items], "en"),
+    ).toBeNull();
   });
   it("distinguishes own child timeout from parent cancellation and denies", async () => {
     const pending = withGenerationBudget(
@@ -435,25 +440,27 @@ describe("actual processor generation recovery path", () => {
         processingStartedAt: null,
         pendingAiControlRevision: 2,
       })),
-      claimTurn: vi.fn(async () => true),
+      claimTurn: vi.fn(),
       completeTurn: vi.fn(async () => true),
-      releaseTurn: vi.fn(),
+      releaseTurn: vi.fn(async () => true),
       suppressStaleTurn: vi.fn(),
       hasChanged: vi.fn(async () => false),
       applyDetectedLanguage: vi.fn(),
     };
-    conversation.claimTurn.mockImplementation(async () => {
-      conversation.getTurnState.mockResolvedValue({
-        inboundVersion: 1,
-        lastProcessedVersion: 0,
-        lastInboundAt: new Date(original - 30000),
-        pendingTurnStartedAt: new Date(original - 30000),
-        processingInboundVersion: 1,
-        processingStartedAt: new Date(original),
-        pendingAiControlRevision: 2,
-      } as never);
-      return true;
-    });
+    conversation.claimTurn.mockImplementation(
+      async (conversationId, inboundVersion, claimedAt) => {
+        conversation.getTurnState.mockResolvedValue({
+          inboundVersion: 1,
+          lastProcessedVersion: 0,
+          lastInboundAt: new Date(original - 30000),
+          pendingTurnStartedAt: new Date(original - 30000),
+          processingInboundVersion: 1,
+          processingStartedAt: claimedAt,
+          pendingAiControlRevision: 2,
+        } as never);
+        return { conversationId, inboundVersion, claimedAt };
+      },
+    );
     const admitted = {
       kind: "admitted" as const,
       shopId: "shop",
@@ -589,11 +596,17 @@ describe("actual processor generation recovery path", () => {
       f.runAgent.mockImplementation(async () => {
         if (mode === "expired") f.setClock(f.original + 120000);
         if (mode === "stale") f.conversation.hasChanged.mockResolvedValue(true);
-        if (mode === "lease-lost")
+        if (mode === "lease-lost") {
+          f.setClock(f.original + 120_001);
+          f.conversation.hasChanged.mockResolvedValue(true);
           f.conversation.getTurnState.mockResolvedValue({
+            inboundVersion: 1,
+            lastProcessedVersion: 0,
+            pendingTurnStartedAt: new Date(f.original - 30_000),
             processingInboundVersion: 1,
-            processingStartedAt: new Date(f.original + 1),
+            processingStartedAt: new Date(f.original + 120_001),
           } as never);
+        }
         throw mode === "expired" || mode === "stale" || mode === "lease-lost"
           ? new GenerationBudgetTimeout()
           : new CommerceHostError(

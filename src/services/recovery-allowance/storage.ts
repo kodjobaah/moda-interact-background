@@ -1,4 +1,8 @@
 import {
+  lockTurnLease,
+  type ConversationTurnLease,
+} from "../conversation-turn-lease.js";
+import {
   followUpRetryAttemptId,
   isFollowUpRetryBlock,
 } from "../../domain/recovery-follow-up-retry-allowance.js";
@@ -358,11 +362,14 @@ export async function createSuccessor(
     now: Date;
     expectedControlRevision?: number;
     expectedInboundVersion?: number;
+    turnLease?: ConversationTurnLease;
   },
 ) {
   const context = await lockRecoveryContext(tx, input.conversationId);
   if (!context || terminalRecovery(context.recoveryStatus))
     throw new AllowanceHeld("owner-closed");
+  if (input.turnLease && !(await lockTurnLease(tx, input.turnLease)))
+    throw new AllowanceHeld("turn-lease-lost");
   const evidence = await readRecoveryWindowEvidence(tx, {
     recoveryId: context.recoveryId,
     conversationId: context.id,

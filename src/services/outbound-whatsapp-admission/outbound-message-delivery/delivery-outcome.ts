@@ -92,6 +92,7 @@ const dispositions = new Map<string, DeliveryDisposition>([
     "SUBSCRIPTION_FROZEN",
     "CONTRACT_REQUIRED",
     "MODERATION_RETRY",
+    "turn-lease-lost",
   ].map((reason) => [reason, "DEFERRED"] as const),
   ...[
     "TEMPLATE_REGISTRATION_UNAVAILABLE",

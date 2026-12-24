@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
 
 import prisma from "../../src/lib/db.js";
+import { OutboundProviderFailureService } from "../../src/services/outbound-whatsapp-admission/outbound-provider-failure.service.js";
 import { ConversationService } from "../../src/services/conversation.service.js";
 import {
   ConversationTurnProcessor,
@@ -175,7 +176,9 @@ describe("ARCH-054 pending AI deadline PostgreSQL transaction", () => {
       select: { processableAt: true },
     });
     expect(admittedMessages).toHaveLength(2);
-    expect(admittedMessages[0]!.processableAt).toEqual(winner.pendingTurnStartedAt);
+    expect(admittedMessages[0]!.processableAt).toEqual(
+      winner.pendingTurnStartedAt,
+    );
     expect(admittedMessages[1]!.processableAt!.getTime()).toBeGreaterThan(
       admittedMessages[0]!.processableAt!.getTime(),
     );
@@ -386,6 +389,84 @@ async function createTurnBoundary({ failFirstSchedule = false } = {}) {
 
 describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
   integrationIt(
+    "only allows the replacement claim to complete the same shopper turn",
+    async () => {
+      const fixture = await createArch056RecoveryFixture(1);
+      cleanup.push(() => cleanupArch056RecoveryFixture(fixture));
+      const conversationId = fixture.conversationId;
+      const service = new ConversationService();
+      const fresh = new Date();
+      const expired = new Date(fresh.getTime() - 120_001);
+      await prisma.conversation.update({
+        where: { id: conversationId },
+        data: {
+          inboundVersion: 1,
+          pendingTurnStartedAt: expired,
+          pendingAiNotBeforeAt: new Date(expired.getTime() + 60_000),
+          pendingAiControlRevision: 3,
+          pendingAiDelayMinutes: 1,
+          languageTag: "en-GB",
+          languageSource: "SHOPIFY",
+        },
+      });
+
+      const previous = await service.claimTurn(conversationId, 1, expired, 3);
+      const current = await service.claimTurn(conversationId, 1, fresh, 3);
+      if (!previous || !current)
+        throw new Error("Expected both claims to succeed");
+      expect(await service.hasChanged(previous)).toBe(true);
+      expect(await service.hasChanged(current)).toBe(false);
+      expect(await service.releaseTurn(previous)).toBe(false);
+      expect(await service.completeTurn(previous, 3)).toBe(false);
+      expect(
+        await service.applyDetectedLanguage({
+          lease: previous,
+          message: "Je voudrais modifier ma commande",
+          detectedLanguageTag: "fr",
+          detectedLanguageConfidence: 0.99,
+        }),
+      ).toBe(false);
+
+      const reserved = await prisma.conversationMessage.create({
+        data: {
+          conversationId,
+          direction: "OUTBOUND",
+          senderType: "AGENT",
+          content: "Current reply",
+        },
+      });
+      await new OutboundProviderFailureService(prisma, {
+        afterAutomatedRejection: vi.fn(),
+      }).failPrepared(reserved.id, undefined, previous);
+      expect(
+        await prisma.conversationMessage.findUnique({
+          where: { id: reserved.id },
+        }),
+      ).toMatchObject({
+        status: "PENDING",
+        content: "Current reply",
+      });
+      expect(await service.getTurnState(conversationId)).toMatchObject({
+        pendingTurnStartedAt: expired,
+        processingStartedAt: fresh,
+        lastProcessedVersion: 0,
+      });
+      expect(await service.completeTurn(current, 3)).toBe(true);
+      expect(await service.getTurnState(conversationId)).toMatchObject({
+        pendingTurnStartedAt: null,
+        processingStartedAt: null,
+        lastProcessedVersion: 1,
+      });
+      expect(
+        await prisma.conversation.findUnique({ where: { id: conversationId } }),
+      ).toMatchObject({
+        languageTag: "en-GB",
+        languageSource: "SHOPIFY",
+      });
+    },
+  );
+
+  integrationIt(
     "coalesces three persisted fragments and claims only the settled current version",
     async () => {
       const seeded = await seedStandaloneConversation();
@@ -491,6 +572,7 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
       const fixture = await createArch056RecoveryFixture(1);
       cleanup.push(() => cleanupArch056RecoveryFixture(fixture));
       const oldStart = new Date(Date.now() - 60_000);
+      const claimedAt = new Date();
       await prisma.conversation.update({
         where: { id: fixture.conversationId },
         data: {
@@ -501,7 +583,7 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
           pendingAiDelayMinutes: 1,
           pendingAiControlRevision: 3,
           processingInboundVersion: 1,
-          processingStartedAt: new Date(),
+          processingStartedAt: claimedAt,
         },
       });
       const readCompleted = createArch056Barrier();
@@ -534,9 +616,16 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
           content: "inbound after old turn completion",
         });
         await withArch056Timeout(readCompleted.promise, "receive pre-read");
-        expect(await service.completeTurn(fixture.conversationId, 1, 3)).toBe(
-          true,
-        );
+        expect(
+          await service.completeTurn(
+            {
+              conversationId: fixture.conversationId,
+              inboundVersion: 1,
+              claimedAt,
+            },
+            3,
+          ),
+        ).toBe(true);
         releaseRead.release();
         await withArch056Timeout(receive, "receive after old turn completion");
 

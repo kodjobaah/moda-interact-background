@@ -1,3 +1,4 @@
+import type { ConversationTurnLease } from "../conversation-turn-lease.js";
 import type { MessageSenderType } from "@prisma/client";
 import type { DeliveryOutcome } from "./outbound-message-delivery/delivery-outcome.js";
 
@@ -7,6 +8,7 @@ export type OutboundAdmissionInput = {
   idempotencyKey: string;
   senderType: Extract<MessageSenderType, "AGENT" | "AUTOMATION">;
   content?: string;
+  turnLease?: ConversationTurnLease;
   recoveryCreditSourceKey?: string;
   initialOutreach?: InitialOutreachAdmissionScope;
   /** Only the authenticated current settled AI turn can request renewal. */
@@ -24,6 +26,7 @@ export type OutboundAdmissionResult =
       messageId: string;
       conversationId: string;
       terminal: boolean;
+      replayPreparedReply?: true;
       deliveryState?: "pending";
       executionScope?: "general" | "recovery";
       deliveryOutcome?: DeliveryOutcome;
@@ -43,6 +46,7 @@ export type OutboundSuppressionReason =
   | "normal-cap-reached"
   | "terminal-already-used"
   | "duplicate"
+  | "turn-lease-lost"
   | "conversation-invalid"
   | "shop-unavailable"
   | "contract-required"

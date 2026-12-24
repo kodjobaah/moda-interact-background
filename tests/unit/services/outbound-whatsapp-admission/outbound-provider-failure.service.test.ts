@@ -63,6 +63,52 @@ function fixture() {
 }
 
 describe("ARCH-028-BACKGROUND-006 provider rejection adapter", () => {
+  it("leaves the current worker's prepared reply and usage intact when the old lease cleans up", async () => {
+    const x = fixture();
+    const claimedAt = new Date();
+    x.database.$queryRawUnsafe.mockResolvedValueOnce([
+      {
+        id: "conversation",
+        shopId: "shop",
+        recoveryId: "recovery",
+        checkoutToken: "checkout",
+        recoveryStatus: "MESSAGE_SENT",
+        mode: "AI",
+        revision: 0,
+        inboundVersion: 1,
+      },
+    ]);
+    // The final read in failPrepared compares the original timestamp under
+    // the Conversation lock even though both attempts have inbound version 1.
+    x.database.$queryRawUnsafe.mockImplementation(async () => [
+      {
+        id: "conversation",
+        shopId: "shop",
+        recoveryId: "recovery",
+        checkoutToken: "checkout",
+        recoveryStatus: "MESSAGE_SENT",
+        mode: "AI",
+        revision: 0,
+        inboundVersion: 1,
+        processingInboundVersion: 1,
+        processingStartedAt: claimedAt,
+      },
+    ]);
+    await x.subject.failPrepared("woo-message", undefined, {
+      conversationId: "conversation",
+      inboundVersion: 1,
+      claimedAt: new Date(claimedAt.getTime() - 120_001),
+    });
+    expect(x.database.$queryRawUnsafe).toHaveBeenLastCalledWith(
+      expect.stringContaining(
+        'SELECT "inboundVersion", "processingInboundVersion", "processingStartedAt"',
+      ),
+      "conversation",
+    );
+    expect(x.database.conversationMessage.updateMany).not.toHaveBeenCalled();
+    expect(x.database.usageEvent.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("sends exact provider-rejected 131026 to correction without first deleting usage", async () => {
     const x = fixture();
     await x.subject.afterProviderError(

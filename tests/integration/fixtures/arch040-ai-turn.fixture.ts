@@ -1,3 +1,9 @@
+import {
+  isCurrentTurnLease,
+  turnLeaseSelect,
+  turnLeaseWhere,
+  type ConversationTurnLease,
+} from "../../../src/services/conversation-turn-lease.js";
 import { randomUUID } from "node:crypto";
 import type { ModerationAssessmentService } from "../../../src/services/conversation-moderation/moderation-assessment.service.js";
 import { allowModerationFixture } from "./arch040-allow-moderation.fixture.js";
@@ -192,18 +198,18 @@ export async function runAiTurnThroughBackgroundMocks(
           },
           data: { processingInboundVersion: version, processingStartedAt: now },
         })
-      ).count === 1,
+      ).count === 1
+        ? { conversationId: id, inboundVersion: version, claimedAt: now }
+        : null,
     completeTurn: async (
-      id: string,
-      version: number,
+      lease: ConversationTurnLease,
       expectedControlRevision?: number,
     ) =>
       (
         await f.db.conversation.updateMany({
           where: {
-            id,
-            inboundVersion: version,
-            processingInboundVersion: version,
+            ...turnLeaseWhere(lease),
+            inboundVersion: lease.inboundVersion,
             ...(expectedControlRevision === undefined
               ? {}
               : {
@@ -213,7 +219,7 @@ export async function runAiTurnThroughBackgroundMocks(
                 }),
           },
           data: {
-            lastProcessedVersion: version,
+            lastProcessedVersion: lease.inboundVersion,
             pendingTurnStartedAt: null,
             pendingAiNotBeforeAt: null,
             pendingAiControlRevision: null,
@@ -227,6 +233,7 @@ export async function runAiTurnThroughBackgroundMocks(
       id: string,
       version: number,
       expectedControlRevision: number,
+      lease?: ConversationTurnLease,
     ) =>
       (
         await f.db.conversation.updateMany({
@@ -235,6 +242,9 @@ export async function runAiTurnThroughBackgroundMocks(
             inboundVersion: version,
             lastProcessedVersion: { lt: version },
             pendingTurnStartedAt: { not: null },
+            ...(lease
+              ? turnLeaseWhere(lease)
+              : { processingInboundVersion: null }),
             OR: [
               { controlMode: { not: "AI" } },
               { controlRevision: { not: expectedControlRevision } },
@@ -252,22 +262,22 @@ export async function runAiTurnThroughBackgroundMocks(
           },
         })
       ).count === 1,
-    releaseTurn: async (id: string, version: number) => {
-      await f.db.conversation.updateMany({
-        where: { id, processingInboundVersion: version },
-        data: { processingInboundVersion: null, processingStartedAt: null },
-      });
-    },
-    hasChanged: async (id: string, version: number) => {
-      const row = await f.db.conversation.findUniqueOrThrow({
-        where: { id },
-        select: { inboundVersion: true, processingInboundVersion: true },
-      });
-      return (
-        row.inboundVersion !== version ||
-        row.processingInboundVersion !== version
-      );
-    },
+    releaseTurn: async (lease: ConversationTurnLease) =>
+      (
+        await f.db.conversation.updateMany({
+          where: turnLeaseWhere(lease),
+          data: { processingInboundVersion: null, processingStartedAt: null },
+        })
+      ).count === 1,
+    hasChanged: async (lease: ConversationTurnLease, now?: number) =>
+      !isCurrentTurnLease(
+        await f.db.conversation.findUnique({
+          where: { id: lease.conversationId },
+          select: turnLeaseSelect,
+        }),
+        lease,
+        now,
+      ),
     applyDetectedLanguage: async () => true,
   };
   const processor = new ConversationTurnProcessor({

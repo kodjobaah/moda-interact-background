@@ -1,3 +1,4 @@
+import type { ConversationTurnLease } from "../../../src/services/conversation-turn-lease.js";
 import { afterAll, beforeAll, beforeEach, vi } from "vitest";
 import { createServer, type Server as HttpServer } from "node:http";
 import { LLMock } from "@copilotkit/aimock";
@@ -403,9 +404,11 @@ const run = (
   signal?: AbortSignal,
   logger?: ReturnType<typeof createLogger>,
   preserveRawModelCalls = false,
+  turnLease?: ConversationTurnLease,
 ) => {
   let fixtureStep = 0;
   return executeCommerceHost(c, {
+    ...(turnLease ? { turnLease } : {}),
     // This is the synthetic test provider boundary. Production never invents
     // IDs; raw malformed-provider negatives opt out explicitly.
     model: {
@@ -471,9 +474,11 @@ export const hostFixture = {
   db,
   observations,
   invocationName(toolName: string) {
-    return active.capabilities.find(
-      ({ toolDescriptor }) => toolDescriptor.name === toolName,
-    )?.key ?? toolName;
+    return (
+      active.capabilities.find(
+        ({ toolDescriptor }) => toolDescriptor.name === toolName,
+      )?.key ?? toolName
+    );
   },
   aiMockRoute,
   get environment() {

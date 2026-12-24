@@ -22,8 +22,11 @@ export function registerResponseDeferralCases({
   function expectPending(t: ReturnType<typeof harness>) {
     expect(t.conversation.completeTurn).not.toHaveBeenCalled();
     expect(t.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(t.queue.add).toHaveBeenCalledWith(
       "process-conversation-turn",

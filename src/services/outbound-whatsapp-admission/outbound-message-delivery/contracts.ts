@@ -1,3 +1,4 @@
+import type { ConversationTurnLease } from "../../conversation-turn-lease.js";
 import type {
   WhatsAppSenderIdentity,
   SendTemplateInput,
@@ -64,6 +65,7 @@ export type PreparedTextInput = AdmittedOutbound & {
   recoveryShopHeader?: RecoveryLayoutReceipt;
   expectedControlRevision?: number;
   expectedInboundVersion?: number;
+  turnLease?: ConversationTurnLease;
   productContextUpdate?: CommerceConversationProductContext;
   agentTextReplay?: import("../../conversation-delivery-plan.js").AgentTextReplayIdentity;
 };
@@ -99,6 +101,7 @@ export type FenceProviderInput = {
   recoveryShopHeader?: RecoveryLayoutReceipt;
   expectedControlRevision?: number;
   expectedInboundVersion?: number;
+  turnLease?: ConversationTurnLease;
   executionScope?: "general" | "recovery";
   productContextUpdate?: CommerceConversationProductContext;
   template?: {

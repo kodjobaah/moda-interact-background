@@ -124,6 +124,9 @@ export function registerContextCases(context: ConversationTurnFacadeContext) {
           ],
         }),
       }),
+      expect.objectContaining({
+        lease: expect.objectContaining({ conversationId: "clarification-1" }),
+      }),
     );
     expect(test.admission.sendPreparedText).toHaveBeenCalledTimes(1);
   });

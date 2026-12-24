@@ -65,6 +65,7 @@ export async function sendPreparedConversation(
     replyToProviderMessageId,
     expectedControlRevision,
     expectedInboundVersion,
+    turnLease,
     productContextUpdate,
     deliveryPlan,
     presentationReceipt,
@@ -89,6 +90,7 @@ export async function sendPreparedConversation(
       text,
       expectedControlRevision,
       expectedInboundVersion,
+      turnLease,
       productContextUpdate,
       presentationReceipt,
       prepareRecoveryFooter,
@@ -384,6 +386,7 @@ export async function sendPreparedConversation(
       ? {}
       : { expectedControlRevision }),
     ...(expectedInboundVersion === undefined ? {} : { expectedInboundVersion }),
+    ...(turnLease ? { turnLease } : {}),
   });
   if (fenced.kind === "suppressed") return fenced;
 

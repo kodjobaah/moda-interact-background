@@ -1,4 +1,9 @@
 import {
+  PROCESSING_LEASE_MS,
+  ownsTurnLease,
+  type ConversationTurnLease,
+} from "../services/conversation-turn-lease.js";
+import {
   captureRecoveryIdentityDecision,
   type RecoveryIdentityDecisionReceipt,
 } from "./identity-terminal-presentation.js";
@@ -81,6 +86,7 @@ export type HostDependencies = {
   };
   config?: McpConfiguration;
   signal?: AbortSignal;
+  turnLease?: ConversationTurnLease;
   extractEvidence?: EvidenceExtractor;
   /** Host test fixture only. Production resolves from the trusted Shop on each invocation. */
   resolvedBudgetForTest?: ResolvedLiveBudget;
@@ -254,7 +260,14 @@ async function execute(
       false,
       hostDiagnostic("host.turn_state", "HOST_PROCESSING_LEASE_MISSING"),
     );
-  if (Date.now() - current.processingStartedAt.getTime() >= 120_000)
+  const lease = deps.turnLease ?? {
+    conversationId: current.id,
+    inboundVersion: current.inboundVersion,
+    claimedAt: current.processingStartedAt,
+  };
+  if (lease.conversationId !== current.id || !ownsTurnLease(current, lease))
+    throw processingLeaseReplaced();
+  if (Date.now() - lease.claimedAt.getTime() >= PROCESSING_LEASE_MS)
     throw new CommerceHostError(
       "STALE_TURN",
       false,
@@ -301,7 +314,7 @@ async function execute(
         inboundVersion: current.inboundVersion,
       });
     }
-    assertLiveBudgetFitsLease(budget, current.processingStartedAt);
+    assertLiveBudgetFitsLease(budget, lease.claimedAt);
   } catch (error) {
     if (error instanceof LiveBudgetPolicyError) {
       try {
@@ -517,7 +530,8 @@ async function execute(
             hostDiagnostic("host.turn_state", "HOST_PROCESSING_LEASE_MISSING"),
           ),
         );
-      if (Date.now() - state.processingStartedAt.getTime() >= 120_000)
+      if (!ownsTurnLease(state, lease)) throw retain(processingLeaseReplaced());
+      if (Date.now() - lease.claimedAt.getTime() >= PROCESSING_LEASE_MS)
         throw retain(
           new CommerceHostError(
             "STALE_TURN",
@@ -813,4 +827,12 @@ async function execute(
   } finally {
     await client.close();
   }
+}
+
+function processingLeaseReplaced(): CommerceHostError {
+  return new CommerceHostError(
+    "STALE_TURN",
+    false,
+    hostDiagnostic("host.turn_state", "HOST_PROCESSING_LEASE_REPLACED"),
+  );
 }

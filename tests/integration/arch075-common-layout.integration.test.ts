@@ -1015,7 +1015,11 @@ suite(
             claimStart,
             state.controlRevision,
           ),
-        ).toBe(true);
+        ).toEqual({
+          conversationId: f.conversationId,
+          inboundVersion: state.inboundVersion,
+          claimedAt: claimStart,
+        });
         const claimDeadline = new Date(claimStart.getTime() + 120000);
         const gate = new ModerationTurnGate(service.moderation);
         expect(

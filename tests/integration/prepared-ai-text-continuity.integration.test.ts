@@ -65,7 +65,7 @@ describe("Prepared standalone AI text recovery (disposable PostgreSQL)", () => {
             3,
             claimedAt,
           ),
-        ).toBe(true);
+        ).toEqual({ conversationId, inboundVersion: 3, claimedAt });
         const message = await prisma.conversationMessage.create({
           data: {
             conversationId,

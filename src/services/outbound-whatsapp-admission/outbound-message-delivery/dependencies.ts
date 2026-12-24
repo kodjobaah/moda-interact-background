@@ -1,3 +1,4 @@
+import type { ConversationTurnLease } from "../../conversation-turn-lease.js";
 import type { RecoveryLayoutReceipt } from "../../recovery-multipart/common-layout.js";
 import type { ConversationLogoResolver } from "../../conversation-brand-media.js";
 import type { WrapperReadPort } from "../../conversation-wrappers/contracts.js";
@@ -38,6 +39,7 @@ export interface DeliveryContext {
   failPrepared(
     messageId: string,
     expectedReservation?: import("../outbound-whatsapp-admission.types.js").UntouchedReservationIdentity,
+    turnLease?: ConversationTurnLease,
   ): Promise<void>;
   getProviderAccountId(): Promise<string>;
   prepareUnadmittedContent(

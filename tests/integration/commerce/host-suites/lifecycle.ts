@@ -142,6 +142,42 @@ export function registerLifecycleHostTests() {
       ).rejects.toMatchObject({ code: "CANCELLED" });
     });
 
+    it("refuses an old claim at host entry even when the same inbound has a fresh lease", async () => {
+      const replacedAt = new Date(Date.now() - 120_001);
+      const invoke = vi.fn();
+      await expect(
+        f.run(invoke, f.context, undefined, undefined, false, {
+          conversationId: f.context.conversation.conversationId,
+          inboundVersion: f.context.conversation.version,
+          claimedAt: replacedAt,
+        }),
+      ).rejects.toMatchObject({
+        code: "STALE_TURN",
+        diagnostic: { reasonCode: "HOST_PROCESSING_LEASE_REPLACED" },
+      });
+      expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it("discards a model result when the same inbound version was reclaimed during generation", async () => {
+      const claimedAt = new Date(Date.now() - 2_000);
+      f.state.processingStartedAt = claimedAt;
+      const invoke = vi.fn(async () => {
+        f.state.processingStartedAt = new Date();
+        return f.final();
+      });
+      await expect(
+        f.run(invoke, f.context, undefined, undefined, false, {
+          conversationId: f.context.conversation.conversationId,
+          inboundVersion: f.context.conversation.version,
+          claimedAt,
+        }),
+      ).rejects.toMatchObject({
+        code: "STALE_TURN",
+        diagnostic: { reasonCode: "HOST_PROCESSING_LEASE_REPLACED" },
+      });
+      expect(invoke).toHaveBeenCalledOnce();
+    });
+
     it("does not create a grant for an expired processing lease", async () => {
       f.state.processingStartedAt = new Date(Date.now() - 120001);
       await expect(f.run(vi.fn())).rejects.toMatchObject({

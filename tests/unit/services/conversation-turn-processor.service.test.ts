@@ -85,9 +85,16 @@ function harness(overrides: Partial<any> = {}) {
   logger.child.mockReturnValue(logger);
   const conversation = {
     getTurnState: vi.fn().mockResolvedValue(state()),
-    claimTurn: vi.fn().mockResolvedValue(true),
+    claimTurn: vi.fn(
+      async (
+        conversationId: string,
+        inboundVersion: number,
+        claimedAt: Date,
+      ) => ({ conversationId, inboundVersion, claimedAt }),
+    ),
+
     completeTurn: vi.fn().mockResolvedValue(true),
-    releaseTurn: vi.fn().mockResolvedValue(undefined),
+    releaseTurn: vi.fn().mockResolvedValue(true),
     suppressStaleTurn: vi.fn().mockResolvedValue(true),
     hasChanged: vi.fn().mockResolvedValue(false),
     applyDetectedLanguage: vi.fn().mockResolvedValue(true),
@@ -212,7 +219,7 @@ it("does not persist model language or send when the version/lease is stale", as
   });
   expect(test.conversation.applyDetectedLanguage).not.toHaveBeenCalled();
   expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
-  expect(test.admission.failPrepared).toHaveBeenCalledWith("message-1");
+  expect(test.admission.failPrepared).not.toHaveBeenCalled();
 });
 
 it("re-enqueues a newer inbound before reserving an AGENT outbound", async () => {
@@ -220,7 +227,13 @@ it("re-enqueues a newer inbound before reserving an AGENT outbound", async () =>
   test.conversation.hasChanged.mockResolvedValue(true);
   test.conversation.getTurnState
     .mockResolvedValueOnce(state())
-    .mockResolvedValueOnce(state({ inboundVersion: 4 }));
+    .mockResolvedValueOnce(
+      state({
+        inboundVersion: 4,
+        processingInboundVersion: 3,
+        processingStartedAt: new Date(first.getTime() + 20_000),
+      }),
+    );
 
   await test.processor.process({
     conversationId: "conversation-1",
@@ -230,8 +243,11 @@ it("re-enqueues a newer inbound before reserving an AGENT outbound", async () =>
   expect(test.admission.reserve).not.toHaveBeenCalled();
   expect(test.runAgent).not.toHaveBeenCalled();
   expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-    "conversation-1",
-    3,
+    expect.objectContaining({
+      conversationId: "conversation-1",
+      inboundVersion: 3,
+      claimedAt: expect.any(Date),
+    }),
   );
   expect(test.queue.add).toHaveBeenCalledWith(
     "process-conversation-turn",
@@ -337,7 +353,10 @@ it("does not send a model result after HUMAN takeover and subsequent AI resume",
     observedVersion: 3,
   });
   expect(test.runAgent).toHaveBeenCalledOnce();
-  expect(test.admission.failPrepared).toHaveBeenCalledWith("message-1");
+  expect(test.admission.failPrepared).toHaveBeenCalledWith(
+    "message-1",
+    expect.objectContaining({ claimedAt: expect.any(Date) }),
+  );
   expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
   expect(ownership.checkAutomatedTurn).toHaveBeenNthCalledWith(4, {
     conversationId: "conversation-1",
@@ -372,7 +391,10 @@ it("does not dispatch or replace context when media composition outlives the hos
     observedVersion: 3,
   });
   expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
-  expect(test.admission.failPrepared).toHaveBeenCalledWith("message-1");
+  expect(test.admission.failPrepared).toHaveBeenCalledWith(
+    "message-1",
+    expect.objectContaining({ claimedAt: expect.any(Date) }),
+  );
 });
 
 it("a HUMAN takeover while handback moderation awaits prevents model and provider work", async () => {

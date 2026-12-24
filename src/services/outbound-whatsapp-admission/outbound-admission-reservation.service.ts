@@ -1,10 +1,15 @@
+import { lockTurnLease } from "../conversation-turn-lease.js";
+import { readPersistedConversationPlan } from "../conversation-delivery-plan.js";
 import { isConfirmedInitialNonDelivery } from "../../domain/whatsapp-recipient-failure.js";
 import { isFollowUpRetryBlock } from "../../domain/recovery-follow-up-retry-allowance.js";
 import { isInitialRetryId } from "../../domain/recovery-outreach-identity.js";
 import { checkInitialRetryPermit } from "../recovery-delivery-retry/initial-permit.js";
 import { readRetryFundingLineage } from "../recovery-delivery-retry/funding-lineage.js";
 import { RecoveryCompensationLineageError } from "../recovery-delivery-compensation/types.js";
-import { lockRecoveryContext } from "../recovery-conversation/recovery-conversation.sql.js";
+import {
+  first,
+  lockRecoveryContext,
+} from "../recovery-conversation/recovery-conversation.sql.js";
 import {
   AllowanceHeld,
   currentAllowance,
@@ -127,6 +132,11 @@ export class OutboundAdmissionReservationService {
             : {}),
           expectedInboundVersion: input.observedVersion,
           expectedControlRevision: input.expectedControlRevision,
+          turnLease: {
+            conversationId: input.conversationId,
+            inboundVersion: input.observedVersion,
+            claimedAt: input.claimedAt,
+          },
         };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
@@ -426,11 +436,29 @@ export class OutboundAdmissionReservationService {
     transaction: Transaction,
     input: OutboundAdmissionInput,
   ): Promise<OutboundAdmissionResult> {
+    const lease = input.turnLease;
+    if (lease) {
+      if (
+        lease.conversationId !== input.conversationId ||
+        input.senderType !== "AGENT" ||
+        input.idempotencyKey !==
+          `${input.clarification ? "clarification" : "agent"}:${lease.conversationId}:${lease.inboundVersion}`
+      )
+        return { kind: "suppressed", reason: "conversation-invalid" };
+
+      const shop = await first<{ id: string }>(
+        transaction,
+        `SELECT "id" FROM "commerce"."Shop" WHERE "id"=$1 FOR UPDATE`,
+        input.shopId,
+      );
+      if (!shop || !(await lockTurnLease(transaction, lease)))
+        return { kind: "suppressed", reason: "turn-lease-lost" };
+    }
     const existing = await transaction.usageEvent.findUnique({
       where: { idempotencyKey: input.idempotencyKey },
       select: { sourceId: true },
     });
-    if (existing) return { kind: "suppressed", reason: "duplicate" };
+    if (existing && !lease) return { kind: "suppressed", reason: "duplicate" };
     const historical = await failedRecipientOutreach(
       transaction,
       input.idempotencyKey,
@@ -541,6 +569,16 @@ export class OutboundAdmissionReservationService {
       }
     }
 
+    const reusable = existing
+      ? await this.readReusableTurnReservation(
+          transaction,
+          input,
+          existing.sourceId,
+        )
+      : null;
+    if (existing && !reusable)
+      return { kind: "suppressed", reason: "duplicate" };
+
     const resolved = await this.policy.resolve(
       transaction,
       input,
@@ -552,6 +590,15 @@ export class OutboundAdmissionReservationService {
     if (policy.automatedWhatsappPaused) {
       return { kind: "suppressed", reason: "paused" };
     }
+
+    if (reusable)
+      return {
+        kind: "admitted",
+        shopId: input.shopId,
+        conversationId: input.conversationId,
+        executionScope,
+        ...reusable,
+      };
 
     let allowanceBlockId: string | undefined;
     let isTerminal = false;
@@ -665,6 +712,72 @@ export class OutboundAdmissionReservationService {
       conversationId: input.conversationId,
       terminal: isTerminal,
       executionScope,
+    };
+  }
+
+  /** A reclaimed turn inherits its existing reservation. Only a reply with
+   * no provider permit can be resumed here. Receipt-backed and multipart
+   * preparations keep their existing replay and reconciliation paths. */
+  private async readReusableTurnReservation(
+    tx: Transaction,
+    input: OutboundAdmissionInput,
+    messageId: string | null,
+  ): Promise<{
+    messageId: string;
+    terminal: boolean;
+    replayPreparedReply?: true;
+  } | null> {
+    if (!messageId) return null;
+    const message = await tx.conversationMessage.findFirst({
+      where: {
+        id: messageId,
+        conversationId: input.conversationId,
+        direction: "OUTBOUND",
+        senderType: "AGENT",
+        status: MessageStatus.PENDING,
+        providerDispatchKey: null,
+        providerDispatchAdmittedAt: null,
+        providerDispatchControlRevision: null,
+        providerMessageId: null,
+        providerFailureCode: null,
+        sentAt: null,
+        deliveredAt: null,
+        readAt: null,
+        failedAt: null,
+        deliveryParts: { none: {} },
+        merchantSendCommand: null,
+        recoveryOutreachAttempt: null,
+      },
+      select: { outboundPresentation: true },
+    });
+    if (
+      !message ||
+      readPersistedConversationPlan(message.outboundPresentation)?.agentText
+    )
+      return null;
+    const usage = await tx.usageEvent.findFirst({
+      where: {
+        idempotencyKey: input.idempotencyKey,
+        shopId: input.shopId,
+        metric: UsageMetric.OUTBOUND_AUTOMATED_MESSAGE,
+        quantity: 1,
+        sourceId: messageId,
+        sourceType: {
+          in: ["OUTBOUND_AUTOMATED_MESSAGE", "OUTBOUND_AUTOMATED_TERMINAL"],
+        },
+        correctionOfUsageEventId: null,
+        corrections: { none: {} },
+      },
+      select: { sourceType: true },
+    });
+    if (!usage) return null;
+
+    return {
+      messageId,
+      terminal: usage.sourceType === "OUTBOUND_AUTOMATED_TERMINAL",
+      ...(message.outboundPresentation !== null
+        ? { replayPreparedReply: true }
+        : {}),
     };
   }
 

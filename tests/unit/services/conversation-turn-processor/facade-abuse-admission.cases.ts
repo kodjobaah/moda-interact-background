@@ -38,8 +38,11 @@ export function registerAbuseAdmissionCases(
     });
 
     expect(test.conversation.completeTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.admission.reserve).not.toHaveBeenCalled();
     expect(test.runAgent).not.toHaveBeenCalled();
@@ -60,8 +63,11 @@ export function registerAbuseAdmissionCases(
 
     expect(test.conversation.completeTurn).not.toHaveBeenCalled();
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.queue.add).toHaveBeenCalledWith(
       "process-conversation-turn",
@@ -91,8 +97,11 @@ export function registerAbuseAdmissionCases(
     });
 
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.queue.add).toHaveBeenCalledWith(
       "process-conversation-turn",
@@ -124,8 +133,11 @@ export function registerAbuseAdmissionCases(
     });
 
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.queue.add.mock.calls[0]?.[1]).toEqual({
       conversationId: "conversation-1",

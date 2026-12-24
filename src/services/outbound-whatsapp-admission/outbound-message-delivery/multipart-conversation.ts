@@ -29,6 +29,7 @@ type MultipartInput = {
       | "text"
       | "expectedControlRevision"
       | "expectedInboundVersion"
+      | "turnLease"
       | "productContextUpdate"
       | "presentationReceipt"
       | "prepareRecoveryFooter"
@@ -59,6 +60,7 @@ export async function sendMultipartConversation(
     text,
     expectedControlRevision,
     expectedInboundVersion,
+    turnLease,
     productContextUpdate,
     presentationReceipt,
     prepareRecoveryFooter,
@@ -144,7 +146,8 @@ export async function sendMultipartConversation(
     now: new Date(),
     ...(productContextUpdate ? { productContextUpdate } : {}),
   });
-  await engine.freeze(source);
+  if (turnLease) await engine.freeze(source, turnLease);
+  else await engine.freeze(source);
   const moderationRefusal = await approvePreparedOutbound(ctx, {
     shopId,
     conversationId,
@@ -152,7 +155,11 @@ export async function sendMultipartConversation(
     outboundText: text,
   });
   if (moderationRefusal) return moderationRefusal;
-  const outcome = await engine.continue(messageId);
+  const outcome = turnLease
+    ? await engine.continue(messageId, turnLease)
+    : await engine.continue(messageId);
+  if (outcome === "turn-lease-lost")
+    return suppressed(outcome, outcome, "multipart");
   return outcome === "failed" || outcome === "cancelled"
     ? suppressed(
         "conversation-invalid",
