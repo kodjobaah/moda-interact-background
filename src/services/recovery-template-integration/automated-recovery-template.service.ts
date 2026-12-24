@@ -1,4 +1,8 @@
-import { checkoutImageProduct } from "./checkout-image-product.js";
+import {
+  checkoutImageProduct,
+  checkoutImageRequests,
+} from "./checkout-image-product.js";
+import { LiveBudgetPolicyError } from "../../commerce/live-budget.js";
 import { InitialOutreachAgentContextError } from "../recovery-offers/initial-outreach-agent-context.service.js";
 import {
   customerOutreachLocale,
@@ -649,10 +653,6 @@ export class AutomatedRecoveryTemplateService {
         "NO_OFFER";
       const promotionTarget: RecoveryPromotionTarget = "CHECKOUT";
       let verifiedOffer: TrustedOffer | undefined;
-      let productImageIdentity: {
-        productId: string;
-        variantId: string | null;
-      } | null = null;
       let recoveryPromise: RecoveryOfferPromise = { kind: "NO_OFFER" };
       let admissionToken: CurrentOutreachOfferAdmissionToken | undefined;
       let outreachEvaluation: RecoveryTemplatePreparationInput["outreachEvaluation"];
@@ -680,6 +680,9 @@ export class AutomatedRecoveryTemplateService {
           }
           if (error instanceof InitialOfferEnrichmentError) {
             return await prepareFallback(error.trigger, error.cause);
+          }
+          if (error instanceof LiveBudgetPolicyError) {
+            return await prepareFallback("OUTREACH_BUDGET_EXHAUSTED", error);
           }
           // Pricing and offer revalidation can call MCP outside the agent.
           if (isInitialOutreachMcpFailure(error)) {
@@ -959,23 +962,26 @@ export class AutomatedRecoveryTemplateService {
           };
         }
       }
-      if (promotionTarget === "CHECKOUT") {
-        productImageIdentity = checkoutImageProduct(recovery.lineItems);
-      }
       const mediaAttemptId =
         input.stage === "INITIAL"
           ? input.outreachAttemptId
           : (input.mediaAttemptId ?? input.outreachAttemptId);
-      const productImage: OutreachProductImageRequest | null =
-        !input.textOnly && mediaAttemptId && productImageIdentity
+      const mediaScope =
+        !input.textOnly && mediaAttemptId
           ? {
               shopId: input.shopId,
               checkoutRecoveryId: input.recoveryId,
               outreachAttemptId: mediaAttemptId,
               generation: recovery.generation,
-              productId: productImageIdentity.productId,
-              variantId: productImageIdentity.variantId,
             }
+          : null;
+      const followUpProduct =
+        mediaScope && input.stage === "FOLLOW_UP"
+          ? checkoutImageProduct(recovery.lineItems)
+          : null;
+      const productImage: OutreachProductImageRequest | null =
+        mediaScope && followUpProduct
+          ? { ...mediaScope, ...followUpProduct }
           : null;
       const recipient =
         recovery.outreachAttempts.find(
@@ -1029,6 +1035,14 @@ export class AutomatedRecoveryTemplateService {
             }
           : null,
         ...(verifiedOffer ? { verifiedOffer } : {}),
+        ...(mediaScope && input.stage === "INITIAL"
+          ? {
+              initialProductImages: checkoutImageRequests(
+                recovery.lineItems,
+                mediaScope,
+              ),
+            }
+          : {}),
         productImage,
       };
       const prepared = await this.preparer.prepare(prep);

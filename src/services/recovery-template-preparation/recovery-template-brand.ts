@@ -21,8 +21,8 @@ import { isCheckoutRecoveryWithinLifetime } from "../recovery-lifetime/checkout-
 import { formatCheckoutItemsSummary } from "./recovery-template-items-summary.js";
 
 export class BindingUnavailable extends Error {
-  constructor(readonly reason: TemplateUnavailableReason) {
-    super(reason);
+  constructor(readonly reason: TemplateUnavailableReason, options?: ErrorOptions) {
+    super(reason, options);
     this.name = "BindingUnavailable";
   }
 }
@@ -312,7 +312,14 @@ export class RecoveryVariableResolver {
       }
       return this.readyProductImageUrl;
     }
-    return this.readyMedia(role);
+    try {
+      return await this.readyMedia(role);
+    } catch (error) {
+      if (this.input.stage !== "INITIAL" || error instanceof BindingUnavailable) {
+        throw error;
+      }
+      throw new BindingUnavailable("MEDIA_NOT_READY", { cause: error });
+    }
   }
 
   async resolve(key: SemanticKey): Promise<string> {

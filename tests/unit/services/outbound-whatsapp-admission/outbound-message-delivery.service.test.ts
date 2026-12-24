@@ -239,17 +239,47 @@ const wooScope = {
   OutboundMessageDeliveryService["sendPreparedWooInitialTemplate"]
 >[2];
 
-it.each(["SHOPIFY", "WOOCOMMERCE"])(
-  "sends the approved text variant on the original message after a late image refusal (%s)",
-  async (platform) => {
+it.each(
+  ["SHOPIFY", "WOOCOMMERCE"].flatMap((platform) =>
+    (["text", "name-only", "other-product"] as const).map((fallback) => ({
+      platform,
+      fallback,
+    })),
+  ),
+)(
+  "uses the same message for the $fallback fallback after a late image refusal ($platform)",
+  async ({ platform, fallback }) => {
     const imageHeader = { link: "https://media.example.com/composite.jpg" };
     const product = { productId: "product-1", variantId: null };
+    const fallbackName =
+      fallback === "text" ? "recovery_text" : "recovery_image";
+    const fallbackHeader =
+      fallback === "text"
+        ? undefined
+        : { link: "https://media.example.com/replacement.jpg" };
     const fallbackInput = {
       ...wooTemplate,
-      templateName: "recovery_text",
+      templateName: fallbackName,
+      ...(fallbackHeader ? { imageHeader: fallbackHeader } : {}),
       templateRegistration: {
         ...wooTemplate.templateRegistration,
-        providerTemplateName: "recovery_text",
+        providerTemplateName: fallbackName,
+        ...(fallbackHeader
+          ? {
+              outreachComposite: {
+                image: {
+                  provenance: {
+                    generation: 7,
+                    product:
+                      fallback === "other-product"
+                        ? { ...product, productId: "product-2" }
+                        : product,
+                    logo: null,
+                  },
+                },
+              } as never,
+            }
+          : {}),
       },
     };
     const permit = vi
@@ -281,9 +311,17 @@ it.each(["SHOPIFY", "WOOCOMMERCE"])(
       ...wooTemplate,
       imageHeader,
     });
+    const fallbackModerationInput = prepareAutomatedTemplateInput({
+      ...fallbackInput,
+      templateRegistration: {
+        ...wooTemplate.templateRegistration,
+        providerTemplateName: fallbackName,
+      },
+    });
     const prepareModeration = vi
       .spyOn(moderation, "prepareAutomatedTemplateInput")
-      .mockReturnValueOnce(imageModerationInput);
+      .mockReturnValueOnce(imageModerationInput)
+      .mockReturnValueOnce(fallbackModerationInput);
     const test = harness({
       recoveryFence: { admitFinalSend: permit },
       wooFence: { admitFinalSend: permit },
@@ -306,7 +344,13 @@ it.each(["SHOPIFY", "WOOCOMMERCE"])(
       templateRegistration: {
         ...wooTemplate.templateRegistration,
         outreachComposite: {
-          image: { provenance: { generation: 7, product } },
+          image: {
+            provenance: {
+              generation: 7,
+              product,
+              logo: fallback === "name-only" ? {} : null,
+            },
+          },
         } as never,
       },
       recoveryCreditSourceKey: "fixture-credit",
@@ -342,6 +386,8 @@ it.each(["SHOPIFY", "WOOCOMMERCE"])(
         trigger: "IMAGE_UNAVAILABLE",
         expectedGeneration: 7,
         lateImageProduct: product,
+        excludedImageProducts: fallback === "name-only" ? [] : [product],
+        omitOutreachLogo: true,
       });
       expect(permit).toHaveBeenCalledTimes(2);
       for (const [input] of permit.mock.calls)
@@ -349,8 +395,10 @@ it.each(["SHOPIFY", "WOOCOMMERCE"])(
       expect(test.moderationMock.assessText).toHaveBeenCalledTimes(2);
       expect(test.providerMock.sendWhatsAppTemplate).toHaveBeenCalledOnce();
       const [sent] = test.providerMock.sendWhatsAppTemplate.mock.calls[0]!;
-      expect(sent).toMatchObject({ templateName: "recovery_text" });
-      expect(sent).not.toHaveProperty("imageHeader");
+      expect(sent).toMatchObject({ templateName: fallbackName });
+      if (fallbackHeader)
+        expect(sent).toHaveProperty("imageHeader", fallbackHeader);
+      else expect(sent).not.toHaveProperty("imageHeader");
       expect(test.providerMock.sendWhatsAppText).not.toHaveBeenCalled();
     } finally {
       prepareFallback.mockRestore();

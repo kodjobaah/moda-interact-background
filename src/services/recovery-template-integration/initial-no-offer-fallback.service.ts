@@ -28,7 +28,10 @@ import { templateSendFields } from "./prepared-template-send.js";
 import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbound-provider-failure.service.js";
 
 import { basketContainsOutreachProduct } from "../recovery-product-media/outreach-composite-product.js";
-import { checkoutImageProduct } from "./checkout-image-product.js";
+import {
+  checkoutImageRequests,
+  type CheckoutImageProduct,
+} from "./checkout-image-product.js";
 
 export type InitialFallbackTrigger =
   | "ENRICHMENT_TOO_LARGE"
@@ -68,19 +71,21 @@ export type InitialFallbackResult =
       reason: "REQUIRED_STATE_UNAVAILABLE" | "PROVIDER_OUTCOME_UNCERTAIN";
     }>;
 
+type InitialFallbackInput = Readonly<{
+  shopId: string;
+  recoveryId: string;
+  outreachAttemptId: string;
+  expectedGeneration?: number;
+  expectedBasketFingerprint?: string;
+  lateImageProduct?: CheckoutImageProduct;
+  excludedImageProducts?: readonly CheckoutImageProduct[];
+  omitOutreachLogo?: boolean;
+  outreachEvaluation?: InitialOutreachRenderInput["evaluation"];
+  trigger: InitialFallbackTrigger;
+}>;
+
 export interface InitialNoOfferFallbackPort {
-  prepare(
-    input: Readonly<{
-      shopId: string;
-      recoveryId: string;
-      outreachAttemptId: string;
-      expectedGeneration?: number;
-      expectedBasketFingerprint?: string;
-      lateImageProduct?: Parameters<typeof basketContainsOutreachProduct>[1];
-      outreachEvaluation?: InitialOutreachRenderInput["evaluation"];
-      trigger: InitialFallbackTrigger;
-    }>,
-  ): Promise<InitialFallbackResult>;
+  prepare(input: InitialFallbackInput): Promise<InitialFallbackResult>;
 }
 
 type FallbackDatabase = Pick<
@@ -158,18 +163,7 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
       lifetimeReader ?? new PersistedCheckoutRecoveryLifetimeReader(database);
   }
 
-  async prepare(
-    input: Readonly<{
-      shopId: string;
-      recoveryId: string;
-      outreachAttemptId: string;
-      expectedGeneration?: number;
-      expectedBasketFingerprint?: string;
-      lateImageProduct?: Parameters<typeof basketContainsOutreachProduct>[1];
-      outreachEvaluation?: InitialOutreachRenderInput["evaluation"];
-      trigger: InitialFallbackTrigger;
-    }>,
-  ): Promise<InitialFallbackResult> {
+  async prepare(input: InitialFallbackInput): Promise<InitialFallbackResult> {
     try {
       const [recovery, attempt] = await Promise.all([
         this.database.checkoutRecovery.findUnique({
@@ -300,40 +294,40 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
       const senderWabaId = await this.senderWaba();
       if (!senderWabaId)
         return { kind: "BLOCKED", reason: "MERCHANT_OR_SENDER_MISMATCH" };
-      const textOnly =
-        Boolean(input.lateImageProduct) ||
-        input.trigger === "OUTREACH_BUDGET_EXHAUSTED";
-      const imageProduct =
-        textOnly || input.trigger === "MCP_UNAVAILABLE"
-          ? null
-          : checkoutImageProduct(recovery.lineItems);
+      const initialProductImages = checkoutImageRequests(
+        recovery.lineItems,
+        {
+          shopId: recovery.shopId,
+          checkoutRecoveryId: recovery.id,
+          outreachAttemptId: attempt.id,
+          generation: recovery.generation,
+        },
+        input.excludedImageProducts,
+      );
+      const previous = input.lateImageProduct;
+      const retryIndex = previous
+        ? initialProductImages.findIndex(
+            (item) =>
+              item.productId === previous.productId &&
+              item.variantId === previous.variantId,
+          )
+        : -1;
+      if (retryIndex > 0) {
+        const [retryImage] = initialProductImages.splice(retryIndex, 1);
+        initialProductImages.unshift(retryImage!);
+      }
+      const evaluation = previous ? undefined : input.outreachEvaluation;
       const prepared = await this.preparer.prepare({
         shopId: recovery.shopId,
-        ...(input.outreachEvaluation
-          ? { outreachEvaluation: input.outreachEvaluation }
-          : {}),
+        ...(evaluation ? { outreachEvaluation: evaluation } : {}),
         senderWabaId,
         stage: "INITIAL",
         initialImageFirst: true,
-        ...(!input.outreachEvaluation || textOnly
-          ? {
-              selection: {
-                kind: "CHECKOUT_SNAPSHOT" as const,
-                ...(textOnly && { textOnly: true as const }),
-              },
-            }
+        ...(!evaluation
+          ? { selection: { kind: "CHECKOUT_SNAPSHOT" as const } }
           : {}),
-        ...(imageProduct
-          ? {
-              productImage: {
-                shopId: recovery.shopId,
-                checkoutRecoveryId: recovery.id,
-                outreachAttemptId: attempt.id,
-                generation: recovery.generation,
-                ...imageProduct,
-              },
-            }
-          : {}),
+        initialProductImages,
+        ...(input.omitOutreachLogo ? { omitOutreachLogo: true } : {}),
         promotionTarget: "CHECKOUT",
         offerPresentation: "NO_OFFER",
         conversationLanguageTag: customerOutreachLocale(

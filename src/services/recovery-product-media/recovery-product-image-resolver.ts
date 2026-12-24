@@ -350,6 +350,7 @@ export class RecoveryProductImageResolver {
 
   async prepareForBinding(
     input: OutreachProductImageRequest,
+    parentSignal?: AbortSignal,
   ): Promise<PreparedOutreachProductMedia> {
     const timeoutMs = await readRecoveryImageTimeoutMs();
     const started = this.monotonicNow();
@@ -358,10 +359,13 @@ export class RecoveryProductImageResolver {
     const timeout = new Promise<never>((_resolve, reject) => {
       timeoutReject = reject;
     });
-    const timeoutId = setTimeout(() => {
+    const expire = () => {
       abortController.abort(new PreparationDeadlineExceeded());
       timeoutReject?.(new PreparationDeadlineExceeded());
-    }, timeoutMs);
+    };
+    const timeoutId = setTimeout(expire, timeoutMs);
+    parentSignal?.addEventListener("abort", expire, { once: true });
+    if (parentSignal?.aborted) expire();
     const state: {
       stage: string;
       context?: CurrentMediaContext;
@@ -416,7 +420,6 @@ export class RecoveryProductImageResolver {
         ),
         timeout,
       ]);
-      clearTimeout(timeoutId);
       if (result.result.kind === "READY") {
         report("READY");
         return result;
@@ -424,7 +427,6 @@ export class RecoveryProductImageResolver {
       report("UNAVAILABLE", result.result.reason);
       return result;
     } catch (error) {
-      clearTimeout(timeoutId);
       if (error instanceof PreparationDeadlineExceeded) {
         const result = unavailable("PRODUCT_IMAGE_UNAVAILABLE");
         report("UNAVAILABLE", "PRODUCT_IMAGE_UNAVAILABLE", error, true);
@@ -451,6 +453,9 @@ export class RecoveryProductImageResolver {
         diagnostics: safeErrorChain(error),
       });
       throw error;
+    } finally {
+      clearTimeout(timeoutId);
+      parentSignal?.removeEventListener("abort", expire);
     }
   }
 

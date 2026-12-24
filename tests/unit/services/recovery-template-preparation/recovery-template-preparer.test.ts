@@ -2161,6 +2161,100 @@ const readyLogo: ReadyBrandMedia = {
 };
 
 describe("Independent recovery IMAGE and TEXT assignments", () => {
+  it.each([
+    { platform: "SHOPIFY", lastImageReady: true },
+    { platform: "WOOCOMMERCE", lastImageReady: true },
+    { platform: "SHOPIFY", lastImageReady: false },
+    { platform: "WOOCOMMERCE", lastImageReady: false },
+  ])(
+    "checks every basket image until usable media is found ($platform, image ready: $lastImageReady)",
+    async ({ platform, lastImageReady }) => {
+      const product = formatFixture("INITIAL", "IMAGE", {
+        headerMediaRole: "CHECKOUT_PRODUCT",
+      });
+      const text = formatFixture("INITIAL", "TEXT");
+      const configured = setup([product, text], { platform });
+      const requests = ["product-1", "product-2", "product-3"].map(
+        (productId) => ({
+          shopId: "shop-1",
+          checkoutRecoveryId: "recovery-1",
+          outreachAttemptId: "attempt-1",
+          generation: 1,
+          productId,
+          variantId: null,
+        }),
+      );
+      const imageUrl =
+        "https://assets.moda-cdn.test/outreach-products/product-3.jpg";
+      const prepareForBinding = vi
+        .fn(async (request: (typeof requests)[number]) =>
+          request.productId === "product-3" && lastImageReady
+            ? {
+                result: { kind: "READY", publicImageUrl: imageUrl },
+                validateBeforeBinding: async () => true,
+              }
+            : {
+                result: {
+                  kind: "UNAVAILABLE",
+                  reason: "PRODUCT_IMAGE_UNAVAILABLE",
+                },
+              },
+        )
+        .mockRejectedValueOnce(
+          new Error("First product source did not respond"),
+        );
+      const service = new RecoveryTemplatePreparer(
+        configured.repo,
+        configured.resolveConfiguredSender,
+        configured.resolveMedia,
+        ["assets.moda-cdn.test"],
+        () => now,
+        { warn: vi.fn(), error: vi.fn() },
+        () => ({ prepareForBinding }) as never,
+      );
+
+      const result = await service.prepare(
+        input({
+          selection: { kind: "CHECKOUT_SNAPSHOT" },
+          outreachEvaluation: undefined,
+          initialProductImages: requests,
+        }),
+      );
+
+      expect(
+        prepareForBinding.mock.calls.map(([request]) => request.productId),
+      ).toEqual(["product-1", "product-2", "product-3"]);
+      expect(result).toMatchObject({
+        outcome: "prepared",
+        variantId: lastImageReady ? product.id : text.id,
+        template: {
+          components: expect.arrayContaining([
+            {
+              type: "body",
+              parameters: [
+                { type: "text", text: "Merchant" },
+                { type: "text", text: "1 × Saved item" },
+              ],
+            },
+          ]),
+        },
+      });
+      expect(
+        result.outcome === "prepared" &&
+          result.template.components.find(
+            (component) => component.type === "header",
+          ),
+      ).toEqual(
+        lastImageReady
+          ? {
+              type: "header",
+              parameters: [{ type: "image", image: { link: imageUrl } }],
+            }
+          : undefined,
+      );
+    },
+  );
+
   it("uses a company header for the saved basket when there is no catalogue image", async () => {
     const company = formatFixture("INITIAL", "IMAGE");
     const product = formatFixture("INITIAL", "IMAGE", {
@@ -2188,9 +2282,10 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
     });
   });
 
-  it.each([true, false])(
-    "tries the company header before TEXT on product image failure (logo ready: %s)",
-    async (logoReady) => {
+  it.each(["ready", "missing", "failed"] as const)(
+    "tries the company header before TEXT on product image failure (logo: %s)",
+    async (logo) => {
+      const logoReady = logo === "ready";
       const product = formatFixture("INITIAL", "IMAGE", {
         name: "initial_product_fr",
         language: "fr",
@@ -2204,6 +2299,9 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
         media: logoReady ? readyLogo : null,
         mediaHosts,
       });
+      if (logo === "failed") {
+        configured.resolveMedia.mockRejectedValueOnce(new Error("Logo resolver failed"));
+      }
       const prepareForBinding = vi.fn(async () => ({
         result: { kind: "UNAVAILABLE" as const, reason: "PRODUCT_IMAGE_UNAVAILABLE" as const },
       }));
@@ -2591,13 +2689,13 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
     expect(JSON.stringify(configured.warn.mock.calls)).not.toContain(sourceUrl);
   });
 
-  it("propagates unexpected database/configuration errors instead of silently downgrading", async () => {
+  it("propagates required catalogue errors instead of downgrading the template", async () => {
     const configured = setup([
       formatFixture("INITIAL", "IMAGE"),
       formatFixture("INITIAL", "TEXT"),
     ]);
     const failure = new Error("database unavailable");
-    configured.resolveMedia.mockRejectedValueOnce(failure);
+    configured.readCatalogue.mockRejectedValueOnce(failure);
     await expect(configured.service.prepare(input())).rejects.toBe(failure);
     expect(configured.error).toHaveBeenCalledWith(
       "recovery_template.prepare.failed",
