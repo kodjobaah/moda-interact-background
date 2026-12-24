@@ -20,6 +20,7 @@ import { RecoveryTemplatePreparer } from "../../../../src/services/recovery-temp
 import { templateSendFields } from "../../../../src/services/recovery-template-integration/prepared-template-send.js";
 import { CheckoutRecoveryLifetimePolicyUnavailableError } from "../../../../src/services/recovery-lifetime/checkout-recovery-lifetime.js";
 import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
+import { LiveBudgetPolicyError } from "../../../../src/commerce/live-budget.js";
 import { hostDiagnostic } from "../../../../src/commerce/host-diagnostics.js";
 import { InitialOfferEnrichmentError } from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
 import type {
@@ -1621,6 +1622,39 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
       }),
     );
   });
+
+  it.each(["PLATFORM_DEFAULT_MISSING", "INVALID_BUDGET_VALUE"])(
+    "prepares the neutral reminder when the LIVE budget reports %s",
+    async (reasonCode) => {
+      const f = fixture();
+      f.initialOffers.resolve.mockRejectedValueOnce(
+        new LiveBudgetPolicyError(reasonCode),
+      );
+
+      await expect(
+        f.service.prepare({
+          shopId: "shop-1",
+          recoveryId: "recovery-1",
+          stage: "INITIAL",
+          policy: { ...policy, recoveryOfferMode: "AI_BEST_APPLICABLE" } as never,
+          conversationLanguageTag: null,
+        }),
+      ).resolves.toMatchObject({
+        kind: "prepared",
+        prepared: { purpose: "INITIAL_NO_OFFER" },
+        send: { recoveryPromise: { kind: "NO_OFFER" } },
+      });
+      expect(f.initialFallback.prepare).toHaveBeenCalledOnce();
+      expect(f.initialFallback.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shopId: "shop-1",
+          recoveryId: "recovery-1",
+          outreachAttemptId: "attempt-1",
+          trigger: "OUTREACH_BUDGET_EXHAUSTED",
+        }),
+      );
+    },
+  );
 
   it.each([
     [
