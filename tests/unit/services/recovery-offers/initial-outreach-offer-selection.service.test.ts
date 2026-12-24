@@ -4,8 +4,146 @@ import { CommerceModelInvocationFailure } from "@modainteract/moda-interact-shar
 import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
 import { hostDiagnostic } from "../../../../src/commerce/host-diagnostics.js";
 import { InitialOutreachOfferSelectionService } from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
+import { InitialOutreachAgentContextService } from "../../../../src/services/recovery-offers/initial-outreach-agent-context.service.js";
+import type { runInitialOutreachOfferAgent } from "../../../../src/agents/initial-outreach-offer.agent.js";
 
 describe("InitialOutreachOfferSelectionService", () => {
+  it("resolves current LIVE limits on every attempt after caching the production context builder", async () => {
+    const platform = {
+      id: "platform-budget",
+      scope: "PLATFORM",
+      shopId: null,
+      merchantPricingPlanId: null,
+      budgetSchemaVersion: 1,
+      editVersion: 1,
+      budget: {
+        deadlineMs: 45_000,
+        outputTokens: 512,
+        initialOutreachToolCalls: 16,
+      },
+    };
+    const merchant = {
+      ...platform,
+      id: "shopify-budget",
+      scope: "SHOP",
+      shopId: "shopify-shop",
+      budget: {
+        deadlineMs: 12_000,
+        outputTokens: 180,
+        initialOutreachToolCalls: 6,
+      },
+    };
+    const pricePlan = {
+      ...platform,
+      id: "woo-plan-budget",
+      scope: "PRICE_PLAN",
+      merchantPricingPlanId: "growth-pricing",
+      budget: { outputTokens: 220, initialOutreachToolCalls: 12 },
+    };
+    const findPolicyRows = vi
+      .fn()
+      .mockResolvedValueOnce([platform, merchant])
+      .mockResolvedValueOnce([platform, pricePlan])
+      .mockResolvedValueOnce([
+        platform,
+        {
+          ...merchant,
+          editVersion: 2,
+          budget: {
+            deadlineMs: 18_000,
+            outputTokens: 520,
+            initialOutreachToolCalls: 22,
+          },
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    const transaction = {
+      subscription: {
+        findUnique: vi.fn(
+          async ({ where }: { where: { shopId: string } }) =>
+            where.shopId === "woo-shop"
+              ? {
+                  status: "ACTIVE",
+                  planId: "growth",
+                  plan: { shopifyPlanHandle: "growth" },
+                }
+              : null,
+        ),
+      },
+      merchantPricingPlan: {
+        findUnique: vi.fn(async () => ({ id: "growth-pricing" })),
+      },
+      commerceModelPolicy: { findMany: findPolicyRows },
+    };
+    const db = {
+      $transaction: vi.fn((read: (tx: typeof transaction) => unknown) =>
+        read(transaction),
+      ),
+    };
+    const agent = vi.fn<typeof runInitialOutreachOfferAgent>().mockResolvedValue({
+      kind: "FAILURE",
+      code: "DENIED",
+      reasonCode: "OUTREACH_EVALUATION_DENIED",
+      retryable: false,
+      optionalEnrichmentFailure: "MCP_UNAVAILABLE",
+    });
+    const build = vi
+      .spyOn(InitialOutreachAgentContextService.prototype, "build")
+      .mockImplementation(
+        async ({ shopId }) =>
+          ({
+            shopId,
+            platform: shopId === "woo-shop" ? "WOOCOMMERCE" : "SHOPIFY",
+            basket: { generation: 1 },
+          }) as Awaited<ReturnType<InitialOutreachAgentContextService["build"]>>,
+      );
+    try {
+      const service = new InitialOutreachOfferSelectionService({
+        db: db as never,
+        environment: "TEST",
+        agent,
+        readExecutionPolicy: async () => ({
+          ...RECOVERY_EXECUTION_DEFAULTS,
+          initialOutreachDeadlineMs: 30_000,
+          initialOutreachOutputTokens: 384,
+          initialOutreachMaxToolCalls: 14,
+        }),
+      });
+      const signal = new AbortController().signal;
+      const resolveAttempt = (shopId: string, sequence: number) =>
+        service.resolve({
+          shopId,
+          checkoutRecoveryId: `${shopId}-recovery-${sequence}`,
+          outreachAttemptId: `${shopId}-attempt-${sequence}`,
+          signal,
+        });
+      await resolveAttempt("shopify-shop", 1);
+      await resolveAttempt("woo-shop", 1);
+      await resolveAttempt("shopify-shop", 2);
+
+      expect(
+        agent.mock.calls.map(([, { maxMcpCalls, executionLimits }]) => ({
+          maxMcpCalls,
+          toolCalls: executionLimits?.toolCalls,
+          deadlineMs: executionLimits?.deadlineMs,
+          outputTokens: executionLimits?.outputTokens,
+        })),
+      ).toEqual([
+        { maxMcpCalls: 6, toolCalls: 6, deadlineMs: 12_000, outputTokens: 180 },
+        { maxMcpCalls: 12, toolCalls: 12, deadlineMs: 30_000, outputTokens: 220 },
+        { maxMcpCalls: 14, toolCalls: 14, deadlineMs: 18_000, outputTokens: 384 },
+      ]);
+      await expect(resolveAttempt("woo-shop", 2)).rejects.toMatchObject({
+        name: "LiveBudgetPolicyError",
+        reasonCode: "PLATFORM_DEFAULT_MISSING",
+      });
+      expect(db.$transaction).toHaveBeenCalledTimes(4);
+      expect(agent).toHaveBeenCalledTimes(3);
+    } finally {
+      build.mockRestore();
+    }
+  });
+
   it("hands the failed MCP enrichment to the fallback without more catalogue reads", async () => {
     const failure = {
       kind: "FAILURE",

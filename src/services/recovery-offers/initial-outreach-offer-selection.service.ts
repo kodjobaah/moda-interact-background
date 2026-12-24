@@ -221,6 +221,7 @@ export function productionContextBuilder(
 export class InitialOutreachOfferSelectionService {
   private readonly db: PrismaClient;
   private readonly environment: CommerceEnvironment;
+  private readonly usesLiveBudget: boolean;
   private contextBuilder: ContextBuilder | null;
   private readonly createSelector: NonNullable<
     InitialOutreachOfferSelectionDependencies["createSelector"]
@@ -243,6 +244,9 @@ export class InitialOutreachOfferSelectionService {
     this.createSelector =
       dependencies.createSelector ??
       ((input) => new RecoveryOutreachMcpSelectorService(input));
+    // An injected context supplies isolated fixtures. Caching the production
+    // context builder must not change which budget policy applies.
+    this.usesLiveBudget = dependencies.contextBuilder === undefined;
     this.contextBuilder = dependencies.contextBuilder ?? null;
     this.logger = dependencies.logger ?? logger;
     this.revalidator = dependencies.revalidator ?? null;
@@ -277,7 +281,6 @@ export class InitialOutreachOfferSelectionService {
       AbortSignal.timeout(
         await readDeliveryTimeout("initialOfferSelectionTimeoutMs"),
       );
-    const productionContext = this.contextBuilder === null;
     const contextBuilder = this.getContextBuilder();
     const revalidator = this.getRevalidator();
     const context = await contextBuilder.build({
@@ -287,7 +290,7 @@ export class InitialOutreachOfferSelectionService {
       signal,
     });
     const runtimePolicy = await this.readExecutionPolicy();
-    const platformBudget = productionContext
+    const liveBudget = this.usesLiveBudget
       ? await resolveLiveBudget({
           db: this.db,
           environment: this.environment,
@@ -299,7 +302,7 @@ export class InitialOutreachOfferSelectionService {
       : null;
     const maxMcpCalls = Math.min(
       this.maxMcpCallsOverride ??
-        platformBudget?.initialOutreachToolCalls ??
+        liveBudget?.initialOutreachToolCalls ??
         runtimePolicy.initialOutreachToolCalls ??
         DEFAULT_MAX_MCP_CALLS,
       runtimePolicy.initialOutreachMaxToolCalls,
@@ -313,12 +316,11 @@ export class InitialOutreachOfferSelectionService {
       toolCalls: maxMcpCalls,
       deadlineMs: Math.min(
         runtimePolicy.initialOutreachDeadlineMs,
-        platformBudget?.deadlineMs ?? runtimePolicy.initialOutreachDeadlineMs,
+        liveBudget?.deadlineMs ?? runtimePolicy.initialOutreachDeadlineMs,
       ),
       outputTokens: Math.min(
         runtimePolicy.initialOutreachOutputTokens,
-        platformBudget?.outputTokens ??
-          runtimePolicy.initialOutreachOutputTokens,
+        liveBudget?.outputTokens ?? runtimePolicy.initialOutreachOutputTokens,
       ),
       maxProductDetailReads,
       maxToolResultBytes: runtimePolicy.initialOutreachMaxToolResultBytes,
