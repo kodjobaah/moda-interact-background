@@ -78,7 +78,8 @@ describe("ARCH-036 BACKGROUND-005 downstream Woo coupon code boundaries", () => 
       recipient: "+447000000000",
       policy: {
         recoveryOfferMode: "FIXED",
-        fixedShopifyDiscountId: "discount-test",
+        authorisedDiscountIds: ["discount-test"],
+        fixedDiscountId: null,
         offerSnapshot: {
           singleRedeemCode: code,
           shopifyDiscountNodeId: "woo:coupon:123",

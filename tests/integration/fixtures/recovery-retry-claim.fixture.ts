@@ -8,7 +8,8 @@ import { createInitialOutreachCreditFixture } from "./arch056-initial-outreach-c
 export const policy: RecoveryPolicySnapshot = {
   recoveryDelayMinutes: 15,
   recoveryOfferMode: "NONE",
-  fixedShopifyDiscountId: null,
+  authorisedDiscountIds: [],
+  fixedDiscountId: null,
   followUpEnabled: false,
   followUpDelayMinutes: null,
   source: "MERCHANT",

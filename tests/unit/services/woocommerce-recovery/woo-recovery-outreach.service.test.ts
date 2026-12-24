@@ -51,7 +51,8 @@ const snapshot: WooRecoveryConsentSnapshot = {
 const policy = {
   recoveryDelayMinutes: 30,
   recoveryOfferMode: "NONE",
-  fixedShopifyDiscountId: null,
+  authorisedDiscountIds: [],
+  fixedDiscountId: null,
   offerSnapshot: null,
   followUpEnabled: true,
   followUpDelayMinutes: 15,
@@ -363,51 +364,77 @@ it("holds a queued recovery before offer preparation and resumes after approval"
 
 describe("ARCH-048-BACKGROUND-004 WooRecoveryOutreachService", () => {
   it("holds at the lifetime cap, rechecks after approval, and can retry with purchased funding", async () => {
-    const held = vi.spyOn(approval, "holdForLifetimeDailyCap").mockResolvedValue();
+    const held = vi
+      .spyOn(approval, "holdForLifetimeDailyCap")
+      .mockResolvedValue();
     const f = makeFixture();
     vi.mocked(f.deps.billing.admit)
-      .mockResolvedValueOnce({ kind: "blocked", reason: "daily-lifetime-cap-reached" })
-      .mockResolvedValueOnce({ kind: "blocked", reason: "daily-lifetime-cap-reached" });
+      .mockResolvedValueOnce({
+        kind: "blocked",
+        reason: "daily-lifetime-cap-reached",
+      })
+      .mockResolvedValueOnce({
+        kind: "blocked",
+        reason: "daily-lifetime-cap-reached",
+      });
 
-    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
-      kind: "deferred",
-      reason: "daily-lifetime-cap-reached",
-    });
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject(
+      {
+        kind: "deferred",
+        reason: "daily-lifetime-cap-reached",
+      },
+    );
     expect(held).toHaveBeenCalledOnce();
     expect(f.send).not.toHaveBeenCalled();
 
-    vi.mocked(f.deps.admitInitialOutreach).mockResolvedValueOnce("awaiting-approval");
-    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
-      kind: "suppressed",
-      reason: "awaiting-manual-approval",
-    });
+    vi.mocked(f.deps.admitInitialOutreach).mockResolvedValueOnce(
+      "awaiting-approval",
+    );
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject(
+      {
+        kind: "suppressed",
+        reason: "awaiting-manual-approval",
+      },
+    );
     expect(f.deps.billing.admit).toHaveBeenCalledOnce();
 
-    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
-      kind: "deferred",
-      reason: "daily-lifetime-cap-reached",
-    });
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject(
+      {
+        kind: "deferred",
+        reason: "daily-lifetime-cap-reached",
+      },
+    );
     expect(held).toHaveBeenCalledTimes(2);
     expect(f.send).not.toHaveBeenCalled();
 
-    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({ kind: "sent" });
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject(
+      { kind: "sent" },
+    );
     expect(f.deps.billing.admit).toHaveBeenCalledTimes(3);
     expect(f.send).toHaveBeenCalledOnce();
   });
 
   it("records credit exhaustion and clears the block when credit can be reserved", async () => {
     const f = makeFixture();
-    vi.mocked(f.deps.billing.admit).mockResolvedValueOnce({ kind: "blocked", reason: "capacity-exhausted" });
-
-    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject({
-      kind: "deferred",
+    vi.mocked(f.deps.billing.admit).mockResolvedValueOnce({
+      kind: "blocked",
       reason: "capacity-exhausted",
     });
+
+    await expect(f.service.processInitial("recovery-1")).resolves.toMatchObject(
+      {
+        kind: "deferred",
+        reason: "capacity-exhausted",
+      },
+    );
     expect(f.attempt?.status).toBe("CAPACITY_BLOCKED");
     expect(f.send).not.toHaveBeenCalled();
 
     await f.service.processInitial("recovery-1");
-    expect(f.deps.attempts.setCapacityBlocked).toHaveBeenLastCalledWith("attempt-1", false);
+    expect(f.deps.attempts.setCapacityBlocked).toHaveBeenLastCalledWith(
+      "attempt-1",
+      false,
+    );
     expect(f.send).toHaveBeenCalledTimes(1);
   });
 
@@ -1747,17 +1774,22 @@ describe("late initial preparation refusal", () => {
   it("waits for the same moderation assessment without releasing the prepared credit", async () => {
     const f = makeFixture();
     const retryAt = new Date("2026-12-16T21:23:12.218Z");
-    vi.mocked(f.deps.sender.sendInitial).mockImplementationOnce(async (input) => {
-      const message = {
-        id: "message",
-        conversationId: "conversation",
-        status: "PENDING",
-        sentAt: null,
-      };
-      f.messages.set(input.idempotencyKey, message);
-      f.inspectInitialOutreachAdmission.mockResolvedValue({ kind: "prepared", message });
-      throw new OutboundPreparationRetryError("assessment", retryAt);
-    });
+    vi.mocked(f.deps.sender.sendInitial).mockImplementationOnce(
+      async (input) => {
+        const message = {
+          id: "message",
+          conversationId: "conversation",
+          status: "PENDING",
+          sentAt: null,
+        };
+        f.messages.set(input.idempotencyKey, message);
+        f.inspectInitialOutreachAdmission.mockResolvedValue({
+          kind: "prepared",
+          message,
+        });
+        throw new OutboundPreparationRetryError("assessment", retryAt);
+      },
+    );
 
     await expect(f.service.processInitial("recovery")).resolves.toMatchObject({
       kind: "preparation-deferred",
@@ -1769,12 +1801,16 @@ describe("late initial preparation refusal", () => {
     expect(f.markFailed).not.toHaveBeenCalled();
     expect(f.finalize).not.toHaveBeenCalled();
 
-    vi.mocked(f.deps.billing.revalidateExistingInitialOutreach).mockResolvedValue({
+    vi.mocked(
+      f.deps.billing.revalidateExistingInitialOutreach,
+    ).mockResolvedValue({
       kind: "admitted",
       admission: f.admission,
       reservationId: "credit",
     });
-    await expect(f.service.processInitial("recovery")).resolves.toMatchObject({ kind: "sent" });
+    await expect(f.service.processInitial("recovery")).resolves.toMatchObject({
+      kind: "sent",
+    });
     expect(f.admit).toHaveBeenCalledOnce();
     expect(f.initialCreates).toBe(1);
   });

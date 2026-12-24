@@ -55,7 +55,6 @@ describeWithDatabase(
           data: {
             shopId,
             recoveryOfferMode: "AI_BEST_APPLICABLE",
-            fixedShopifyDiscountId: null,
           },
         });
         await db.checkoutRecovery.create({

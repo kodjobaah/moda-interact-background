@@ -32,7 +32,7 @@ integration("ARCH-047-BACKGROUND-004 tenant-scoped PostgreSQL offers", () => {
       now,
       policy: {
         recoveryOfferMode: "FIXED" as const,
-        fixedShopifyDiscountId: discountId,
+        authorisedDiscountIds: [discountId],
         offerSnapshot: null,
       },
     };

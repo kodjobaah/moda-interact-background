@@ -195,7 +195,8 @@ describe("pending recovery candidate service", () => {
     recoveryPolicyMocks.resolve.mockResolvedValue({
       recoveryDelayMinutes: 45,
       recoveryOfferMode: "NONE",
-      fixedShopifyDiscountId: null,
+      authorisedDiscountIds: [],
+      fixedDiscountId: null,
       followUpEnabled: false,
       followUpDelayMinutes: null,
       source: "MERCHANT",

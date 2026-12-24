@@ -55,7 +55,7 @@ export function request(
     now,
     policy: {
       recoveryOfferMode: "FIXED",
-      fixedShopifyDiscountId: "discount-1",
+      authorisedDiscountIds: ["discount-1"],
       offerSnapshot: null,
     },
     ...override,

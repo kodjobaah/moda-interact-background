@@ -12,7 +12,8 @@ describe("recovery outreach follow-up", () => {
     const policy = {
       recoveryDelayMinutes: 30,
       recoveryOfferMode: "NONE" as const,
-      fixedShopifyDiscountId: null,
+      authorisedDiscountIds: [],
+      fixedDiscountId: null,
       followUpEnabled: true,
       followUpDelayMinutes: 60,
       source: "MERCHANT" as const,
@@ -33,7 +34,7 @@ describe("recovery outreach follow-up", () => {
         recipient: "15551234567",
         initialAttempt: {
           configuredOfferMode: "NONE",
-          fixedShopifyDiscountId: null,
+          fixedDiscountId: null,
           offerSnapshot: null,
         },
       }),
@@ -113,7 +114,8 @@ describe("recovery outreach follow-up", () => {
     const policy = {
       recoveryDelayMinutes: 30,
       recoveryOfferMode: "NONE" as const,
-      fixedShopifyDiscountId: null,
+      authorisedDiscountIds: [],
+      fixedDiscountId: null,
       followUpEnabled: true,
       followUpDelayMinutes: 60,
       source: "MERCHANT" as const,
@@ -126,7 +128,7 @@ describe("recovery outreach follow-up", () => {
         initialAttempt: {
           recipient: "15551234567",
           configuredOfferMode: "FIXED",
-          fixedShopifyDiscountId: "discount-1",
+          fixedDiscountId: "discount-1",
           offerSnapshot: { id: "discount-1", title: "Saved offer" },
         },
       }),
@@ -136,7 +138,7 @@ describe("recovery outreach follow-up", () => {
         create: expect.objectContaining({
           recipient: "15551234567",
           configuredOfferMode: "FIXED",
-          fixedShopifyDiscountId: "discount-1",
+          fixedDiscountId: "discount-1",
           offerSnapshot: { id: "discount-1", title: "Saved offer" },
         }),
       }),
@@ -236,7 +238,7 @@ describe("recovery outreach follow-up", () => {
       recipient: "447700900123",
       initialAttempt: {
         configuredOfferMode: "NONE",
-        fixedShopifyDiscountId: null,
+        fixedDiscountId: null,
         offerSnapshot: null,
       },
     });

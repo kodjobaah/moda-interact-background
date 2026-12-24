@@ -68,7 +68,8 @@ export function registerSchedulingCases(context: CandidateFacadeContext) {
     recoveryPolicyMocks.resolve.mockResolvedValueOnce({
       recoveryDelayMinutes: 1,
       recoveryOfferMode: "NONE",
-      fixedShopifyDiscountId: null,
+      authorisedDiscountIds: [],
+      fixedDiscountId: null,
       followUpEnabled: false,
       followUpDelayMinutes: null,
       source: "MERCHANT",
@@ -266,7 +267,8 @@ export function registerSchedulingCases(context: CandidateFacadeContext) {
     recoveryPolicyMocks.resolve.mockResolvedValueOnce({
       recoveryDelayMinutes: 120,
       recoveryOfferMode: "NONE",
-      fixedShopifyDiscountId: null,
+      authorisedDiscountIds: [],
+      fixedDiscountId: null,
       followUpEnabled: false,
       followUpDelayMinutes: null,
       source: "ADMIN_OVERRIDE",

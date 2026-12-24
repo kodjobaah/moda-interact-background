@@ -233,11 +233,11 @@ export class RecoveryFollowUpPolicyService {
         `
         INSERT INTO "commerce"."RecoveryOutreachAttempt"
           ("id","checkoutRecoveryId","recipient","sequence","trigger","status",
-           "configuredOfferMode","fixedShopifyDiscountId","offerSnapshot","createdAt","updatedAt")
+           "configuredOfferMode","fixedDiscountId","offerSnapshot","createdAt","updatedAt")
         SELECT $2, a."checkoutRecoveryId", a."recipient", 2,
           'NO_RESPONSE_FOLLOW_UP'::"commerce"."RecoveryOutreachTrigger",
           'PENDING'::"commerce"."RecoveryOutreachStatus",
-          a."configuredOfferMode",a."fixedShopifyDiscountId",a."offerSnapshot",
+          a."configuredOfferMode",a."fixedDiscountId",a."offerSnapshot",
           statement_timestamp(),statement_timestamp()
         FROM "commerce"."RecoveryOutreachAttempt" a WHERE a."id"=$3
         ON CONFLICT ("checkoutRecoveryId","sequence") DO NOTHING`,

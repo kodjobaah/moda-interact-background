@@ -121,7 +121,8 @@ export function registerActivityCases(context: CandidateFacadeContext) {
     recoveryPolicyMocks.resolve.mockResolvedValueOnce({
       recoveryDelayMinutes: 120,
       recoveryOfferMode: "NONE",
-      fixedShopifyDiscountId: null,
+      authorisedDiscountIds: [],
+      fixedDiscountId: null,
       followUpEnabled: false,
       followUpDelayMinutes: null,
       source: "ADMIN_OVERRIDE",

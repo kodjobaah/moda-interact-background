@@ -83,7 +83,8 @@ function productionFixture(platform: "SHOPIFY" | "WOOCOMMERCE") {
   };
   const policy = {
     recoveryOfferMode: "NONE" as const,
-    fixedShopifyDiscountId: null,
+    authorisedDiscountIds: [],
+    fixedDiscountId: null,
     offerSnapshot: null,
   };
   const preflight = { reconcile: vi.fn() };
@@ -300,7 +301,8 @@ describe("ARCH066 real production NONE call chain", () => {
         stage: "INITIAL",
         policy: {
           recoveryOfferMode: "NONE",
-          fixedShopifyDiscountId: null,
+          authorisedDiscountIds: [],
+          fixedDiscountId: null,
           offerSnapshot: null,
         } as never,
         conversationLanguageTag: null,

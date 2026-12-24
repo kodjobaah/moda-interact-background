@@ -357,13 +357,9 @@ export class RecoveryOfferResolver {
   }
 }
 
-/** Trust only exact internal discount row IDs already supplied by the effective
- * merchant policy. A Woo 'anchor' ID never supplies a redeem code. */
+/** Only accept exact internal IDs supplied by the effective policy. */
 function authorisedIds(policy: ResolveRecoveryOfferInput["policy"]): string[] {
-  const values =
-    policy.authorisedDiscountIds ??
-    (policy.fixedShopifyDiscountId ? [policy.fixedShopifyDiscountId] : []);
-  const unique = [...new Set(values)];
+  const unique = [...new Set(policy.authorisedDiscountIds)];
   if (
     unique.some(
       (value) =>

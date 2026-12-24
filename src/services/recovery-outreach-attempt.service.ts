@@ -4,9 +4,7 @@ import {
   RecoveryOutreachTrigger,
 } from "@prisma/client";
 import prisma from "../lib/db.js";
-import {
-  CHECKOUT_RECOVERY_DISABLED,
-} from "../domain/initial-preparation-deferral.js";
+import { CHECKOUT_RECOVERY_DISABLED } from "../domain/initial-preparation-deferral.js";
 import type { RecoveryPolicySnapshot } from "./recovery-policy.service.js";
 import {
   originalOutreachTrigger,
@@ -53,7 +51,7 @@ export class RecoveryOutreachAttemptService {
         trigger,
         recipient: input.recipient,
         configuredOfferMode: input.policy.recoveryOfferMode,
-        fixedShopifyDiscountId: input.policy.fixedShopifyDiscountId,
+        fixedDiscountId: input.policy.fixedDiscountId,
         offerSnapshot: input.policy.offerSnapshot
           ? (input.policy.offerSnapshot as Prisma.InputJsonValue)
           : Prisma.JsonNull,
@@ -67,7 +65,7 @@ export class RecoveryOutreachAttemptService {
     recipient: string;
     initialAttempt: {
       configuredOfferMode: RecoveryPolicySnapshot["recoveryOfferMode"];
-      fixedShopifyDiscountId: string | null;
+      fixedDiscountId: string | null;
       offerSnapshot: unknown;
     };
   }) {
@@ -85,7 +83,7 @@ export class RecoveryOutreachAttemptService {
         trigger: RecoveryOutreachTrigger.NO_RESPONSE_FOLLOW_UP,
         recipient: input.recipient,
         configuredOfferMode: input.initialAttempt.configuredOfferMode,
-        fixedShopifyDiscountId: input.initialAttempt.fixedShopifyDiscountId,
+        fixedDiscountId: input.initialAttempt.fixedDiscountId,
         offerSnapshot:
           input.initialAttempt.offerSnapshot === null
             ? Prisma.JsonNull
