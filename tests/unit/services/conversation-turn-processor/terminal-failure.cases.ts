@@ -26,10 +26,14 @@ export function registerTerminalFailureCases(
 
       expect(test.admission.failPrepared).toHaveBeenCalledExactlyOnceWith(
         "message-1",
+        expect.objectContaining({ claimedAt: expect.any(Date) }),
       );
       expect(test.conversation.completeTurn).toHaveBeenCalledExactlyOnceWith(
-        "conversation-1",
-        3,
+        expect.objectContaining({
+          conversationId: "conversation-1",
+          inboundVersion: 3,
+          claimedAt: expect.any(Date),
+        }),
         7,
       );
       expect(
@@ -76,11 +80,15 @@ export function registerTerminalFailureCases(
 
     expect(test.admission.failPrepared).toHaveBeenCalledExactlyOnceWith(
       "message-1",
+      expect.objectContaining({ claimedAt: expect.any(Date) }),
     );
     expect(test.conversation.completeTurn).not.toHaveBeenCalled();
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
   });
@@ -106,8 +114,11 @@ export function registerTerminalFailureCases(
 
     expect(test.conversation.completeTurn).not.toHaveBeenCalled();
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
   });
 
@@ -131,8 +142,11 @@ export function registerTerminalFailureCases(
     });
 
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
     expect(test.logger.warn).not.toHaveBeenCalled();
   });
@@ -152,8 +166,11 @@ export function registerTerminalFailureCases(
     expect(test.admission.failPrepared).not.toHaveBeenCalled();
     expect(test.conversation.completeTurn).not.toHaveBeenCalled();
     expect(test.conversation.releaseTurn).toHaveBeenCalledWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
     );
   });
 
@@ -175,14 +192,18 @@ export function registerTerminalFailureCases(
     });
 
     expect(test.conversation.completeTurn).toHaveBeenCalledExactlyOnceWith(
-      "conversation-1",
-      3,
+      expect.objectContaining({
+        conversationId: "conversation-1",
+        inboundVersion: 3,
+        claimedAt: expect.any(Date),
+      }),
       7,
     );
     expect(test.conversation.suppressStaleTurn).toHaveBeenCalledWith(
       "conversation-1",
       3,
       7,
+      expect.objectContaining({ claimedAt: expect.any(Date) }),
     );
     expect(test.queue.add).toHaveBeenCalledExactlyOnceWith(
       "process-conversation-turn",
@@ -224,13 +245,21 @@ export function registerTerminalFailureCases(
       });
 
       expect(test.conversation.completeTurn).toHaveBeenCalledExactlyOnceWith(
-        "conversation-1",
-        3,
+        expect.objectContaining({
+          conversationId: "conversation-1",
+          inboundVersion: 3,
+          claimedAt: expect.any(Date),
+        }),
         7,
       );
       expect(
         test.conversation.suppressStaleTurn,
-      ).toHaveBeenCalledExactlyOnceWith("conversation-1", 3, 7);
+      ).toHaveBeenCalledExactlyOnceWith(
+        "conversation-1",
+        3,
+        7,
+        expect.objectContaining({ claimedAt: expect.any(Date) }),
+      );
       expect(test.queue.add).not.toHaveBeenCalled();
       expect(test.admission.sendPreparedText).not.toHaveBeenCalled();
     },

@@ -1,3 +1,8 @@
+import {
+  TurnLeaseLostError,
+  type ConversationTurnLease,
+} from "../conversation-turn-lease.js";
+import { suppressed } from "./outbound-message-delivery/delivery-outcome.js";
 import type { RecoveryLayoutReceipt } from "../recovery-multipart/common-layout.js";
 import {
   resolveConversationLogo,
@@ -86,7 +91,7 @@ export class OutboundMessageDeliveryService {
     >,
   ) {}
 
-  private deliveryContext(): DeliveryContext {
+  private deliveryContext(turnLease?: ConversationTurnLease): DeliveryContext {
     return {
       database: this.database,
       provider: this.provider,
@@ -101,10 +106,32 @@ export class OutboundMessageDeliveryService {
       recoveryFooterContext: this.recoveryFooterContext,
       logoResolver: this.logoResolver,
       multipart: this.multipart,
-      failPrepared: (...args) => this.failPrepared(...args),
+      failPrepared: (...args) =>
+        turnLease
+          ? this.failPrepared(args[0], args[1], turnLease)
+          : this.failPrepared(...args),
       getProviderAccountId: () => this.getProviderAccountId(),
-      prepareUnadmittedContent: (...args) =>
-        this.prepareUnadmittedContent(...args),
+      prepareUnadmittedContent: (
+        messageId,
+        content,
+        plan,
+        scope,
+        receipt,
+        header,
+        policy,
+        replay,
+      ) =>
+        this.prepareUnadmittedContent(
+          messageId,
+          content,
+          plan,
+          scope,
+          receipt,
+          header,
+          policy,
+          replay,
+          turnLease,
+        ),
     };
   }
 
@@ -121,7 +148,16 @@ export class OutboundMessageDeliveryService {
   async sendPreparedConversation(
     input: PreparedConversationInput,
   ): Promise<OutboundAdmissionResult> {
-    return sendPreparedConversation(this.deliveryContext(), input);
+    try {
+      return await sendPreparedConversation(
+        this.deliveryContext(input.turnLease),
+        input,
+      );
+    } catch (error) {
+      if (error instanceof TurnLeaseLostError)
+        return suppressed("turn-lease-lost", "turn-lease-lost", "preparation");
+      throw error;
+    }
   }
 
   async sendPreparedTemplate(
@@ -155,8 +191,15 @@ export class OutboundMessageDeliveryService {
   async failPrepared(
     messageId: string,
     expectedReservation?: import("./outbound-whatsapp-admission.types.js").UntouchedReservationIdentity,
+    turnLease?: ConversationTurnLease,
   ): Promise<void> {
-    if (expectedReservation)
+    if (turnLease)
+      await this.providerFailure.failPrepared(
+        messageId,
+        expectedReservation,
+        turnLease,
+      );
+    else if (expectedReservation)
       await this.providerFailure.failPrepared(messageId, expectedReservation);
     else await this.providerFailure.failPrepared(messageId);
   }
@@ -170,6 +213,7 @@ export class OutboundMessageDeliveryService {
     recoveryShopHeader?: RecoveryLayoutReceipt,
     policy?: import("../conversation-brand-media.js").BrandMediaPolicyRef,
     agentTextReplay?: import("../conversation-delivery-plan.js").AgentTextReplayIdentity,
+    turnLease?: ConversationTurnLease,
   ): Promise<boolean> {
     return prepareUnadmittedContent(
       { database: this.database },
@@ -180,7 +224,8 @@ export class OutboundMessageDeliveryService {
       receipt,
       recoveryShopHeader,
       policy,
-      ...(agentTextReplay ? ([agentTextReplay] as const) : []),
+      agentTextReplay,
+      turnLease,
     );
   }
 }

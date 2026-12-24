@@ -86,6 +86,29 @@ describe("final permit refusal compatibility", () => {
     );
   }
 
+  it.each(["general", "recovery"] as const)(
+    "preserves the current lease's outbound when the %s permit rejects the previous lease",
+    async (scope) => {
+      const failPrepared = vi.fn();
+      await expect(
+        resolveFinalPermitRefusal(
+          { failPrepared },
+          "message-1",
+          "turn-lease-lost",
+          scope,
+        ),
+      ).resolves.toMatchObject({
+        kind: "suppressed",
+        reason: "turn-lease-lost",
+        deliveryOutcome: {
+          disposition: "DEFERRED",
+          providerDispatchState: "NOT_DISPATCHED",
+        },
+      });
+      expect(failPrepared).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     "TEMPLATE_REGISTRATION_UNAVAILABLE",
     "TEMPLATE_PROVIDER_STATUS_UNRESOLVED",

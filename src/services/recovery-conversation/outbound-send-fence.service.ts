@@ -1,3 +1,4 @@
+import { lockTurnLease } from "../conversation-turn-lease.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { ProductContextAdmissionError } from "../../commerce/product-context-repository.js";
@@ -114,6 +115,12 @@ export class OutboundSendFenceService {
           );
           if (locked.kind === "suppressed") return locked;
           const { context, now, shop, restriction } = locked;
+          if (
+            input.turnLease &&
+            (input.turnLease.conversationId !== context.id ||
+              !(await lockTurnLease(tx, input.turnLease)))
+          )
+            return { kind: "suppressed", reason: "turn-lease-lost" } as const;
           const human = await lockHumanCommand(tx, input, context, now, logger);
           if (human.kind === "suppressed") return human;
           const { command } = human;

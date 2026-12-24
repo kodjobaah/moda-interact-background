@@ -6,6 +6,7 @@ import {
   type SafeFetcher,
 } from "../../../../src/services/shop-brand-media/contracts.js";
 import type { BrandR2Transport } from "../../../../src/services/shop-brand-media/r2-writer.js";
+import { prepareInitialBasketImage } from "../../../../src/services/recovery-product-media/initial-basket-image.js";
 import {
   RecoveryProductImageResolver,
   type OutreachProductImageRequest,
@@ -166,6 +167,38 @@ function fixture(platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY") {
 }
 
 describe("RecoveryProductImageResolver", () => {
+  it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
+    "produces a composite source for an initial basket candidate on %s",
+    async (platform) => {
+      const f = fixture(platform);
+      f.image.current = await verifyEncodedBrandImage(
+        await sharp({
+          create: { width: 1125, height: 600, channels: 3, background: "#eee" },
+        })
+          .jpeg()
+          .toBuffer(),
+        "image/jpeg",
+      );
+
+      const prepared = await prepareInitialBasketImage(
+        [input],
+        f.resolver,
+        async (_request, product) => product,
+        f.logger,
+      );
+
+      expect(prepared?.result.kind).toBe("READY");
+      expect(prepared?.compositeSource).toMatchObject({
+        platform,
+        checkoutRecoveryId: input.checkoutRecoveryId,
+        outreachAttemptId: input.outreachAttemptId,
+        generation: input.generation,
+        productId: input.productId,
+        variantId: input.variantId,
+      });
+    },
+  );
+
   it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
     "prepares a source-bound derivative for a claimed follow-up on %s",
     async (platform) => {

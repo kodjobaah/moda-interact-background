@@ -404,7 +404,13 @@ beforeEach(() => {
     controlRevision: 0,
     ...h.state,
   }));
-  h.conversation.claimTurn.mockResolvedValue(true);
+  h.conversation.claimTurn.mockImplementation(
+    async (conversationId, inboundVersion, claimedAt) => ({
+      conversationId,
+      inboundVersion,
+      claimedAt,
+    }),
+  );
   h.conversation.hasChanged.mockResolvedValue(false);
   h.conversation.completeTurn.mockImplementation(async () => {
     h.processed = h.version;

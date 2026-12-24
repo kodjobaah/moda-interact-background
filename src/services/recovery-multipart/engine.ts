@@ -1,4 +1,9 @@
 import {
+  lockTurnLease,
+  TurnLeaseLostError,
+  type ConversationTurnLease,
+} from "../conversation-turn-lease.js";
+import {
   moderationAssessmentService,
   type ModerationAssessmentService,
 } from "../conversation-moderation/moderation-assessment.service.js";
@@ -71,7 +76,8 @@ export type ContinueOutcome =
   | "unknown"
   | "failed"
   | "cancelled"
-  | "already-attempted";
+  | "already-attempted"
+  | "turn-lease-lost";
 export type ScheduleContinuation = (messageId: string) => Promise<void>;
 const noSchedule: ScheduleContinuation = async () => {};
 /** One durable logical reservation, one irreversible CAS per physical request.
@@ -98,7 +104,10 @@ export class RecoveryMultipartDeliveryEngine {
 
   /** Trusted producer API only. Existing frozen roots can replay exact bytes,
    * but may never be upgraded from a legacy plan or rewritten to new media. */
-  async freeze(raw: FrozenMultipart): Promise<"created" | "existing"> {
+  async freeze(
+    raw: FrozenMultipart,
+    turnLease?: ConversationTurnLease,
+  ): Promise<"created" | "existing"> {
     const source = requireFrozenMultipart(raw);
     return this.database.$transaction(async (tx) => {
       const context = await lockRecoveryContext(
@@ -115,6 +124,12 @@ export class RecoveryMultipartDeliveryEngine {
           context.inboundVersion !== source.receipt.inboundVersion)
       )
         throw new Error("MULTIPART_OWNER_STALE");
+      if (
+        turnLease &&
+        (turnLease.conversationId !== context.id ||
+          !(await lockTurnLease(tx, turnLease)))
+      )
+        throw new TurnLeaseLostError();
       if (
         Date.parse(source.frozenAt) > this.clock().getTime() ||
         this.clock().getTime() >= Date.parse(source.deadlineAt)
@@ -220,7 +235,10 @@ export class RecoveryMultipartDeliveryEngine {
     });
   }
 
-  async continue(messageId: string): Promise<ContinueOutcome> {
+  async continue(
+    messageId: string,
+    turnLease?: ConversationTurnLease,
+  ): Promise<ContinueOutcome> {
     const root = await first<{ outboundPresentation: unknown }>(
       this.database,
       `SELECT "outboundPresentation" FROM "whatsapp"."ConversationMessage" WHERE "id"=$1`,
@@ -291,6 +309,7 @@ export class RecoveryMultipartDeliveryEngine {
       ...(source.actor === "AGENT"
         ? { expectedInboundVersion: source.receipt.inboundVersion }
         : {}),
+      ...(part.ordinal === 0 && turnLease ? { turnLease } : {}),
       ...(part.ordinal === 0 && source.productContextUpdate
         ? { productContextUpdate: source.productContextUpdate }
         : {}),
@@ -313,6 +332,7 @@ export class RecoveryMultipartDeliveryEngine {
         : {}),
     });
     if (permit.kind !== "admitted") {
+      if (permit.reason === "turn-lease-lost") return permit.reason;
       if (
         permit.reason === "moderation_content_stale" &&
         (await this.moderationMayProgress(source))

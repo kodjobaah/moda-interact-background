@@ -48,11 +48,18 @@ import {
   temporaryShopDenial,
 } from "./conversation-ai-delay/response-deferral.js";
 import type { AgentTurnIdentity } from "./outbound-whatsapp-admission/agent-turn-receipt.js";
+import type { OutboundAdmissionInput } from "./outbound-whatsapp-admission/outbound-whatsapp-admission.types.js";
 import type { PreparedAgentTurnIdentity } from "./outbound-whatsapp-admission/prepared-agent-text.js";
 import { agentTextRecipientDigest } from "./conversation-delivery-plan.js";
 import type { ShopExecutionDenialReason } from "./shop-execution-eligibility.service.js";
 
-export const PROCESSING_LEASE_MS = 120_000;
+import {
+  PROCESSING_LEASE_MS,
+  ownsTurnLease,
+  type ConversationTurnLease,
+} from "./conversation-turn-lease.js";
+
+export { PROCESSING_LEASE_MS } from "./conversation-turn-lease.js";
 
 type RuntimeConfigReader = {
   current(): BackgroundRuntimeConfigSnapshot;
@@ -128,18 +135,9 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
     resumePreparedAgentTurn?: (
       input: PreparedAgentTurnIdentity,
     ) => Promise<OutboundAdmissionResult | null>;
-    reserve: (input: {
-      shopId: string;
-      conversationId: string;
-      idempotencyKey: string;
-      senderType: "AGENT" | "AUTOMATION";
-      content?: string;
-      clarification?: true;
-      continuation?: {
-        expectedControlRevision: number;
-        expectedInboundVersion: number;
-      };
-    }) => Promise<OutboundAdmissionResult>;
+    reserve: (
+      input: OutboundAdmissionInput,
+    ) => Promise<OutboundAdmissionResult>;
     sendPreparedText: (
       input: Admitted & {
         to: string;
@@ -148,6 +146,7 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
         recoveryShopHeader?: RecoveryShopHeaderReceipt;
         expectedControlRevision?: number;
         expectedInboundVersion?: number;
+        turnLease?: ConversationTurnLease;
         productContextUpdate?: CommerceConversationProductContext;
         agentTextReplay?: import("./conversation-delivery-plan.js").AgentTextReplayIdentity;
       },
@@ -166,11 +165,15 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
         recoveryShopHeader?: RecoveryShopHeaderReceipt;
         expectedControlRevision?: number;
         expectedInboundVersion?: number;
+        turnLease?: ConversationTurnLease;
         productContextUpdate?: CommerceConversationProductContext;
         agentTextReplay?: import("./conversation-delivery-plan.js").AgentTextReplayIdentity;
       },
     ) => Promise<OutboundAdmissionResult>;
-    failPrepared: (messageId: string) => Promise<void>;
+    failPrepared: (
+      messageId: string,
+      lease: ConversationTurnLease,
+    ) => Promise<void>;
   };
   ownership?: Pick<
     AiTurnOwnershipService,
@@ -201,7 +204,7 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
   ) => Promise<LoadedConversationTurn<TContext>>;
   runAgent: (
     context: TContext,
-    options?: Readonly<{ deadlineAt: number }>,
+    options: Readonly<{ lease: ConversationTurnLease; deadlineAt?: number }>,
   ) => Promise<TResult>;
   prepareFailureFallback?: (
     input: AiFailureFallbackInput,
@@ -319,14 +322,13 @@ export class ConversationTurnProcessor<TContext, TResult> {
       return;
     }
 
-    if (
-      !(await this.dependencies.conversation.claimTurn(
-        conversationId,
-        observedVersion,
-        now,
-        state.pendingAiControlRevision ?? undefined,
-      ))
-    ) {
+    const lease = await this.dependencies.conversation.claimTurn(
+      conversationId,
+      observedVersion,
+      now,
+      state.pendingAiControlRevision ?? undefined,
+    );
+    if (!lease) {
       const current =
         await this.dependencies.conversation.getTurnState(conversationId);
       if (
@@ -340,6 +342,13 @@ export class ConversationTurnProcessor<TContext, TResult> {
             conversationId,
             observedVersion,
             state.pendingAiControlRevision,
+            state.processingStartedAt && state.processingInboundVersion !== null
+              ? {
+                  conversationId,
+                  inboundVersion: state.processingInboundVersion,
+                  claimedAt: state.processingStartedAt,
+                }
+              : undefined,
           );
         if (!suppressed) {
           const latest =
@@ -362,6 +371,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         await this.enqueue(conversationId, current.inboundVersion);
         return;
       }
+      if (turnStaleReason(current, observedVersion)) return;
       this.logger.debug("whatsapp.turn.claim_deferred", {
         conversationId,
         observedVersion,
@@ -399,32 +409,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
       });
       return result.kind === "allowed";
     };
-    const completeOwnedTurn = async () => {
-      const completed =
-        controlRevision === undefined
-          ? await this.dependencies.conversation.completeTurn(
-              conversationId,
-              observedVersion,
-            )
-          : await this.dependencies.conversation.completeTurn(
-              conversationId,
-              observedVersion,
-              controlRevision,
-            );
-      if (completed) return;
-      if (controlRevision !== undefined) {
-        await this.dependencies.conversation.suppressStaleTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
-      }
-      await this.dependencies.conversation.releaseTurn(
-        conversationId,
-        observedVersion,
-      );
-      const latest =
-        await this.dependencies.conversation.getTurnState(conversationId);
+    const enqueueNewerTurn = async (latest: ConversationTurnState) => {
       if (
         latest.inboundVersion > observedVersion &&
         latest.lastProcessedVersion < latest.inboundVersion &&
@@ -432,6 +417,29 @@ export class ConversationTurnProcessor<TContext, TResult> {
       ) {
         await this.enqueue(conversationId, latest.inboundVersion);
       }
+    };
+    const completeOwnedTurn = async (suppressObsolete = true) => {
+      const completed =
+        controlRevision === undefined
+          ? await this.dependencies.conversation.completeTurn(lease)
+          : await this.dependencies.conversation.completeTurn(
+              lease,
+              controlRevision,
+            );
+      if (completed) return;
+      if (suppressObsolete && controlRevision !== undefined) {
+        await this.dependencies.conversation.suppressStaleTurn(
+          conversationId,
+          observedVersion,
+          controlRevision,
+          lease,
+        );
+      }
+      await this.dependencies.conversation.releaseTurn(lease);
+      if (suppressObsolete)
+        await enqueueNewerTurn(
+          await this.dependencies.conversation.getTurnState(conversationId),
+        );
     };
     let leaseReleasedForDeferral = false;
     const deferOwnedTurn = async (reason: string, requestedDelay?: number) => {
@@ -444,36 +452,16 @@ export class ConversationTurnProcessor<TContext, TResult> {
         reason,
         delayMs: delay,
       });
-      await this.dependencies.conversation.releaseTurn(
-        conversationId,
-        observedVersion,
-      );
-      leaseReleasedForDeferral = true;
+      const released = await this.dependencies.conversation.releaseTurn(lease);
+      leaseReleasedForDeferral = released;
       const latest =
         await this.dependencies.conversation.getTurnState(conversationId);
       if (latest.inboundVersion > observedVersion) {
-        if (
-          latest.lastProcessedVersion < latest.inboundVersion &&
-          latest.pendingTurnStartedAt !== null
-        ) {
-          await this.enqueue(conversationId, latest.inboundVersion);
-        }
+        await enqueueNewerTurn(latest);
         return;
       }
-      if (turnStaleReason(latest, observedVersion)) return;
+      if (!released || turnStaleReason(latest, observedVersion)) return;
       await this.schedule(conversationId, observedVersion, delay, activeJob);
-    };
-    const deferAgentDelivery = async (
-      delivery: OutboundAdmissionResult,
-      multipart: boolean,
-    ): Promise<boolean> => {
-      const disposition = agentResponseRetryDisposition(delivery, multipart);
-      if (disposition === null || delivery.kind !== "suppressed") return false;
-      await deferOwnedTurn(
-        delivery.deliveryOutcome?.reasonCode ?? delivery.reason,
-        disposition === "immediate" ? 0 : undefined,
-      );
-      return true;
     };
     let admission: Admitted | null = null;
     let providerSendAttempted = false;
@@ -481,8 +469,52 @@ export class ConversationTurnProcessor<TContext, TResult> {
     let reservationCleanupSucceeded = false;
     const failPrepared = async (messageId: string) => {
       reservationFailed = true;
-      await this.dependencies.admission.failPrepared(messageId);
+      await this.dependencies.admission.failPrepared(messageId, lease);
       reservationCleanupSucceeded = true;
+    };
+    const stopChangedTurn = async (sendRefused = false) => {
+      const latest =
+        await this.dependencies.conversation.getTurnState(conversationId);
+      if (!ownsTurnLease(latest, lease)) {
+        this.logger.info("whatsapp.turn.lease_lost", {
+          conversationId,
+          observedVersion,
+          latestInboundVersion: latest.inboundVersion,
+        });
+        await enqueueNewerTurn(latest);
+        return;
+      }
+      if (latest.inboundVersion !== observedVersion) {
+        if (
+          admission &&
+          (!providerSendAttempted || sendRefused) &&
+          !reservationFailed
+        )
+          await failPrepared(admission.messageId);
+        await this.dependencies.conversation.releaseTurn(lease);
+        await enqueueNewerTurn(latest);
+        return;
+      }
+      await deferOwnedTurn("processing-lease-expired", 0);
+    };
+    const deferAgentDelivery = async (
+      delivery: OutboundAdmissionResult,
+      multipart: boolean,
+    ): Promise<boolean> => {
+      if (
+        delivery.kind === "suppressed" &&
+        delivery.reason === "turn-lease-lost"
+      ) {
+        await stopChangedTurn(true);
+        return true;
+      }
+      const disposition = agentResponseRetryDisposition(delivery, multipart);
+      if (disposition === null || delivery.kind !== "suppressed") return false;
+      await deferOwnedTurn(
+        delivery.deliveryOutcome?.reasonCode ?? delivery.reason,
+        disposition === "immediate" ? 0 : undefined,
+      );
+      return true;
     };
     const sendPreparedText = async (
       input: Admitted & {
@@ -526,6 +558,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
           ? {}
           : { expectedControlRevision: controlRevision }),
         expectedInboundVersion: observedVersion,
+        turnLease: lease,
       });
     };
 
@@ -534,11 +567,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         this.dependencies.currentRouteActive &&
         !(await this.dependencies.currentRouteActive(conversationId))
       ) {
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
       if (this.dependencies.moderation) {
@@ -548,10 +577,8 @@ export class ConversationTurnProcessor<TContext, TResult> {
           new Date(now.getTime() + PROCESSING_LEASE_MS),
         );
         if (gate === "retry") {
-          await this.dependencies.conversation.releaseTurn(
-            conversationId,
-            observedVersion,
-          );
+          if (!(await this.dependencies.conversation.releaseTurn(lease)))
+            return;
           await this.schedule(
             conversationId,
             observedVersion,
@@ -566,11 +593,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
             observedVersion,
             reason: "current-objective-not-allowed",
           });
-          await this.finishSuppressedTurn(
-            conversationId,
-            observedVersion,
-            controlRevision,
-          );
+          await completeOwnedTurn();
           return;
         }
       }
@@ -590,11 +613,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
       });
 
       if (!(await checkControl("before-agent", loaded.shopId))) {
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
 
@@ -603,11 +622,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
           await deferOwnedTurn(loaded.shopUnavailableReason);
           return;
         }
-        await this.finishInactiveTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn(false);
         this.logger.debug("whatsapp.turn.completed", {
           conversationId,
           observedVersion,
@@ -617,11 +632,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
       }
 
       if (loaded.checkoutRecoveryId !== null && controlRevision === undefined) {
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
 
@@ -644,42 +655,22 @@ export class ConversationTurnProcessor<TContext, TResult> {
           observedVersion,
           reason: abuse.reason,
         });
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
 
       if (
         await this.dependencies.conversation.hasChanged(
-          conversationId,
-          observedVersion,
+          lease,
+          this.now().getTime(),
         )
       ) {
-        await this.dependencies.conversation.releaseTurn(
-          conversationId,
-          observedVersion,
-        );
-        const latest =
-          await this.dependencies.conversation.getTurnState(conversationId);
-        if (
-          latest.inboundVersion > observedVersion &&
-          latest.lastProcessedVersion < latest.inboundVersion &&
-          latest.pendingTurnStartedAt !== null
-        ) {
-          await this.enqueue(conversationId, latest.inboundVersion);
-        }
+        await stopChangedTurn();
         return;
       }
 
       if (!(await checkControl("before-agent", loaded.shopId))) {
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
 
@@ -701,8 +692,13 @@ export class ConversationTurnProcessor<TContext, TResult> {
           senderType: "AGENT",
           content: loaded.clarificationText,
           clarification: true,
+          turnLease: lease,
         });
         if (clarification.kind !== "admitted") {
+          if (clarification.reason === "turn-lease-lost") {
+            await stopChangedTurn();
+            return;
+          }
           if (temporaryAgentReservationRefusal(clarification)) {
             await deferOwnedTurn(clarification.reason);
             return;
@@ -732,11 +728,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         admission = clarification;
         if (!(await checkControl("after-await", loaded.shopId))) {
           await failPrepared(clarification.messageId);
-          await this.finishSuppressedTurn(
-            conversationId,
-            observedVersion,
-            controlRevision,
-          );
+          await completeOwnedTurn();
           return;
         }
         const delivery = await sendPreparedText({
@@ -781,10 +773,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
       });
       const eligibilityDelay = Math.max(0, eligibleAt - eligibilityNow);
       if (eligibilityDelay > 0) {
-        await this.dependencies.conversation.releaseTurn(
-          conversationId,
-          observedVersion,
-        );
+        if (!(await this.dependencies.conversation.releaseTurn(lease))) return;
         await this.schedule(
           conversationId,
           observedVersion,
@@ -799,6 +788,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         conversationId,
         idempotencyKey: `agent:${conversationId}:${observedVersion}`,
         senderType: "AGENT",
+        turnLease: lease,
         ...(loaded.checkoutRecoveryId && controlRevision !== undefined
           ? {
               continuation: {
@@ -809,6 +799,10 @@ export class ConversationTurnProcessor<TContext, TResult> {
           : {}),
       });
       if (reserved.kind !== "admitted") {
+        if (reserved.reason === "turn-lease-lost") {
+          await stopChangedTurn();
+          return;
+        }
         if (temporaryAgentReservationRefusal(reserved)) {
           await deferOwnedTurn(reserved.reason);
           return;
@@ -831,8 +825,8 @@ export class ConversationTurnProcessor<TContext, TResult> {
               this.dependencies.admission.resumePreparedAgentTurn &&
               (await checkControl("before-provider", loaded.shopId)) &&
               !(await this.dependencies.conversation.hasChanged(
-                conversationId,
-                observedVersion,
+                lease,
+                this.now().getTime(),
               ))
             ) {
               providerSendAttempted = true;
@@ -840,7 +834,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
                 await this.dependencies.admission.resumePreparedAgentTurn({
                   ...identity,
                   expectedControlRevision: revision,
-                  claimedAt: now,
+                  claimedAt: lease.claimedAt,
                   checkoutRecoveryId: loaded.checkoutRecoveryId,
                   to: loaded.to,
                 });
@@ -848,6 +842,13 @@ export class ConversationTurnProcessor<TContext, TResult> {
                 await this.dependencies.admission.hasConfirmedAgentTurnReceipt?.(
                   identity,
                 );
+              if (
+                resumed?.kind === "suppressed" &&
+                resumed.reason === "turn-lease-lost"
+              ) {
+                await stopChangedTurn();
+                return;
+              }
               if (
                 !confirmed &&
                 resumed?.kind === "suppressed" &&
@@ -881,14 +882,21 @@ export class ConversationTurnProcessor<TContext, TResult> {
         return;
       }
       admission = reserved;
+      if (reserved.replayPreparedReply) {
+        // Delivery reads the frozen body and presentation from the reserved row.
+        const resumed = await sendPreparedText({
+          ...reserved,
+          to: loaded.to,
+          text: "",
+        });
+        if (!(await deferAgentDelivery(resumed, false)))
+          await completeOwnedTurn();
+        return;
+      }
 
       if (!(await checkControl("after-await", loaded.shopId))) {
         await failPrepared(reserved.messageId);
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
 
@@ -921,8 +929,8 @@ export class ConversationTurnProcessor<TContext, TResult> {
           return {
             kind: "agent",
             result: await (this.dependencies.prepareFailureFallback
-              ? this.dependencies.runAgent(context, { deadlineAt })
-              : this.dependencies.runAgent(context)),
+              ? this.dependencies.runAgent(context, { lease, deadlineAt })
+              : this.dependencies.runAgent(context, { lease })),
           };
         },
         recoverGenerationFailure: async (error) => {
@@ -933,16 +941,9 @@ export class ConversationTurnProcessor<TContext, TResult> {
               AI_FAILURE_MIN_PREPARATION_SEND_MS ||
             !(await checkControl("after-await", loaded.shopId)) ||
             (await this.dependencies.conversation.hasChanged(
-              conversationId,
-              observedVersion,
+              lease,
+              this.now().getTime(),
             ))
-          )
-            return undefined;
-          const owned =
-            await this.dependencies.conversation.getTurnState(conversationId);
-          if (
-            owned.processingInboundVersion !== observedVersion ||
-            owned.processingStartedAt?.getTime() !== now.getTime()
           )
             return undefined;
           this.logger.warn("whatsapp.turn.agent_generation_failed", {
@@ -1024,11 +1025,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
 
       if (!(await checkControl("after-await", loaded.shopId))) {
         await failPrepared(reserved.messageId);
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
 
@@ -1056,41 +1053,24 @@ export class ConversationTurnProcessor<TContext, TResult> {
 
       if (
         await this.dependencies.conversation.hasChanged(
-          conversationId,
-          observedVersion,
+          lease,
+          this.now().getTime(),
         )
       ) {
-        await failPrepared(reserved.messageId);
-        await this.dependencies.conversation.releaseTurn(
-          conversationId,
-          observedVersion,
-        );
-        const latest =
-          await this.dependencies.conversation.getTurnState(conversationId);
-        this.logger.debug("whatsapp.turn.changed_during_processing", {
-          conversationId,
-          observedVersion,
-          latestInboundVersion: latest.inboundVersion,
-        });
-        await this.enqueue(conversationId, latest.inboundVersion);
+        await stopChangedTurn();
         return;
       }
 
       if (!isFallback)
         await this.dependencies.conversation.applyDetectedLanguage({
-          conversationId,
-          version: observedVersion,
+          lease,
           message: loaded.languageMessage,
           detectedLanguageTag: agentResult.detectedLanguageTag,
           detectedLanguageConfidence: agentResult.detectedLanguageConfidence,
         });
       if (!(await checkControl("after-await", loaded.shopId))) {
         await failPrepared(reserved.messageId);
-        await this.finishSuppressedTurn(
-          conversationId,
-          observedVersion,
-          controlRevision,
-        );
+        await completeOwnedTurn();
         return;
       }
 
@@ -1117,12 +1097,15 @@ export class ConversationTurnProcessor<TContext, TResult> {
         conversationId,
         messageId: reserved.messageId,
         generatedResponse: agentResult.replyText,
-        ...(isFallback && result.fallback.basketProduct ? { basketProduct: result.fallback.basketProduct } : {}),
+        ...(isFallback && result.fallback.basketProduct
+          ? { basketProduct: result.fallback.basketProduct }
+          : {}),
         ...(recoveryLanguageFallbackRecipient
           ? { recoveryLanguageFallbackRecipient }
           : {}),
         mediaDeadlineAt: Math.min(
-          now.getTime() + PROCESSING_LEASE_MS -
+          now.getTime() +
+            PROCESSING_LEASE_MS -
             (isFallback ? AI_FAILURE_MIN_PREPARATION_SEND_MS : 0),
           agentResult.commercePresentation?.deadlineAt ?? Infinity,
         ),
@@ -1138,7 +1121,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
       });
       if (agentResult.commercePresentation?.signal?.aborted) {
         await failPrepared(reserved.messageId);
-        await this.finishSuppressedTurn(conversationId, observedVersion);
+        await completeOwnedTurn();
         return;
       }
       if (composed.kind === "refused") {
@@ -1149,7 +1132,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
           reason: composed.reason,
         });
         await failPrepared(reserved.messageId);
-        await this.finishSuppressedTurn(conversationId, observedVersion);
+        await completeOwnedTurn();
         return;
       }
       if (composed.wrapper) {
@@ -1170,23 +1153,16 @@ export class ConversationTurnProcessor<TContext, TResult> {
       // takeover during rendering must not revive this obsolete response.
       if (!(await checkControl("after-await", loaded.shopId))) {
         await failPrepared(reserved.messageId);
-        await this.finishSuppressedTurn(conversationId, observedVersion);
+        await completeOwnedTurn();
         return;
       }
       if (
         await this.dependencies.conversation.hasChanged(
-          conversationId,
-          observedVersion,
+          lease,
+          this.now().getTime(),
         )
       ) {
-        await failPrepared(reserved.messageId);
-        await this.dependencies.conversation.releaseTurn(
-          conversationId,
-          observedVersion,
-        );
-        const latest =
-          await this.dependencies.conversation.getTurnState(conversationId);
-        await this.enqueue(conversationId, latest.inboundVersion);
+        await stopChangedTurn();
         return;
       }
 
@@ -1335,6 +1311,14 @@ export class ConversationTurnProcessor<TContext, TResult> {
       });
     } catch (error) {
       if (error instanceof DelayedError) throw error;
+      if (
+        this.now().getTime() >=
+          lease.claimedAt.getTime() + PROCESSING_LEASE_MS ||
+        (error instanceof CommerceHostError && error.code === "STALE_TURN")
+      ) {
+        await stopChangedTurn();
+        return;
+      }
       this.logger.error("whatsapp.turn.processing_failed", {
         conversationId,
         observedVersion,
@@ -1356,10 +1340,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
                 : String(cleanupError),
             error: cleanupError,
           });
-          await this.dependencies.conversation.releaseTurn(
-            conversationId,
-            observedVersion,
-          );
+          await this.dependencies.conversation.releaseTurn(lease);
           throw new AggregateError(
             [error, cleanupError],
             "AI_TURN_CLEANUP_FAILED",
@@ -1379,10 +1360,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         try {
           await completeOwnedTurn();
         } catch (completionError) {
-          await this.dependencies.conversation.releaseTurn(
-            conversationId,
-            observedVersion,
-          );
+          await this.dependencies.conversation.releaseTurn(lease);
           throw new AggregateError(
             [error, completionError],
             "AI_TURN_TERMINAL_COMPLETION_FAILED",
@@ -1398,10 +1376,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         return;
       }
       if (!leaseReleasedForDeferral) {
-        await this.dependencies.conversation.releaseTurn(
-          conversationId,
-          observedVersion,
-        );
+        await this.dependencies.conversation.releaseTurn(lease);
       }
       throw error;
     }
@@ -1459,71 +1434,6 @@ export class ConversationTurnProcessor<TContext, TResult> {
         error: error,
       });
       throw error;
-    }
-  }
-
-  private async finishSuppressedTurn(
-    conversationId: string,
-    observedVersion: number,
-    expectedControlRevision?: number,
-  ): Promise<void> {
-    const completed =
-      expectedControlRevision === undefined
-        ? await this.dependencies.conversation.completeTurn(
-            conversationId,
-            observedVersion,
-          )
-        : await this.dependencies.conversation.completeTurn(
-            conversationId,
-            observedVersion,
-            expectedControlRevision,
-          );
-    if (completed) return;
-
-    if (expectedControlRevision !== undefined) {
-      await this.dependencies.conversation.suppressStaleTurn(
-        conversationId,
-        observedVersion,
-        expectedControlRevision,
-      );
-    }
-
-    await this.dependencies.conversation.releaseTurn(
-      conversationId,
-      observedVersion,
-    );
-    const latest =
-      await this.dependencies.conversation.getTurnState(conversationId);
-    if (
-      latest.inboundVersion > observedVersion &&
-      latest.lastProcessedVersion < latest.inboundVersion &&
-      latest.pendingTurnStartedAt !== null
-    ) {
-      await this.enqueue(conversationId, latest.inboundVersion);
-    }
-  }
-
-  private async finishInactiveTurn(
-    conversationId: string,
-    observedVersion: number,
-    expectedControlRevision?: number,
-  ): Promise<void> {
-    const completed =
-      expectedControlRevision === undefined
-        ? await this.dependencies.conversation.completeTurn(
-            conversationId,
-            observedVersion,
-          )
-        : await this.dependencies.conversation.completeTurn(
-            conversationId,
-            observedVersion,
-            expectedControlRevision,
-          );
-    if (!completed) {
-      await this.dependencies.conversation.releaseTurn(
-        conversationId,
-        observedVersion,
-      );
     }
   }
 }

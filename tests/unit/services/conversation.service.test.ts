@@ -13,6 +13,8 @@ import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { ConversationLanguageService } from "../../../src/services/conversation-language.service.js";
 import { ConversationService } from "../../../src/services/conversation.service.js";
 
+const claimedAt = new Date();
+
 const {
   prismaMock,
   txConversationUpdate,
@@ -422,8 +424,11 @@ describe("ConversationService language persistence", () => {
 
     await expect(
       service.applyDetectedLanguage({
-        conversationId: "conversation-1",
-        version: 2,
+        lease: {
+          conversationId: "conversation-1",
+          inboundVersion: 2,
+          claimedAt,
+        },
         message: "Je veux modifier cette commande",
         detectedLanguageTag: "fr",
         detectedLanguageConfidence: 0.96,
@@ -434,7 +439,7 @@ describe("ConversationService language persistence", () => {
         id: "conversation-1",
         inboundVersion: 2,
         processingInboundVersion: 2,
-        processingStartedAt: { gt: expect.any(Date) },
+        processingStartedAt: claimedAt,
       },
       data: { languageTag: "fr", languageSource: "DETECTED" },
     });
@@ -469,8 +474,11 @@ describe("ConversationService language persistence", () => {
 
     await expect(
       service.applyDetectedLanguage({
-        conversationId: "conversation-1",
-        version: 2,
+        lease: {
+          conversationId: "conversation-1",
+          inboundVersion: 2,
+          claimedAt,
+        },
         message: "Bonjour, pouvez-vous m'aider avec ma commande ?",
         detectedLanguageTag: "fr",
         detectedLanguageConfidence: 0.8,
@@ -731,9 +739,11 @@ describe("ConversationService turn state", () => {
         lastProcessedVersion: 2,
       },
     );
-    await expect(service.claimTurn("conversation-1", 3, now)).resolves.toBe(
-      true,
-    );
+    await expect(service.claimTurn("conversation-1", 3, now)).resolves.toEqual({
+      conversationId: "conversation-1",
+      inboundVersion: 3,
+      claimedAt: now,
+    });
 
     expect(prismaMock.conversation.updateMany).toHaveBeenCalledWith({
       where: {
@@ -743,7 +753,10 @@ describe("ConversationService turn state", () => {
         pendingTurnStartedAt: { not: null },
         OR: [
           { processingInboundVersion: null },
-          { processingStartedAt: { lt: new Date("2026-09-08T11:58:00.000Z") } },
+          { processingStartedAt: null },
+          {
+            processingStartedAt: { lte: new Date("2026-09-08T11:58:00.000Z") },
+          },
         ],
       },
       data: {
@@ -761,7 +774,11 @@ describe("ConversationService turn state", () => {
 
     await expect(
       new ConversationService().claimTurn("conversation-1", 3, now, 7),
-    ).resolves.toBe(true);
+    ).resolves.toEqual({
+      conversationId: "conversation-1",
+      inboundVersion: 3,
+      claimedAt: now,
+    });
 
     expect(prismaMock.conversation.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -780,7 +797,10 @@ describe("ConversationService turn state", () => {
       .mockResolvedValue({ count: 1 });
 
     await expect(
-      new ConversationService().completeTurn("conversation-1", 3, 7),
+      new ConversationService().completeTurn(
+        { conversationId: "conversation-1", inboundVersion: 3, claimedAt },
+        7,
+      ),
     ).resolves.toBe(true);
 
     expect(prismaMock.conversation.updateMany).toHaveBeenCalledWith(
@@ -905,14 +925,25 @@ describe("ConversationService turn state", () => {
     prismaMock.conversation.updateMany.mockResolvedValue({ count: 1 });
     const service = new ConversationService();
 
-    await expect(service.completeTurn("conversation-1", 4)).resolves.toBe(true);
-    await service.releaseTurn("conversation-1", 5);
+    await expect(
+      service.completeTurn({
+        conversationId: "conversation-1",
+        inboundVersion: 4,
+        claimedAt,
+      }),
+    ).resolves.toBe(true);
+    await service.releaseTurn({
+      conversationId: "conversation-1",
+      inboundVersion: 5,
+      claimedAt,
+    });
 
     expect(prismaMock.conversation.updateMany).toHaveBeenNthCalledWith(1, {
       where: {
         id: "conversation-1",
         inboundVersion: 4,
         processingInboundVersion: 4,
+        processingStartedAt: claimedAt,
       },
       data: {
         lastProcessedVersion: 4,
@@ -925,7 +956,11 @@ describe("ConversationService turn state", () => {
       },
     });
     expect(prismaMock.conversation.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "conversation-1", processingInboundVersion: 5 },
+      where: {
+        id: "conversation-1",
+        processingInboundVersion: 5,
+        processingStartedAt: claimedAt,
+      },
       data: { processingInboundVersion: null, processingStartedAt: null },
     });
   });

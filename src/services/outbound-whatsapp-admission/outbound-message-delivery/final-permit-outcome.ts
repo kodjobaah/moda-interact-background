@@ -22,6 +22,7 @@ function classifyFinalPermitRefusal(
   scope: FinalPermitScope,
 ): RefusalPolicy {
   const recovery = scope === "recovery" || scope === "recovery-initial";
+  if (reason === "turn-lease-lost") return { reason, cleanupPrepared: false };
   if (reason === "already-admitted-or-sent")
     return {
       reason: recovery ? "conversation-invalid" : "duplicate",

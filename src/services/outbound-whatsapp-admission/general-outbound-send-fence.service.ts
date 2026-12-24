@@ -1,4 +1,8 @@
 import {
+  lockTurnLease,
+  type ConversationTurnLease,
+} from "../conversation-turn-lease.js";
+import {
   checkDispatchSender,
   readDispatchSenderSnapshot,
 } from "../recovery-sender-pool/dispatch-sender.js";
@@ -26,6 +30,7 @@ export type GeneralSendPermit =
         | "shop-inactive"
         | "invalid-scope"
         | "local-no-contact"
+        | "turn-lease-lost"
         | "already-admitted-or-sent"
         | "stale-inbound-version";
       sourceReasonCode?: string;
@@ -46,6 +51,7 @@ export class GeneralOutboundSendFenceService {
     recipient: string;
     expectedContent: string;
     expectedInboundVersion?: number;
+    turnLease?: ConversationTurnLease;
     expectedControlRevision?: number;
     deliveryPlan?: ConversationDeliveryPlan;
     presentationReceipt?: ConversationDeliveryReceipt;
@@ -85,6 +91,12 @@ export class GeneralOutboundSendFenceService {
             reason: "invalid-scope",
             sourceReasonCode: "GENERAL_CONVERSATION_SCOPE_INVALID",
           };
+        if (
+          input.turnLease &&
+          (input.turnLease.conversationId !== input.conversationId ||
+            !(await lockTurnLease(tx, input.turnLease)))
+        )
+          return { kind: "suppressed", reason: "turn-lease-lost" };
         if (
           input.expectedInboundVersion !== undefined &&
           conversations[0]!.inboundVersion !== input.expectedInboundVersion

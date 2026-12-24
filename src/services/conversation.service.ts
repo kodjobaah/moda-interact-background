@@ -1,3 +1,10 @@
+import {
+  PROCESSING_LEASE_MS,
+  isCurrentTurnLease,
+  turnLeaseSelect,
+  turnLeaseWhere,
+  type ConversationTurnLease,
+} from "./conversation-turn-lease.js";
 import { persistVerifiedInbound } from "./recovery-sender-pool/inbound-writer.js";
 import {
   lockInboundProviderIdentity,
@@ -320,8 +327,8 @@ export class ConversationService {
     observedVersion: number,
     now: Date,
     expectedControlRevision?: number,
-  ): Promise<boolean> {
-    const staleBefore = new Date(now.getTime() - 120_000);
+  ): Promise<ConversationTurnLease | null> {
+    const staleBefore = new Date(now.getTime() - PROCESSING_LEASE_MS);
     const claimed = await prisma.conversation.updateMany({
       where: {
         id: conversationId,
@@ -337,7 +344,8 @@ export class ConversationService {
             }),
         OR: [
           { processingInboundVersion: null },
-          { processingStartedAt: { lt: staleBefore } },
+          { processingStartedAt: null },
+          { processingStartedAt: { lte: staleBefore } },
         ],
       },
       data: {
@@ -345,19 +353,20 @@ export class ConversationService {
         processingStartedAt: now,
       },
     });
-    return claimed.count === 1;
+    return claimed.count === 1
+      ? { conversationId, inboundVersion: observedVersion, claimedAt: now }
+      : null;
   }
 
   async completeTurn(
-    conversationId: string,
-    observedVersion: number,
+    lease: ConversationTurnLease,
     expectedControlRevision?: number,
   ): Promise<boolean> {
+    const observedVersion = lease.inboundVersion;
     const completed = await prisma.conversation.updateMany({
       where: {
-        id: conversationId,
+        ...turnLeaseWhere(lease),
         inboundVersion: observedVersion,
-        processingInboundVersion: observedVersion,
         ...(expectedControlRevision === undefined
           ? {}
           : {
@@ -383,13 +392,16 @@ export class ConversationService {
     conversationId: string,
     observedVersion: number,
     expectedControlRevision: number,
+    lease?: ConversationTurnLease,
   ): Promise<boolean> {
+    if (lease && lease.conversationId !== conversationId) return false;
     const suppressed = await prisma.conversation.updateMany({
       where: {
         id: conversationId,
         inboundVersion: observedVersion,
         lastProcessedVersion: { lt: observedVersion },
         pendingTurnStartedAt: { not: null },
+        ...(lease ? turnLeaseWhere(lease) : { processingInboundVersion: null }),
         OR: [
           { controlMode: { not: "AI" } },
           { controlRevision: { not: expectedControlRevision } },
@@ -409,20 +421,15 @@ export class ConversationService {
     return suppressed.count === 1;
   }
 
-  async releaseTurn(
-    conversationId: string,
-    observedVersion: number,
-  ): Promise<void> {
-    await prisma.conversation.updateMany({
-      where: {
-        id: conversationId,
-        processingInboundVersion: observedVersion,
-      },
+  async releaseTurn(lease: ConversationTurnLease): Promise<boolean> {
+    const released = await prisma.conversation.updateMany({
+      where: turnLeaseWhere(lease),
       data: {
         processingInboundVersion: null,
         processingStartedAt: null,
       },
     });
+    return released.count === 1;
   }
 
   /**
@@ -533,45 +540,29 @@ export class ConversationService {
     };
   }
 
-  /**
-   * Used after an LLM call to determine whether a
-   * newer customer message arrived while the agent
-   * was processing.
-   */
-  async hasChanged(conversationId: string, version: number): Promise<boolean> {
-    const conversation = await prisma.conversation.findUniqueOrThrow({
-      where: {
-        id: conversationId,
-      },
-
-      select: {
-        inboundVersion: true,
-        processingInboundVersion: true,
-        processingStartedAt: true,
-      },
+  async hasChanged(
+    lease: ConversationTurnLease,
+    now = Date.now(),
+  ): Promise<boolean> {
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: lease.conversationId },
+      select: turnLeaseSelect,
     });
-
-    return (
-      conversation.inboundVersion !== version ||
-      conversation.processingInboundVersion !== version ||
-      !conversation.processingStartedAt ||
-      Date.now() - conversation.processingStartedAt.getTime() >= 120_000
-    );
+    return !isCurrentTurnLease(conversation, lease, now);
   }
 
   async applyDetectedLanguage({
-    conversationId,
-    version,
+    lease,
     message,
     detectedLanguageTag,
     detectedLanguageConfidence,
   }: {
-    conversationId: string;
-    version: number;
+    lease: ConversationTurnLease;
     message: string;
     detectedLanguageTag: string | null;
     detectedLanguageConfidence: number | null;
   }): Promise<boolean> {
+    const { conversationId, inboundVersion: version } = lease;
     const conversation = await prisma.conversation.findUniqueOrThrow({
       where: { id: conversationId },
       select: {
@@ -625,12 +616,12 @@ export class ConversationService {
       return false;
     }
 
+    if (Date.now() >= lease.claimedAt.getTime() + PROCESSING_LEASE_MS)
+      return false;
     const updated = await prisma.conversation.updateMany({
       where: {
-        id: conversationId,
+        ...turnLeaseWhere(lease),
         inboundVersion: version,
-        processingInboundVersion: version,
-        processingStartedAt: { gt: new Date(Date.now() - 120_000) },
       },
       data: {
         languageTag: language.languageTag,

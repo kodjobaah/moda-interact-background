@@ -1,3 +1,7 @@
+import {
+  lockTurnLease,
+  type ConversationTurnLease,
+} from "../conversation-turn-lease.js";
 import { initialOutreachDiagnostic } from "../recovery-delivery-retry/error-diagnostic.js";
 import {
   resumeScheduledFollowUpFunding,
@@ -63,6 +67,7 @@ type ContinuationInput = {
   conversationId: string;
   expectedControlRevision: number;
   expectedInboundVersion: number;
+  turnLease?: ConversationTurnLease;
 };
 type Billing = Pick<
   RecoveryBillingService,
@@ -261,6 +266,7 @@ export class RecoveryAllowanceService {
         context.revision !== input.expectedControlRevision ||
         context.inboundVersion !== input.expectedInboundVersion ||
         terminalRecovery(context.recoveryStatus) ||
+        (input.turnLease && !(await lockTurnLease(tx, input.turnLease))) ||
         !(await hasCurrentContinuation(
           tx,
           context.id,
@@ -337,6 +343,7 @@ export class RecoveryAllowanceService {
         context.revision !== input.expectedControlRevision ||
         context.inboundVersion !== input.expectedInboundVersion ||
         terminalRecovery(context.recoveryStatus) ||
+        (input.turnLease && !(await lockTurnLease(tx, input.turnLease))) ||
         !(await hasCurrentContinuation(
           tx,
           context.id,

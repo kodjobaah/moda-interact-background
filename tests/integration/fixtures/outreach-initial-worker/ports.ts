@@ -80,13 +80,43 @@ export function installInitialWorkerPorts(input: {
       expect(request.shopId).toBe(f.shop.id);
       expect(request.stage).toBe("INITIAL");
       expect(request.outreachEvaluation).toMatchObject({ kind: "ready", shopId: f.shop.id, runId: f.attempt.id, offerDecision: { kind: "NO_VERIFIED_OFFER" } });
-      expect(request.productImage).toMatchObject({ shopId: f.shop.id, checkoutRecoveryId: f.recovery.id, outreachAttemptId: f.attempt.id, generation: f.recovery.generation, productId: f.lineItems[0]!.productId, variantId: f.lineItems[0]!.variantId });
-      if (!request.productImage) throw new Error("Worker did not select a checkout product");
+      const [candidate] = request.initialProductImages ?? [];
+      if (!candidate)
+        throw new Error("Worker did not supply a basket image candidate");
+      expect(request.initialProductImages).toEqual([
+        {
+          shopId: f.shop.id,
+          checkoutRecoveryId: f.recovery.id,
+          outreachAttemptId: f.attempt.id,
+          generation: f.recovery.generation,
+          productId: f.lineItems[0]!.productId,
+          variantId: f.lineItems[0]!.variantId,
+        },
+      ]);
       await expectCredits(db, f.shop.id, 0, 0);
-      const media = await createMediaFixture(db, { ...request.productImage, stage: "INITIAL" }, fault);
+      const media = await createMediaFixture(
+        db,
+        { ...candidate, stage: "INITIAL" },
+        fault,
+      );
+      const resolveProduct = vi.spyOn(media.resolver, "prepareForBinding");
       if (input.logo) await media.addLogo(f.shop.domain);
-      const preparer = new RecoveryTemplatePreparer(new PrismaRecoveryTemplateRepository(db), async () => h.accountId, async () => null, [new URL(publicOrigin).hostname], () => new Date(), media.logger, () => media.resolver, ref => db.$transaction(tx => currentCommonReferenceMatches(tx, ref)), media.prepare);
+      const preparer = new RecoveryTemplatePreparer(
+        new PrismaRecoveryTemplateRepository(db),
+        async () => h.accountId,
+        async () => null,
+        [new URL(publicOrigin).hostname],
+        () => new Date(),
+        media.logger,
+        () => media.resolver,
+        (ref) => db.$transaction((tx) => currentCommonReferenceMatches(tx, ref)),
+        media.prepare,
+      );
       const result = await preparer.prepare(request);
+      expect(resolveProduct).toHaveBeenCalledExactlyOnceWith(
+        { ...candidate, stage: "INITIAL" },
+        expect.any(AbortSignal),
+      );
       if (result.outcome !== "prepared") throw new Error(`Initial worker template refused: ${result.reason}`);
       expect(result.purpose).toBe("INITIAL_NO_OFFER");
       if (fault === "none") {
@@ -96,7 +126,12 @@ export function installInitialWorkerPorts(input: {
         expect(media.compositeKeys.size).toBe(1);
       } else {
         expect(result.outreachComposite).toBeUndefined();
-        expect(media.logger.warn).toHaveBeenCalledWith("recovery.outreach.composite_omitted", expect.objectContaining({ reason: "PRODUCT_IMAGE_UNAVAILABLE" }));
+        if (fault === "missing-product") {
+          expect(media.logger.warn).toHaveBeenCalledWith(
+            "recovery_product_media.unavailable",
+            expect.objectContaining({ reasonCode: "PRODUCT_IMAGE_UNAVAILABLE" }),
+          );
+        }
         expect(media.compositeKeys.size).toBe(0);
       }
       preparations.push(result);

@@ -2221,9 +2221,9 @@ describe("Independent recovery IMAGE and TEXT assignments", () => {
         }),
       );
 
-      expect(
-        prepareForBinding.mock.calls.map(([request]) => request.productId),
-      ).toEqual(["product-1", "product-2", "product-3"]);
+      expect(prepareForBinding.mock.calls.map(([request]) => request)).toEqual(
+        requests.map((request) => ({ ...request, stage: "INITIAL" })),
+      );
       expect(result).toMatchObject({
         outcome: "prepared",
         variantId: lastImageReady ? product.id : text.id,

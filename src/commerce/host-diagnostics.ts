@@ -220,6 +220,10 @@ const explanations = {
     message: "The conversation has no active processing lease.",
     action: "Inspect the conversation processing lifecycle.",
   },
+  HOST_PROCESSING_LEASE_REPLACED: {
+    message: "Another processing attempt now owns this conversation turn.",
+    action: "Allow the current attempt to finish the pending turn.",
+  },
   HOST_PROCESSING_LEASE_EXPIRED: {
     message: "The conversation's processing lease has expired.",
     action: "Inspect the processing lease duration and worker delay.",
@@ -283,8 +287,10 @@ const explanations = {
       "Inspect the correlated commerce.turn.failed event and runner diagnostic.",
   },
   HOST_UNSAFE_MODEL_REPLY: {
-    message: "The generated Commerce reply included internal processing content.",
-    action: "Check the response formatting and reasoning separation for the model.",
+    message:
+      "The generated Commerce reply included internal processing content.",
+    action:
+      "Check the response formatting and reasoning separation for the model.",
   },
   HOST_CANCELLED: {
     message: "The Commerce host operation was cancelled by its caller.",

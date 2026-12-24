@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { TERMINAL_MESSAGE } from "../../../../src/services/outbound-whatsapp-admission/outbound-message-delivery.service.js";
 import {
@@ -8,6 +8,90 @@ import {
 } from "./outbound-admission.test-support.js";
 
 describe("OutboundAdmissionReservationService", () => {
+  it.each([
+    {
+      worker: "former owner",
+      providerPermit: false,
+      expected: "turn-lease-lost",
+    },
+    { worker: "current owner", providerPermit: false, expected: "admitted" },
+    { worker: "current owner", providerPermit: true, expected: "duplicate" },
+  ])(
+    "handles $worker with provider permit=$providerPermit",
+    async ({ worker, providerPermit, expected }) => {
+      const test = admissionHarness();
+      const claimedAt = new Date();
+      const query = test.database.$queryRawUnsafe.getMockImplementation()!;
+      test.database.$queryRawUnsafe.mockImplementation(
+        async (statement, ...args) =>
+          statement.includes(
+            'SELECT "inboundVersion", "processingInboundVersion", "processingStartedAt"',
+          )
+            ? [
+                {
+                  inboundVersion: 3,
+                  processingInboundVersion: 3,
+                  processingStartedAt: claimedAt,
+                },
+              ]
+            : query(statement, ...args),
+      );
+      test.transaction.usageEvent.findUnique.mockResolvedValue({
+        sourceId: "existing-reply",
+      });
+      const findMessage = vi
+        .fn()
+        .mockResolvedValue(
+          providerPermit ? null : { outboundPresentation: null },
+        );
+      Object.assign(test.transaction.conversationMessage, {
+        findFirst: findMessage,
+      });
+      Object.assign(test.transaction.usageEvent, {
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({ sourceType: "OUTBOUND_AUTOMATED_MESSAGE" }),
+      });
+
+      const result = await test.reservation.reserve({
+        ...baseAdmissionInput,
+        senderType: "AGENT",
+        idempotencyKey: "agent:conversation-1:3",
+        turnLease: {
+          conversationId: "conversation-1",
+          inboundVersion: 3,
+          claimedAt:
+            worker === "current owner"
+              ? claimedAt
+              : new Date(claimedAt.getTime() - 120_001),
+        },
+      });
+      if (expected === "admitted")
+        expect(result).toMatchObject({
+          kind: "admitted",
+          messageId: "existing-reply",
+        });
+      else
+        expect(result).toMatchObject({ kind: "suppressed", reason: expected });
+      if (worker === "former owner") expect(findMessage).not.toHaveBeenCalled();
+      else
+        expect(findMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              conversationId: "conversation-1",
+              providerDispatchKey: null,
+              providerDispatchAdmittedAt: null,
+              deliveryParts: { none: {} },
+            }),
+          }),
+        );
+      expect(
+        test.transaction.conversationMessage.create,
+      ).not.toHaveBeenCalled();
+      expect(test.transaction.usageEvent.create).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects an incomplete admission identity", async () => {
     const test = admissionHarness();
 
@@ -71,7 +155,9 @@ describe("OutboundAdmissionReservationService", () => {
       test.transaction.recoveryOutreachAttempt.findFirst,
     ).toHaveBeenCalledTimes(2);
     expect(test.transaction.usageEvent.findUnique).toHaveBeenCalledTimes(2);
-    expect(test.transaction.conversationMessage.create).toHaveBeenCalledTimes(1);
+    expect(test.transaction.conversationMessage.create).toHaveBeenCalledTimes(
+      1,
+    );
     expect(test.transaction.usageEvent.create).toHaveBeenCalledTimes(1);
     expect(test.providerMock.sendWhatsAppTemplate).not.toHaveBeenCalled();
   });

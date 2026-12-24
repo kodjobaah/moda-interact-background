@@ -40,8 +40,10 @@ export async function prepareInitialBasketImage<Result>(
       Math.floor(remainingMs / (requests.length - index)),
     );
     const signal = AbortSignal.timeout(timeShare);
+    // The resolver only returns a verified composite source for a scoped stage.
+    const initialRequest = { ...request, stage: "INITIAL" } as const;
     const product = await resolver
-      .prepareForBinding(request, signal)
+      .prepareForBinding(initialRequest, signal)
       .catch((error: unknown) => {
         logger.warn("recovery.outreach.basket_image_lookup_failed", {
           shopId: request.shopId,
@@ -53,7 +55,7 @@ export async function prepareInitialBasketImage<Result>(
         return null;
       });
     if (product?.result.kind !== "READY" || signal.aborted) continue;
-    const result = await bind(request, product, signal);
+    const result = await bind(initialRequest, product, signal);
     if (result !== null) return result;
   }
   return null;

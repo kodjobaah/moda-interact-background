@@ -130,6 +130,7 @@ export async function fenceProviderSend(
       ...(input.expectedInboundVersion === undefined
         ? {}
         : { expectedInboundVersion: input.expectedInboundVersion }),
+      ...(input.turnLease ? { turnLease: input.turnLease } : {}),
     });
     if (permit.kind === "admitted")
       return { kind: "sender", sender: permit.sender };
@@ -246,6 +247,7 @@ export async function fenceProviderSend(
       ...(input.expectedInboundVersion === undefined
         ? {}
         : { expectedInboundVersion: input.expectedInboundVersion }),
+      ...(input.turnLease ? { turnLease: input.turnLease } : {}),
       messageId: input.messageId,
       recipient: input.to,
       now: new Date(),

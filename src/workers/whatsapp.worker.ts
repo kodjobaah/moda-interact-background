@@ -101,12 +101,12 @@ const conversationTurnProcessor = new ConversationTurnProcessor<
   admission: outboundWhatsAppAdmissionService,
   abuseAdmission: inboundWhatsAppAbuseAdmissionService,
   loadTurn: loadConversationTurn,
-  runAgent: (context, options) =>
-    options
-      ? withGenerationBudget(options.deadlineAt, (signal) =>
-          runCommerceAgent(context, { signal }),
-        )
-      : runCommerceAgent(context),
+  runAgent: (context, { lease, deadlineAt }) =>
+    deadlineAt === undefined
+      ? runCommerceAgent(context, { turnLease: lease })
+      : withGenerationBudget(deadlineAt, (signal) =>
+          runCommerceAgent(context, { signal, turnLease: lease }),
+        ),
   prepareFailureFallback: (input) =>
     new AiFailureFallbackService().prepare(input),
   aiWrapper: new ConversationWrapperService({

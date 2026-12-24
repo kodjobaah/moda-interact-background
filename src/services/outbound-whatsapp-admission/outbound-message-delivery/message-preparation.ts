@@ -1,4 +1,9 @@
 import {
+  lockTurnLease,
+  TurnLeaseLostError,
+  type ConversationTurnLease,
+} from "../../conversation-turn-lease.js";
+import {
   freezeCommonText,
   freezeAgentText,
   type AgentTextReplayIdentity,
@@ -131,6 +136,7 @@ export async function prepareUnadmittedContent(
   recoveryShopHeader?: RecoveryLayoutReceipt,
   policy?: import("../../conversation-brand-media.js").BrandMediaPolicyRef,
   agentTextReplay?: AgentTextReplayIdentity,
+  turnLease?: ConversationTurnLease,
 ): Promise<boolean> {
   if (
     plan?.kind === "BRAND_IMAGE" &&
@@ -147,8 +153,21 @@ export async function prepareUnadmittedContent(
       }))
   )
     return false;
-  if (plan)
+  if (plan || turnLease)
     return ctx.database.$transaction(async (tx) => {
+      if (
+        turnLease &&
+        (scope?.conversationId !== turnLease.conversationId ||
+          !(await lockTurnLease(tx, turnLease)))
+      )
+        throw new TurnLeaseLostError();
+      if (!plan)
+        return writePlainContent(
+          tx,
+          messageId,
+          content,
+          turnLease?.conversationId,
+        );
       const rows = await tx.$queryRawUnsafe<
         {
           content: string;
@@ -246,11 +265,21 @@ export async function prepareUnadmittedContent(
       });
       return true;
     });
+  return writePlainContent(ctx.database, messageId, content);
+}
+
+async function writePlainContent(
+  database: Pick<Prisma.TransactionClient, "conversationMessage">,
+  messageId: string,
+  content: string,
+  conversationId?: string,
+): Promise<boolean> {
   try {
-    await ctx.database.conversationMessage.update({
+    await database.conversationMessage.update({
       where: {
         id: messageId,
         AND: {
+          ...(conversationId ? { conversationId } : {}),
           status: MessageStatus.PENDING,
           outboundPresentation: { equals: Prisma.DbNull },
           providerDispatchKey: null,

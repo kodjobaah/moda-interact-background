@@ -1,3 +1,4 @@
+import type { ConversationTurnLease } from "../services/conversation-turn-lease.js";
 import {
   createLogger,
   type StructuredLogger,
@@ -17,6 +18,7 @@ import type { RecoveryAgentContext } from "./types.js";
 export type CommerceAgentDependencies = {
   model?: CommerceModelInvoker;
   signal?: AbortSignal;
+  turnLease?: ConversationTurnLease;
   logger?: StructuredLogger;
   db?: typeof prisma;
   credentialResolver?: OpenRouterCredentialResolver;
@@ -62,6 +64,9 @@ export async function runCommerceAgent(
         logger,
         ...(modelSelection ? { modelSelection } : {}),
         ...(dependencies.signal ? { signal: dependencies.signal } : {}),
+        ...(dependencies.turnLease
+          ? { turnLease: dependencies.turnLease }
+          : {}),
       });
     },
     {
