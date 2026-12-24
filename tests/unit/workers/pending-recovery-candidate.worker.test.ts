@@ -70,7 +70,8 @@ const hoisted = vi.hoisted(() => ({
   resolvePolicy: vi.fn(async () => ({
     recoveryDelayMinutes: 30,
     recoveryOfferMode: "NONE",
-    fixedShopifyDiscountId: null,
+    authorisedDiscountIds: [],
+    fixedDiscountId: null,
     followUpEnabled: false,
     followUpDelayMinutes: null,
     source: "MERCHANT",

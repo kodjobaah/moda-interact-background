@@ -345,7 +345,7 @@ export class ScheduledFollowUpRetryFundingService {
         initiationKey: scheduledFollowUpRetryClaimKey(scope.intentId),
         claimedAt: now,
         configuredOfferMode: predecessor.configuredOfferMode,
-        fixedShopifyDiscountId: predecessor.fixedShopifyDiscountId,
+        fixedDiscountId: predecessor.fixedDiscountId,
         offerSnapshot:
           predecessor.offerSnapshot === null
             ? Prisma.JsonNull

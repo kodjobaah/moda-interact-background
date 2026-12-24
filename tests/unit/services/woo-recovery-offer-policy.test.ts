@@ -11,6 +11,8 @@ const discount = (overrides: Record<string, unknown> = {}) => ({
   shopifyDiscountNodeId: "woo:coupon:99",
   method: "CODE",
   providerStatus: "ACTIVE",
+  providerType: "WooCoupon:code",
+  lastSeenSyncGeneration: 1,
   fixedSelectable: true,
   isAvailable: true,
   unavailableAt: null,
@@ -22,6 +24,7 @@ const discount = (overrides: Record<string, unknown> = {}) => ({
   providerSnapshot: { provider: "WOOCOMMERCE", discountType: "plugin-type" },
   catalogue: {
     status: "CURRENT",
+    syncGeneration: 1,
     lastSuccessfulSyncAt: new Date("2026-10-15T12:00:00Z"),
   },
   ...overrides,
@@ -29,10 +32,11 @@ const discount = (overrides: Record<string, unknown> = {}) => ({
 const settings = (d: Record<string, unknown> | null) => ({
   recoveryDelayMinutes: 30,
   recoveryOfferMode: "FIXED",
-  fixedShopifyDiscountId: "db-discount-1",
+  fixedDiscountId: "db-discount-1",
+  expiresAt: null,
   followUpEnabled: false,
   followUpDelayMinutes: null,
-  fixedShopifyDiscount: d,
+  fixedDiscount: d,
 });
 
 function fixture(
@@ -41,46 +45,67 @@ function fixture(
 ) {
   const db = {
     shop: { findUnique: vi.fn().mockResolvedValue({ platform }) },
-    shopSettings: { findUnique: vi.fn().mockResolvedValue(settings(row)) },
+    shopSettings: { findUnique: vi.fn().mockResolvedValue(settings(null)) },
     shopifyDiscountCatalogue: { findUnique: vi.fn().mockResolvedValue(null) },
     shopifyDiscount: { findMany: vi.fn().mockResolvedValue([]) },
-    shopRecoveryPolicyOverride: { findUnique: vi.fn().mockResolvedValue(null) },
+    shopRecoveryPolicyOverride: {
+      findUnique: vi.fn().mockResolvedValue(settings(row)),
+    },
   };
   return { db, policy: new RecoveryPolicyService(db as never) };
 }
 
-describe("ARCH-036 BACKGROUND-005 Woo selected coupon policy", () => {
-  it("keeps the Woo FIXED snapshot despite unknown type, zero amount, expired usage and catalogue ERROR", async () => {
-    const row = discount({
-      fixedSelectable: false,
-      providerStatus: "EXPIRED",
-      endsAt: new Date("2026-01-01T00:00:00Z"),
-      providerSnapshot: {
-        provider: "WOOCOMMERCE",
-        discountType: "plugin_custom",
-        amount: "0",
-        usageCount: 10,
-        usageLimit: 1,
-      },
-      catalogue: {
-        status: "ERROR",
-        lastSuccessfulSyncAt: new Date("2026-10-13T12:00:00Z"),
-      },
+describe("fixed recovery discount policy", () => {
+  it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
+    "uses the entire current merchant selection for %s",
+    async (platform) => {
+      const { policy, db } = fixture(platform, null);
+      db.shopRecoveryPolicyOverride.findUnique.mockResolvedValue(null);
+      db.shopifyDiscountCatalogue.findUnique.mockResolvedValue({
+        status: "CURRENT",
+        syncGeneration: 3,
+      });
+      db.shopifyDiscount.findMany.mockResolvedValue([
+        { id: "first" },
+        { id: "second" },
+      ]);
+
+      expect(await policy.resolve(shopId, NOW)).toMatchObject({
+        authorisedDiscountIds: ["first", "second"],
+        fixedDiscountId: null,
+        offerSnapshot: null,
+      });
+      expect(db.shopifyDiscount.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            shopId,
+            isAvailable: true,
+            fixedSelectable: true,
+            unavailableAt: null,
+            providerStatus: "ACTIVE",
+            lastSeenSyncGeneration: 3,
+          }),
+        }),
+      );
+      db.shopifyDiscount.findMany.mockResolvedValue([]);
+      expect((await policy.resolve(shopId, NOW)).authorisedDiscountIds).toEqual(
+        [],
+      );
+    },
+  );
+
+  it("uses an active fixed override before the merchant selection", async () => {
+    const { policy, db } = fixture("WOOCOMMERCE", discount());
+    expect(await policy.resolve(shopId, NOW)).toMatchObject({
+      source: "ADMIN_OVERRIDE",
+      authorisedDiscountIds: ["db-discount-1"],
+      fixedDiscountId: "db-discount-1",
     });
-    const { policy, db } = fixture("WOOCOMMERCE", row);
-    const result = await policy.resolve(shopId, NOW);
-    expect(result.offerSnapshot).toMatchObject({
-      id: "db-discount-1",
-      singleRedeemCode: "MERCHANTCHOICE",
-    });
-    expect(db.shop.findUnique).toHaveBeenCalledWith({
-      where: { id: shopId },
-      select: { platform: true },
-    });
+    expect(db.shopifyDiscount.findMany).not.toHaveBeenCalled();
   });
 
   it.each([
-    { label: "merchant opted out", changes: { isAvailable: false } },
+    { label: "provider expired", changes: { providerStatus: "EXPIRED" } },
     { label: "confirmed REMOVED", changes: { providerStatus: "REMOVED" } },
     {
       label: "removed timestamp",
@@ -99,7 +124,10 @@ describe("ARCH-036 BACKGROUND-005 Woo selected coupon policy", () => {
     },
   ])("will not send $label", async ({ changes }) => {
     const { policy } = fixture("WOOCOMMERCE", discount(changes));
-    expect((await policy.resolve(shopId, NOW)).offerSnapshot).toBeNull();
+    expect(await policy.resolve(shopId, NOW)).toMatchObject({
+      authorisedDiscountIds: [],
+      offerSnapshot: null,
+    });
   });
 
   it("preserves Shopify's expiry, provider status, fixedSelectable and CURRENT gating", async () => {
@@ -113,7 +141,7 @@ describe("ARCH-036 BACKGROUND-005 Woo selected coupon policy", () => {
       { endsAt: new Date("2026-01-01T00:00:00Z") },
       { catalogue: { status: "ERROR", lastSuccessfulSyncAt: NOW } },
       { startsAt: new Date("2026-11-01T00:00:00Z") },
-      { isAvailable: false },
+      { lastSeenSyncGeneration: 0 },
     ];
     expect(
       (await fixture("SHOPIFY", base).policy.resolve(shopId, NOW))

@@ -745,12 +745,7 @@ export class AutomatedRecoveryTemplateService {
           context.mode !== input.policy.recoveryOfferMode ||
           (context.mode === "FIXED" &&
             canonicalJson(context.authorisedDiscountIds) !==
-              canonicalJson(
-                input.policy.authorisedDiscountIds ??
-                  (input.policy.fixedShopifyDiscountId
-                    ? [input.policy.fixedShopifyDiscountId]
-                    : []),
-              ))
+              canonicalJson(input.policy.authorisedDiscountIds))
         ) {
           return unavailable("INITIAL_OFFER_POLICY_CHANGED");
         }

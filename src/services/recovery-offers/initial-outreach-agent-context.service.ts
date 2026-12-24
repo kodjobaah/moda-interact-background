@@ -382,13 +382,7 @@ export class InitialOutreachAgentContextService {
     );
     const policy = await this.policyService.resolve(input.shopId, this.now());
     const mode = policy.recoveryOfferMode;
-    const authorisedDiscountIds =
-      mode === "FIXED"
-        ? (policy.authorisedDiscountIds ??
-          (policy.fixedShopifyDiscountId
-            ? [policy.fixedShopifyDiscountId]
-            : []))
-        : [];
+    const authorisedDiscountIds = policy.authorisedDiscountIds;
     const priceReconciliation =
       mode === "NONE"
         ? null

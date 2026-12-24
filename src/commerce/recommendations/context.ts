@@ -185,11 +185,7 @@ function policyProjection(
   const mode = policy.recoveryOfferMode;
   return Object.freeze({
     mode,
-    authorisedDiscountIds: Object.freeze(
-      mode === "FIXED" && policy.fixedShopifyDiscountId
-        ? [policy.fixedShopifyDiscountId]
-        : [],
-    ),
+    authorisedDiscountIds: Object.freeze([...policy.authorisedDiscountIds]),
     source: policy.source,
   });
 }

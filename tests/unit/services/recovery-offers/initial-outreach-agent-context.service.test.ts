@@ -107,7 +107,7 @@ function fixture(
     policyService: {
       resolve: vi.fn(async () => ({
         recoveryOfferMode: input.mode ?? "AI_BEST_APPLICABLE",
-        fixedShopifyDiscountId: null,
+        authorisedDiscountIds: [],
       })),
     } as never,
     priceReconciliationService: { reconcile } as never,

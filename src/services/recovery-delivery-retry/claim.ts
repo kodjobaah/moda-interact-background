@@ -486,7 +486,7 @@ export class InitialDeliveryRetryClaimService {
         recipient: plan.recipient,
         status: "PENDING",
         configuredOfferMode: policy.recoveryOfferMode,
-        fixedShopifyDiscountId: policy.fixedShopifyDiscountId,
+        fixedDiscountId: policy.fixedDiscountId,
         offerSnapshot: policy.offerSnapshot
           ? (policy.offerSnapshot as Prisma.InputJsonValue)
           : Prisma.JsonNull,

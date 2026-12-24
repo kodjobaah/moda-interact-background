@@ -391,7 +391,6 @@ beforeEach(() => {
   db.shopSettings.findUnique.mockResolvedValue({
     recoveryDelayMinutes: 30,
     recoveryOfferMode: "NONE",
-    fixedShopifyDiscountId: null,
     followUpEnabled: false,
     followUpDelayMinutes: null,
     fixedShopifyDiscount: null,

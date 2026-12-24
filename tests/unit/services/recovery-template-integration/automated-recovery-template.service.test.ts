@@ -60,7 +60,8 @@ const basePrepared: PreparedRecoveryTemplate = {
 };
 const policy = {
   recoveryOfferMode: "NONE" as const,
-  fixedShopifyDiscountId: null,
+  authorisedDiscountIds: [],
+  fixedDiscountId: null,
   offerSnapshot: null,
 };
 const initialAttempt: OutreachAttemptIdentity = {
@@ -725,7 +726,8 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
         policy: {
           ...policy,
           recoveryOfferMode: mode,
-          fixedShopifyDiscountId: mode === "FIXED" ? "fixed-discount-1" : null,
+          authorisedDiscountIds: mode === "FIXED" ? ["fixed-discount-1"] : [],
+          fixedDiscountId: null,
         } as never,
         conversationLanguageTag: null,
       });
@@ -1282,7 +1284,8 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
       policy: {
         ...policy,
         recoveryOfferMode: "FIXED",
-        fixedShopifyDiscountId: "fixed-discount-1",
+        authorisedDiscountIds: ["fixed-discount-1"],
+        fixedDiscountId: null,
       } as never,
       conversationLanguageTag: "fr-CA",
     });
@@ -1636,7 +1639,10 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
           shopId: "shop-1",
           recoveryId: "recovery-1",
           stage: "INITIAL",
-          policy: { ...policy, recoveryOfferMode: "AI_BEST_APPLICABLE" } as never,
+          policy: {
+            ...policy,
+            recoveryOfferMode: "AI_BEST_APPLICABLE",
+          } as never,
           conversationLanguageTag: null,
         }),
       ).resolves.toMatchObject({

@@ -39,7 +39,8 @@ describeWithDatabase("recovery outreach recipient PostgreSQL contract", () => {
       const policy = {
         recoveryDelayMinutes: 30,
         recoveryOfferMode: "NONE" as const,
-        fixedShopifyDiscountId: null,
+        authorisedDiscountIds: [],
+        fixedDiscountId: null,
         followUpEnabled: true,
         followUpDelayMinutes: 60,
         source: "MERCHANT" as const,
@@ -56,7 +57,7 @@ describeWithDatabase("recovery outreach recipient PostgreSQL contract", () => {
         recipient: "15551234567",
         initialAttempt: {
           configuredOfferMode: policy.recoveryOfferMode,
-          fixedShopifyDiscountId: policy.fixedShopifyDiscountId,
+          fixedDiscountId: policy.fixedDiscountId,
           offerSnapshot: policy.offerSnapshot,
         },
       });
@@ -72,7 +73,7 @@ describeWithDatabase("recovery outreach recipient PostgreSQL contract", () => {
         recipient: "33123456789",
         initialAttempt: {
           configuredOfferMode: policy.recoveryOfferMode,
-          fixedShopifyDiscountId: policy.fixedShopifyDiscountId,
+          fixedDiscountId: policy.fixedDiscountId,
           offerSnapshot: policy.offerSnapshot,
         },
       });

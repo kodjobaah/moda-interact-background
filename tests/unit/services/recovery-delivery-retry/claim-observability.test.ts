@@ -27,7 +27,8 @@ const earlier = new Date("2026-11-26T10:00:00Z");
 const policy: RecoveryPolicySnapshot = {
   recoveryDelayMinutes: 15,
   recoveryOfferMode: "NONE",
-  fixedShopifyDiscountId: null,
+  authorisedDiscountIds: [],
+  fixedDiscountId: null,
   followUpEnabled: false,
   followUpDelayMinutes: null,
   source: "MERCHANT",

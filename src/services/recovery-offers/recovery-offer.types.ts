@@ -4,14 +4,10 @@ export type OfferStage = "INITIAL" | "FOLLOW_UP";
 export type OfferPlatform = "SHOPIFY" | "WOOCOMMERCE";
 export type OfferKind = "CODE_OFFER" | "AUTOMATIC_OFFER";
 
-/** The configured FIXED id is an internal catalogue row, never a coupon code. */
+/** Authorised IDs identify internal catalogue rows. */
 export type RecoveryOfferPolicy = Readonly<
-  Pick<
-    RecoveryPolicySnapshot,
-    "recoveryOfferMode" | "fixedShopifyDiscountId" | "offerSnapshot"
-  > & {
-    /** Optional additional ids only when obtained from a trusted merchant-policy reader. */
-    authorisedDiscountIds?: readonly string[];
+  Pick<RecoveryPolicySnapshot, "recoveryOfferMode" | "offerSnapshot"> & {
+    authorisedDiscountIds: readonly string[];
   }
 >;
 

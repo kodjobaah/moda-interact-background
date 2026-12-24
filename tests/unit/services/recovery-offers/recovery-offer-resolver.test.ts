@@ -18,7 +18,7 @@ describe("ARCH-047-BACKGROUND-004 FIXED/NONE recovery offers", () => {
         request({
           policy: {
             recoveryOfferMode: "NONE",
-            fixedShopifyDiscountId: null,
+            authorisedDiscountIds: [],
             offerSnapshot: null,
           },
         }),
@@ -115,7 +115,7 @@ describe("ARCH-047-BACKGROUND-004 FIXED/NONE recovery offers", () => {
         request({
           policy: {
             recoveryOfferMode: "FIXED",
-            fixedShopifyDiscountId: "other-id",
+            authorisedDiscountIds: ["other-id"],
             offerSnapshot: null,
           },
         }),
@@ -150,7 +150,6 @@ describe("ARCH-047-BACKGROUND-004 FIXED/NONE recovery offers", () => {
     });
     const policy = {
       recoveryOfferMode: "FIXED" as const,
-      fixedShopifyDiscountId: "a",
       offerSnapshot: null,
       authorisedDiscountIds: ["b", "a"],
     };
@@ -182,7 +181,6 @@ describe("ARCH-047-BACKGROUND-004 FIXED/NONE recovery offers", () => {
         request({
           policy: {
             recoveryOfferMode: "FIXED",
-            fixedShopifyDiscountId: "a",
             offerSnapshot: null,
             authorisedDiscountIds: ["a", "b"],
           },
@@ -201,7 +199,6 @@ describe("ARCH-047-BACKGROUND-004 FIXED/NONE recovery offers", () => {
         request({
           policy: {
             recoveryOfferMode: "FIXED",
-            fixedShopifyDiscountId: "a",
             offerSnapshot: null,
             authorisedDiscountIds: Array.from(
               { length: 9 },

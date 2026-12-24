@@ -15,7 +15,7 @@ import {
 describe("ARCH-047-BACKGROUND-004 AI-only and read-only behaviour", () => {
   const aiPolicy = {
     recoveryOfferMode: "AI_BEST_APPLICABLE" as const,
-    fixedShopifyDiscountId: null,
+    authorisedDiscountIds: [],
     offerSnapshot: null,
   };
 
