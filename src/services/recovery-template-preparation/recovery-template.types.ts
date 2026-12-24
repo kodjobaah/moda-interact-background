@@ -104,6 +104,10 @@ export type RecoveryTemplatePreparationInput = Readonly<{
   checkoutItems?: TrustedCheckoutItems | null;
   verifiedOffer?: TrustedOffer | null;
   promotionalProduct?: SourceBoundPromotionalProduct | null;
+  /** Current basket candidates in checkout order for automatic initial outreach. */
+  initialProductImages?: readonly import("../recovery-product-media/recovery-product-image-resolver.js").OutreachProductImageRequest[];
+  /** A late logo refusal can reprepare the header with only the shop name. */
+  omitOutreachLogo?: boolean;
   /** Trusted current attempt and selected product identity for optional CHECKOUT_PRODUCT IMAGE. */
   productImage?:
     | import("../../services/recovery-product-media/recovery-product-image-resolver.js").OutreachProductImageRequest

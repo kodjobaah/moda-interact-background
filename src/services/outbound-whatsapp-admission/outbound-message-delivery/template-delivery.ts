@@ -34,6 +34,7 @@ import { admitTemplateDispatch } from "./template-permit.js";
 import { suppressed } from "./delivery-outcome.js";
 import type { SuppressedOutbound } from "./contracts.js";
 import { dispatchTemplate } from "./template-provider.js";
+import type { CheckoutImageProduct } from "../../recovery-template-integration/checkout-image-product.js";
 
 function describeTemplateDispatch(
   admission: AdmittedOutbound,
@@ -94,6 +95,7 @@ export async function sendPreparedTemplateInternal(
   admission: AdmittedOutbound,
   input: PreparedTemplateInput,
   wooScope?: WooInitialScope,
+  excludedImageProducts: readonly CheckoutImageProduct[] = [],
 ): Promise<OutboundAdmissionResult> {
   const { initial, identity, retry } = describeTemplateDispatch(
     admission,
@@ -413,6 +415,15 @@ export async function sendPreparedTemplateInternal(
     ) {
       const { initialNoOfferFallbackService } =
         await import("../../recovery-template-integration/initial-no-offer-fallback.service.js");
+      const product = {
+        productId: provenance.product.productId,
+        variantId: provenance.product.variantId,
+      };
+      // Give a rejected branded header one chance to retain its product with
+      // a name-only top row. A rejected name-only header consumes that item.
+      const rejectedProducts = provenance.logo
+        ? excludedImageProducts
+        : [...excludedImageProducts, product];
       const fallback = await initialNoOfferFallbackService
         .prepare({
           shopId: admission.shopId,
@@ -421,6 +432,8 @@ export async function sendPreparedTemplateInternal(
           trigger: "IMAGE_UNAVAILABLE",
           expectedGeneration: provenance.generation,
           lateImageProduct: provenance.product,
+          excludedImageProducts: rejectedProducts,
+          omitOutreachLogo: true,
         })
         .catch((error: unknown) => {
           deliveryLogger.warn("outbound.template.image_fallback_failed", {
@@ -431,10 +444,21 @@ export async function sendPreparedTemplateInternal(
         });
       if (
         fallback?.kind === "PREPARED" &&
-        !fallback.send.imageHeader &&
-        fallback.send.templateRegistration?.purpose === "INITIAL_NO_OFFER" &&
-        !fallback.send.templateRegistration.outreachComposite
+        fallback.send.templateRegistration?.purpose === "INITIAL_NO_OFFER"
       ) {
+        const replacement =
+          fallback.send.templateRegistration.outreachComposite?.image
+            .provenance;
+        if (
+          replacement &&
+          (replacement.logo ||
+            rejectedProducts.some(
+              ({ productId, variantId }) =>
+                productId === replacement.product.productId &&
+                variantId === replacement.product.variantId,
+            ))
+        )
+          return permit;
         return sendPreparedTemplateInternal(
           ctx,
           admission,
@@ -452,6 +476,7 @@ export async function sendPreparedTemplateInternal(
               : { expectedControlRevision: input.expectedControlRevision }),
           },
           wooScope,
+          rejectedProducts,
         );
       }
     }

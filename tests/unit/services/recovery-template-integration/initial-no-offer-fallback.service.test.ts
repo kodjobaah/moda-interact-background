@@ -293,11 +293,14 @@ describe("InitialNoOfferFallbackService", () => {
     expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty(
       "outreachEvaluation",
     );
-    expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty("productImage");
+    expect(f.preparer.prepare.mock.calls[0]?.[0]?.initialProductImages).toEqual(
+      [expect.objectContaining({ productId: "gid://shopify/Product/1" })],
+    );
   });
 
-  it("prepares a text reminder from saved basket items when enrichment runs out of reads", async () => {
+  it("allows the saved basket's image when offer enrichment runs out of reads", async () => {
     const f = fixture();
+    Object.assign(f.recovery.lineItems[0]!, { productId: "product-1" });
     await expect(
       f.service.prepare({
         shopId: "shop-1",
@@ -305,6 +308,13 @@ describe("InitialNoOfferFallbackService", () => {
         outreachAttemptId: "attempt-1",
         trigger: "OUTREACH_BUDGET_EXHAUSTED",
         outreachEvaluation: undefined,
+        expectedBasketFingerprint: fingerprintRecoveryPricingBasket({
+          shopId: f.recovery.shopId,
+          checkoutRecoveryId: f.recovery.id,
+          generation: f.recovery.generation,
+          currency: f.recovery.currency,
+          lineItems: f.recovery.lineItems,
+        }),
       }),
     ).resolves.toMatchObject({
       kind: "PREPARED",
@@ -312,12 +322,12 @@ describe("InitialNoOfferFallbackService", () => {
     });
     expect(f.preparer.prepare).toHaveBeenCalledWith(
       expect.objectContaining({
-        selection: { kind: "CHECKOUT_SNAPSHOT", textOnly: true },
+        selection: { kind: "CHECKOUT_SNAPSHOT" },
         checkoutItems: { shopId: "shop-1", lineItems: f.recovery.lineItems },
+        initialProductImages: [
+          expect.objectContaining({ productId: "product-1" }),
+        ],
       }),
-    );
-    expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty(
-      "productImage",
     );
   });
 
@@ -577,10 +587,12 @@ it("rejects a changed checkout generation before rendering a verified fallback",
   expect(f.preparer.prepare).not.toHaveBeenCalled();
 });
 
-it("requests only an approved text template after late image refusal", async () => {
+it("only retries remaining basket products after a late image refusal", async () => {
   const f = fixture();
   const product = { productId: "product-1", variantId: null };
   Object.assign(f.recovery.lineItems[0]!, product);
+  f.recovery.lineItems.push({ ...f.recovery.lineItems[0]! });
+  Object.assign(f.recovery.lineItems[1]!, { productId: "product-2" });
   const result = await f.service.prepare({
     shopId: "shop-1",
     recoveryId: "recovery-1",
@@ -588,11 +600,17 @@ it("requests only an approved text template after late image refusal", async () 
     trigger: "IMAGE_UNAVAILABLE",
     expectedGeneration: f.recovery.generation,
     lateImageProduct: product,
+    excludedImageProducts: [product],
+    omitOutreachLogo: true,
   });
   expect(result.kind).toBe("PREPARED");
   expect(f.preparer.prepare).toHaveBeenCalledWith(
     expect.objectContaining({
-      selection: { kind: "CHECKOUT_SNAPSHOT", textOnly: true },
+      selection: { kind: "CHECKOUT_SNAPSHOT" },
+      initialProductImages: [
+        expect.objectContaining({ productId: "product-2" }),
+      ],
+      omitOutreachLogo: true,
     }),
   );
   expect(f.preparer.prepare.mock.calls[0]?.[0]).not.toHaveProperty(

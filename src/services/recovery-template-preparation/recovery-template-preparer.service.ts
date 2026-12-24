@@ -26,9 +26,11 @@ import {
 import { createProductionShopBrandMediaAdapter } from "../shop-brand-media-runtime/resolver.js";
 import {
   createProductionRecoveryProductImageResolver,
+  type OutreachProductImageRequest,
   type PreparedOutreachProductMedia,
   type RecoveryProductImageResolver,
 } from "../recovery-product-media/recovery-product-image-resolver.js";
+import { prepareInitialBasketImage } from "../recovery-product-media/initial-basket-image.js";
 import {
   prepareFrozenComponents,
   verifyFrozenTemplate,
@@ -251,8 +253,9 @@ export class RecoveryTemplatePreparer {
       const selectWith = (
         headerFormat: "TEXT" | "IMAGE",
         languageSelection = selectionInput,
-        productHeaderAvailable = Boolean(input.productImage) ||
-          (initialImageFirst && !snapshotOnly),
+        productHeaderAvailable = input.initialProductImages !== undefined
+          ? input.initialProductImages.length > 0
+          : Boolean(input.productImage) || (initialImageFirst && !snapshotOnly),
       ) =>
         selectRecoveryAssignment({
           ...languageSelection,
@@ -414,6 +417,8 @@ export class RecoveryTemplatePreparer {
         | undefined;
       const prepareSelected = async (
         readyProduct?: PreparedOutreachProductMedia,
+        productRequest = input.productImage,
+        mediaSignal?: AbortSignal,
       ) => {
         headerFailureStage = undefined;
         let variables = variablesFor(readyProduct);
@@ -436,40 +441,30 @@ export class RecoveryTemplatePreparer {
           verifyFrozenTemplate(registration);
           if (common.kind !== "present" || !shopDomain)
             throw new BindingUnavailable("BINDINGS_INVALID");
-          if (input.productImage) {
+          if (productRequest) {
             const compositeProduct =
-              await this.createProductImageResolver().prepareForBinding({
-                ...input.productImage,
+              readyProduct ??
+              (await this.createProductImageResolver().prepareForBinding({
+                ...productRequest,
                 stage: input.stage,
-              });
+              }));
             readyProduct = compositeProduct;
             outreachComposite =
               (await this.prepareComposite(
                 {
-                  input,
+                  input: { ...input, productImage: productRequest },
                   registration,
                   reference: common.reference,
                   product: compositeProduct,
                   shopName: await variables.resolve("shop.name"),
                   shopSite: shopDomain,
-                  ...(initialImageFirst
-                    ? {
-                        hasConfiguredLogo: async () => {
-                          const brand = await this.repository.readShopBrand(
-                            input.shopId,
-                          );
-                          return Boolean(
-                            brand?.logoUrl || brand?.squareLogoUrl,
-                          );
-                        },
-                      }
-                    : {}),
+                  ...(mediaSignal ? { signal: mediaSignal } : {}),
                 },
                 this.logger,
               )) ?? undefined;
           }
           if (!outreachComposite || !readyProduct) {
-            headerFailureStage = input.productImage
+            headerFailureStage = productRequest
               ? "COMPOSITE_PREPARATION"
               : "PRODUCT_SOURCE_MISSING";
             throw new BindingUnavailable("MEDIA_NOT_READY");
@@ -679,15 +674,47 @@ export class RecoveryTemplatePreparer {
         | Awaited<ReturnType<typeof prepareFrozenComponents>>
         | undefined;
       try {
+        const initialHeaderRole =
+          selectedFormat === "IMAGE" && input.stage === "INITIAL"
+            ? (
+                registration.parameterBindingsSnapshot as {
+                  headerMediaRole?: string;
+                }
+              ).headerMediaRole
+            : undefined;
+        const bindBasketImage = async (
+          request: OutreachProductImageRequest,
+          product: PreparedOutreachProductMedia,
+          signal: AbortSignal,
+        ) => {
+          try {
+            return await prepareSelected(product, request, signal);
+          } catch (error) {
+            if (
+              error instanceof BindingUnavailable &&
+              error.reason === "MEDIA_NOT_READY" &&
+              headerFailureStage
+            )
+              return null;
+            throw error;
+          }
+        };
         if (
-          selectedFormat === "IMAGE" &&
-          input.stage === "INITIAL" &&
-          input.productImage &&
-          (
-            registration.parameterBindingsSnapshot as {
-              headerMediaRole?: string;
-            }
-          ).headerMediaRole === "CHECKOUT_PRODUCT"
+          input.initialProductImages &&
+          (initialHeaderRole === "CHECKOUT_PRODUCT" ||
+            initialHeaderRole === "OUTREACH_COMPOSITE")
+        ) {
+          verifyFrozenTemplate(registration);
+          preparedBindings =
+            (await prepareInitialBasketImage(
+              input.initialProductImages,
+              this.createProductImageResolver(),
+              bindBasketImage,
+              this.logger,
+            )) ?? undefined;
+        } else if (
+          initialHeaderRole === "CHECKOUT_PRODUCT" &&
+          input.productImage
         ) {
           verifyFrozenTemplate(registration);
           productMedia =
@@ -695,7 +722,7 @@ export class RecoveryTemplatePreparer {
               input.productImage,
             );
         }
-        preparedBindings = await prepareSelected(productMedia);
+        preparedBindings ??= await prepareSelected(productMedia);
       } catch (error) {
         if (
           !automatic ||
@@ -706,10 +733,11 @@ export class RecoveryTemplatePreparer {
         )
           throw error;
         const imageDiagnostic = {
-          recoveryId: input.productImage?.checkoutRecoveryId,
+          recoveryId: (input.initialProductImages?.[0] ?? input.productImage)
+            ?.checkoutRecoveryId,
           outreachAttemptId:
-            input.productImage?.outreachAttemptId ??
-            input.outreachEvaluation?.runId,
+            (input.initialProductImages?.[0] ?? input.productImage)
+              ?.outreachAttemptId ?? input.outreachEvaluation?.runId,
           stage: input.stage,
           imageVariantId: selectedAssignment.variant.id,
           imageRegistrationId: registration.id,
@@ -721,11 +749,12 @@ export class RecoveryTemplatePreparer {
                 headerMediaRole?: string;
               } | null
             )?.headerMediaRole ?? null,
-          productSourcePresent: Boolean(input.productImage),
+          productSourcePresent:
+            Boolean(input.initialProductImages?.length) ||
+            Boolean(input.productImage),
         };
         if (
           initialImageFirst &&
-          input.offerPresentation === "NO_OFFER" &&
           (imageDiagnostic.headerMediaRole === "CHECKOUT_PRODUCT" ||
             imageDiagnostic.headerMediaRole === "OUTREACH_COMPOSITE")
         ) {
@@ -743,6 +772,12 @@ export class RecoveryTemplatePreparer {
                 headerFailureStage !== "HEADER_BINDING"
               )
                 throw companyError;
+              this.logger.warn("recovery_template.prepare.company_header_unavailable", {
+                shopId: input.shopId,
+                purpose,
+                ...imageDiagnostic,
+                error: companyError.cause ?? companyError,
+              });
             }
           } else if (companyHeader.reason !== "NO_APPROVED_ASSIGNMENT") {
             return unavailable(companyHeader.reason);

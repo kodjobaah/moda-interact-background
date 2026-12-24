@@ -43,8 +43,28 @@ type Input = {
   product: PreparedOutreachProductMedia;
   shopName: string;
   shopSite: string;
-  hasConfiguredLogo?: () => Promise<boolean>;
+  signal?: AbortSignal;
 };
+
+async function resolveOptionalLogo(
+  lookup: () => ReturnType<typeof resolveConversationLogo>,
+  signal: AbortSignal,
+) {
+  if (signal.aborted) return null;
+  let stop: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      lookup(),
+      new Promise<null>((resolve) => {
+        stop = () => resolve(null);
+        signal.addEventListener("abort", stop, { once: true });
+        if (signal.aborted) stop();
+      }),
+    ]);
+  } finally {
+    if (stop) signal.removeEventListener("abort", stop);
+  }
+}
 
 /** Optional media preparation, entirely before billing/provider admission.
  * The product is already a verified derivative.
@@ -147,7 +167,10 @@ export async function prepareOutreachCompositeForBinding(
   const effectiveTimeoutMs = effectiveTimeout();
   // The renderer requires a one-second margin before its absolute deadline.
   const deadlineAt = Date.now() + effectiveTimeoutMs + 1_000;
-  const signal = AbortSignal.timeout(effectiveTimeoutMs);
+  const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+  const signal = args.signal
+    ? AbortSignal.any([args.signal, timeoutSignal])
+    : timeoutSignal;
   const budget = { deadlineAt, signal, maxBudgetMs };
   const compositeObservers = {
     onStage: (stage: string) => enterPhase(`COMPOSITE_${stage}`),
@@ -179,62 +202,105 @@ export async function prepareOutreachCompositeForBinding(
     ).origin;
     let logo: ConversationPreparedBrandImage | null = null;
     enterPhase("LOGO_RESOLUTION");
-    try {
-      const candidate = await deps.logo(input.shopId);
-      const ref = readBrandMediaPolicyRef(candidate?.policyRef);
-      if (
-        candidate &&
-        ref &&
-        ref.id === snapshot.rowId &&
-        ref.version === snapshot.version &&
-        ref.publicOrigin === publicOrigin &&
-        candidate.image.origin.shopId === input.shopId
-      )
-        logo = candidate.image;
-      if (
-        !logo &&
-        args.hasConfiguredLogo &&
-        (candidate || (await args.hasConfiguredLogo()))
-      )
-        return omitted("LOGO_UNAVAILABLE", "LOGO");
-    } catch (error) {
-      logger.warn("recovery.outreach.optional_logo_failed", {
-        ...fields,
-        error,
-      });
-      if (args.hasConfiguredLogo) return omitted("LOGO_UNAVAILABLE", "LOGO");
+    if (!input.omitOutreachLogo) {
+      try {
+        const logoSignal =
+          input.stage === "INITIAL"
+            ? AbortSignal.any([
+                signal,
+                AbortSignal.timeout(
+                  Math.max(1, Math.floor(effectiveTimeoutMs / 4)),
+                ),
+              ])
+            : signal;
+        const candidate = await resolveOptionalLogo(
+          () => deps.logo(input.shopId),
+          logoSignal,
+        );
+        const ref = readBrandMediaPolicyRef(candidate?.policyRef);
+        if (
+          candidate &&
+          ref &&
+          ref.id === snapshot.rowId &&
+          ref.version === snapshot.version &&
+          ref.publicOrigin === publicOrigin &&
+          candidate.image.origin.shopId === input.shopId
+        )
+          logo = candidate.image;
+      } catch (error) {
+        logger.warn("recovery.outreach.optional_logo_failed", {
+          ...fields,
+          error,
+        });
+      }
     }
     enterPhase("SOURCE_REVALIDATION");
     if (signal.aborted || !(await product.validateBeforeBinding()))
       return omitted("SOURCE_IDENTITY_INVALID", "SOURCE");
     enterPhase("COMPOSITE_PREPARATION");
-    const result = await deps.prepare(
-      {
-        context: {
-          shopId: input.shopId,
-          shopName,
-          shopSite,
-          platform: source.platform,
-          checkoutRecoveryId: source.checkoutRecoveryId,
-          outreachAttemptId: source.outreachAttemptId,
-          generation: source.generation,
-          stage: input.stage,
-          offer: input.offerPresentation,
-          registrationId: registration.id,
-          submittedContentHash: registration.submittedContentHash,
-          commonReferenceHash: outreachCompositeHash(canonicalJson(reference)),
+    const render = (
+      imageLogo: ConversationPreparedBrandImage | null,
+      renderBudget: typeof budget,
+    ) =>
+      deps.prepare(
+        {
+          context: {
+            shopId: input.shopId,
+            shopName,
+            shopSite,
+            platform: source.platform,
+            checkoutRecoveryId: source.checkoutRecoveryId,
+            outreachAttemptId: source.outreachAttemptId,
+            generation: source.generation,
+            stage: input.stage,
+            offer: input.offerPresentation,
+            registrationId: registration.id,
+            submittedContentHash: registration.submittedContentHash,
+            commonReferenceHash: outreachCompositeHash(
+              canonicalJson(reference),
+            ),
+          },
+          profile,
+          profileSha256,
+          logo: imageLogo,
+          product: source,
+          publicOrigin,
+          bucketName: snapshot.value.bucketName,
+          r2: loadShopBrandR2Credentials(credentials),
+          ...renderBudget,
         },
-        profile,
-        profileSha256,
-        logo,
-        product: source,
-        publicOrigin,
-        bucketName: snapshot.value.bucketName,
-        r2: loadShopBrandR2Credentials(credentials),
+        compositeObservers,
+      );
+    let result;
+    if (logo && input.stage === "INITIAL") {
+      // Reserve time for the same layout without a logo if its bytes cannot
+      // be fetched or rendered. Both renders share the original deadline.
+      const logoBudgetMs = Math.max(
+        1,
+        Math.floor((deadlineAt - Date.now() - 1_000) / 2),
+      );
+      result = await render(logo, {
         ...budget,
-      },
-      compositeObservers,
-    );
+        deadlineAt: Date.now() + logoBudgetMs + 1_000,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(logoBudgetMs)]),
+      });
+      if (
+        result.kind === "OMITTED" &&
+        !signal.aborted &&
+        (result.stage === "SOURCE" ||
+          result.stage === "TRANSFORM" ||
+          result.reason === "MEDIA_DEADLINE")
+      ) {
+        logger.warn("recovery.outreach.optional_logo_render_fallback", {
+          ...fields,
+          mediaStage: result.stage,
+          reason: result.reason,
+        });
+        result = await render(null, budget);
+      }
+    } else {
+      result = await render(logo, budget);
+    }
     if (result.kind !== "READY")
       return omitted(
         result.reason,
