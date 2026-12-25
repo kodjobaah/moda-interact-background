@@ -24,6 +24,7 @@ import {
 import { outboundWhatsAppAdmissionService } from "../outbound-whatsapp-admission.service.js";
 import { recoveryTemplatePreparer } from "../recovery-template-preparation/recovery-template-preparer.service.js";
 import type { PreparedRecoveryTemplate } from "../recovery-template-preparation/recovery-template.types.js";
+import { recoveryContactFirstName } from "../checkout-recovery/recovery-contact.js";
 import { templateSendFields } from "./prepared-template-send.js";
 import { initialOutreachDiagnostic } from "../outbound-whatsapp-admission/outbound-provider-failure.service.js";
 
@@ -178,6 +179,7 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
             lineItems: true,
             lastExternalActivityAt: true,
             expiredAt: true,
+            checkoutContactSnapshot: true,
             customer: { select: { firstName: true } },
             conversation: {
               select: { languageTag: true, languageSource: true },
@@ -339,7 +341,11 @@ export class InitialNoOfferFallbackService implements InitialNoOfferFallbackPort
         ),
         proactiveLanguageFallback: true,
         merchantLanguageTag: recovery.shop.defaultLanguageTag,
-        customerFirstName: recovery.customer?.firstName ?? null,
+        customerFirstName: recoveryContactFirstName(
+          recovery.customer ? recovery.checkoutContactSnapshot : null,
+          recovery.customer?.firstName ?? null,
+          recovery.shop.platform,
+        ),
         shopName: { shopId: recovery.shop.id, value: recovery.shop.domain },
         checkout: {
           shopId: recovery.shopId,

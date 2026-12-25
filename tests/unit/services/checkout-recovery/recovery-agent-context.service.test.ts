@@ -123,6 +123,33 @@ describe("RecoveryAgentContextService", () => {
     );
   });
 
+  it("uses the Woo checkout name for both recovery conversation contexts", async () => {
+    const fromWoo = {
+      ...recovery,
+      customer: { ...recovery.customer, firstName: "Dario" },
+      checkoutContactSnapshot: { firstName: "Henry", phone: recovery.customer.phone },
+    };
+    const { service } = createHarness({
+      durableRecovery: { ...fromWoo, conversation },
+      standaloneRecovery: fromWoo,
+    });
+    const input = {
+      checkoutRecoveryId: recovery.id,
+      conversationId: conversation.id,
+      pendingTurnStartedAt: startedAt,
+    };
+    for (const context of [
+      await service.getAgentContext(input),
+      await service.getAgentContextForStandaloneConversation(input),
+    ]) {
+      expect(context.customer).toEqual({
+        id: recovery.customer.id,
+        phone: recovery.customer.phone,
+        firstName: "Henry",
+      });
+    }
+  });
+
   it("uses the current time boundary when no pending-turn timestamp is supplied", async () => {
     const harness = createHarness();
     const before = Date.now();

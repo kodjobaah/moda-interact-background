@@ -6,6 +6,7 @@ const mocked = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   shopify: vi.fn(async () => ({ outcome: "discarded-shop-unavailable" })),
   shopifyCleanup: vi.fn(async () => undefined),
+  findRecovery: vi.fn(),
   wooMature: vi.fn(async () => ({
     kind: "created" as const,
     recoveryId: "recovery1",
@@ -36,6 +37,10 @@ vi.mock("../../../src/observability/worker-metrics.js", () => ({
   observeWorkerJob: vi.fn(async (_definition, _job, run) => run()),
 }));
 vi.mock("../../../src/lib/redis.js", () => ({ connectionRedis: {} }));
+vi.mock("../../../src/lib/db.js", () => {
+  const prisma = { checkoutRecovery: { findFirst: mocked.findRecovery } };
+  return { default: prisma, prisma };
+});
 vi.mock("../../../src/services/pending-recovery-candidate.service.js", () => ({
   pendingRecoveryCandidateService: {
     handleCandidateMatured: mocked.shopifyCleanup,
@@ -192,6 +197,27 @@ describe("ARCH-048-BG005 shared maturity queue source routing", () => {
         ),
       ),
     ).rejects.toThrow();
+  });
+
+  it("does not dispatch a manual job after its approval is replaced", async () => {
+    const data = {
+      source: "woocommerce",
+      recoveryId: "recovery1",
+      attemptId: "attempt1",
+      approvedAtMs: 1784000000000,
+    } as const;
+    mocked.findRecovery.mockResolvedValueOnce(null);
+
+    await run(job(data, WOO_INITIAL_DISPATCH_JOB, wooInitialDispatchJobId(data)));
+
+    expect(mocked.findRecovery).toHaveBeenLastCalledWith({
+      where: {
+        id: data.recoveryId,
+        manualApprovalGrantedAt: new Date(data.approvedAtMs),
+      },
+      select: { id: true },
+    });
+    expect(mocked.wooDispatch).not.toHaveBeenCalled();
   });
 
   it("retains a Woo initial dispatch job when preparation is deferred", async () => {

@@ -82,6 +82,26 @@ describe("ARCH-048-BG005 internal Woo first-dispatch queue", () => {
     expect(f.queue.add).toHaveBeenCalledTimes(1);
   });
 
+  it("deduplicates by approval version and leaves terminal manual failures for the publisher", async () => {
+    const f = fixture();
+    const approval = 1784000000000;
+    await f.sender.initial("recovery1", "attempt1", approval);
+    const first = Array.from(f.jobs.values())[0]!;
+    first.getState.mockResolvedValue("failed");
+
+    await f.sender.initial("recovery1", "attempt1", approval);
+    expect(first.retry).not.toHaveBeenCalled();
+
+    await f.sender.initial("recovery1", "attempt1", approval + 1);
+    const jobs = Array.from(f.jobs.values());
+    expect(jobs.map((entry) => parseWooInitialDispatchJob(entry).approvedAtMs)).toEqual([
+      approval,
+      approval + 1,
+    ]);
+    expect(f.queue.add).toHaveBeenCalledTimes(2);
+    expect(await f.sender.state("recovery1", "attempt1", approval)).toBe("failed");
+  });
+
   it("does not call a successful enqueue failed when the consumer has already removed the job", async () => {
     const f = fixture();
     f.queue.getJob.mockResolvedValue(null);

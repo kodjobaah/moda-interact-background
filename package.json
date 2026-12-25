@@ -4,6 +4,7 @@
   "description": "Moda Interact background workers",
   "type": "module",
   "scripts": {
+    "capture-logs": "node scripts/capture-render-logs.mjs",
     "lint": "eslint .",
     "test": "vitest run",
     "simulate:recovery-conversation": "node scripts/simulate-recovery-conversation.mjs",

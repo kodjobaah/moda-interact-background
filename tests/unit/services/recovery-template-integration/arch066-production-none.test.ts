@@ -44,7 +44,13 @@ function productionFixture(platform: "SHOPIFY" | "WOOCOMMERCE") {
       status: "ACTIVE",
       defaultLanguageTag: "en",
     },
-    customer: { firstName: "Test customer" },
+    checkoutContactSnapshot: {
+      firstName: "Test customer",
+      lastName: null,
+      email: null,
+      phone: null,
+    },
+    customer: { firstName: "Earlier profile name" },
     outreachAttempts: [],
   };
   const attempt = {

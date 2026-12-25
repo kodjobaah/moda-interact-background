@@ -192,6 +192,6 @@ export type WooOutreachDispatchOutcome =
  */
 export interface WooRecoveryOutreachDispatcher {
   settleResumed(previousRecoveryId: string): Promise<void>;
-  enqueueInitial(recoveryId: string): Promise<WooOutreachEnqueueOutcome>;
+  enqueueInitial(recoveryId: string, approvedAtMs?: number): Promise<WooOutreachEnqueueOutcome>;
   processInitial(recoveryId: string): Promise<WooOutreachDispatchOutcome>;
 }

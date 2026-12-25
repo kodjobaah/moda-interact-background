@@ -52,17 +52,18 @@ beforeEach(async () => {
 });
 
 describe("returning failed manual approvals to the queue", () => {
-  it("reopens a terminal Woo dispatch for the current approval without publishing a send", async () => {
+  it("reopens the exact terminal Woo approval even when the worker clock is behind", async () => {
+    const data = { ...wooJobData, approvedAtMs: approvedAt.getTime() };
     mocks.getJob.mockResolvedValue({
       name: WOO_INITIAL_DISPATCH_JOB,
-      data: wooJobData,
-      finishedOn: approvedAt.getTime() + 1000,
+      data,
+      finishedOn: approvedAt.getTime() - 6000,
       getState: async () => "failed",
     });
 
     expect(await reopenFailedManualApprovals(20)).toBeNull();
     expect(mocks.getJob).toHaveBeenCalledExactlyOnceWith(
-      wooInitialDispatchJobId(wooJobData),
+      wooInitialDispatchJobId(data),
     );
     expect(mocks.add).not.toHaveBeenCalled();
     expect(mocks.executeRaw).toHaveBeenCalledTimes(1);
@@ -84,7 +85,7 @@ describe("returning failed manual approvals to the queue", () => {
   ] as const)(
     "keeps the approval when the Woo dispatch is %s at offset %i",
     async (state, offset) => {
-      mocks.getJob.mockResolvedValue({
+      mocks.getJob.mockResolvedValueOnce(undefined).mockResolvedValueOnce({
         name: WOO_INITIAL_DISPATCH_JOB,
         data: wooJobData,
         finishedOn: approvedAt.getTime() + offset,
@@ -94,6 +95,38 @@ describe("returning failed manual approvals to the queue", () => {
       expect(mocks.executeRaw).not.toHaveBeenCalled();
     },
   );
+
+  it("ignores a retained failure for an older approval version", async () => {
+    const data = { ...wooJobData, approvedAtMs: approvedAt.getTime() - 1 };
+    mocks.getJob.mockImplementation(async (id: string) =>
+      id === wooInitialDispatchJobId(data)
+        ? {
+            name: WOO_INITIAL_DISPATCH_JOB,
+            data,
+            finishedOn: approvedAt.getTime() + 1000,
+            getState: async () => "failed",
+          }
+        : undefined,
+    );
+
+    await reopenFailedManualApprovals(20);
+
+    expect(mocks.executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("waits for the current manual dispatch even if an older unversioned job failed", async () => {
+    const data = { ...wooJobData, approvedAtMs: approvedAt.getTime() };
+    mocks.getJob.mockResolvedValueOnce({
+      name: WOO_INITIAL_DISPATCH_JOB,
+      data,
+      getState: async () => "active",
+    });
+
+    await reopenFailedManualApprovals(20);
+
+    expect(mocks.getJob).toHaveBeenCalledExactlyOnceWith(wooInitialDispatchJobId(data));
+    expect(mocks.executeRaw).not.toHaveBeenCalled();
+  });
 
   it("accepts a failed Shopify approval job for the same approval version", async () => {
     mocks.queryRaw.mockResolvedValue([{ ...approval, platform: "SHOPIFY" }]);

@@ -134,6 +134,23 @@ async function processWooJob(
     if (!orchestrator) throw new Error("WOO_RECOVERY_ORCHESTRATOR_UNAVAILABLE");
     if (job.name === WOO_INITIAL_DISPATCH_JOB) {
       const initial = parseWooInitialDispatchJob(job);
+      if (
+        initial.approvedAtMs !== undefined &&
+        !(await prisma.checkoutRecovery.findFirst({
+          where: {
+            id: initial.recoveryId,
+            manualApprovalGrantedAt: new Date(initial.approvedAtMs),
+          },
+          select: { id: true },
+        }))
+      ) {
+        logger.info("woocommerce.recovery.job.completed", {
+          ...fields,
+          outcome: "suppressed",
+          reason: "manual-approval-replaced",
+        });
+        return;
+      }
       logger.info("woocommerce.recovery.job.started", fields);
       const outcome = await orchestrator.onInitialDispatch(
         initial.recoveryId,
@@ -267,7 +284,7 @@ export function createPendingRecoveryCandidateWorker(
           if (recovery.shop.platform === "WOOCOMMERCE") {
             if (!woo?.onManualApproval)
               throw new Error("Woo recovery approval unavailable");
-            await woo.onManualApproval(shopId, recoveryId);
+            await woo.onManualApproval(shopId, recoveryId, approvedAtMs);
           } else if (recovery.shop.platform === "SHOPIFY") {
             await checkoutRecoveryService.resumeCapacityBlockedRecovery(
               recoveryId,

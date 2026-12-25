@@ -1,4 +1,5 @@
 import { verifiedRecoveryShopHeader } from "./recovery-shop-header.js";
+import { recoveryContactFirstName } from "../checkout-recovery/recovery-contact.js";
 import type { PrismaClient } from "@prisma/client";
 import {
   createLogger,
@@ -99,6 +100,7 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
       id: true,
       domain: true,
       status: true,
+      platform: true,
       defaultLanguageTag: true,
       brand: {
         select: {
@@ -130,6 +132,7 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
             shopId: true,
             customerId: true,
             checkoutUrl: true,
+            checkoutContactSnapshot: true,
             status: true,
             expiredAt: true,
             lastExternalActivityAt: true,
@@ -157,8 +160,12 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
       return "TENANT_MISMATCH";
     }
     const variables: Partial<Record<WrapperVariable, string>> = {};
-    if (customer?.firstName?.trim())
-      variables["customer.firstName"] = customer.firstName;
+    const firstName = recoveryContactFirstName(
+      recovery?.customer ? recovery.checkoutContactSnapshot : null,
+      customer?.firstName ?? null,
+      recovery ? shop.platform : undefined,
+    );
+    if (firstName?.trim()) variables["customer.firstName"] = firstName;
     const brand = shop.brand;
     // Merchant display name comes from this exact shop's Brand record.
     if (brand?.brandName?.trim()) variables["shop.name"] = brand.brandName;

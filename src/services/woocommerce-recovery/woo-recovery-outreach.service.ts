@@ -231,7 +231,9 @@ export interface WooOutreachDependencies {
         }
     >;
   };
-  enqueue: { initial(recoveryId: string, attemptId: string): Promise<void> };
+  enqueue: {
+    initial(recoveryId: string, attemptId: string, approvedAtMs?: number): Promise<void>;
+  };
   logger: StructuredLogger;
 }
 
@@ -419,7 +421,10 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
     }
   }
 
-  async enqueueInitial(recoveryId: string): Promise<WooOutreachEnqueueOutcome> {
+  async enqueueInitial(
+    recoveryId: string,
+    approvedAtMs?: number,
+  ): Promise<WooOutreachEnqueueOutcome> {
     const state: RunState = { recoveryId, stage: "read-recovery" };
     try {
       const recovery = await this.deps.recoveries.get(recoveryId);
@@ -527,7 +532,11 @@ export class WooRecoveryOutreachService implements WooRecoveryOutreachDispatcher
           // The queue job may have been deleted or enqueue may have failed after
           // the attempt committed: ALWAYS republish a still-pending same attempt.
           state.stage = "enqueue-initial";
-          await this.deps.enqueue.initial(recoveryId, attempt.id);
+          if (approvedAtMs === undefined) {
+            await this.deps.enqueue.initial(recoveryId, attempt.id);
+          } else {
+            await this.deps.enqueue.initial(recoveryId, attempt.id, approvedAtMs);
+          }
           return this.enqueueOutcome(state, "queued");
         },
       );

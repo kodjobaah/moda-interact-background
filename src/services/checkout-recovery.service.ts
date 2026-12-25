@@ -73,8 +73,8 @@ export class CheckoutRecoveryService {
       this.billingService,
       this.finalizationService,
       {
-        upsertRecovery: (event, generation, customerId) =>
-          this.upsertRecovery(event, generation, customerId),
+        upsertRecovery: (event, generation, customerId, recipient) =>
+          this.upsertRecovery(event, generation, customerId, recipient),
         resolveRecipient: (event) => this.resolveRecipient(event),
         markRecoveryCapacityBlocked: (recoveryId) =>
           this.markRecoveryCapacityBlocked(recoveryId),
@@ -193,8 +193,9 @@ export class CheckoutRecoveryService {
     event: RecoveryCheckoutSeed,
     generation = 1,
     customerId: string | null = null,
+    verifiedRecipient: string | null = null,
   ) {
-    return this.initiationService.upsertRecovery(event, generation, customerId);
+    return this.initiationService.upsertRecovery(event, generation, customerId, verifiedRecipient);
   }
 
   async attachCustomer(recoveryId: string, customerId: string) {

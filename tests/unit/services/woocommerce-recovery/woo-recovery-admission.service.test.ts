@@ -175,6 +175,7 @@ function fixtures() {
       run({
         checkoutRecovery: { findFirst, create, update },
         checkoutRecoveryStatusHistory: { create: historyCreate },
+        customer: { updateMany: vi.fn(async () => ({ count: 0 })) },
         $queryRaw: (sql: unknown, ...values: unknown[]) => {
           if (
             Array.isArray(sql) &&
@@ -307,10 +308,19 @@ describe("ARCH-048-BACKGROUND-003 Woo first-recovery admission", () => {
     expect(f.created).toHaveLength(0);
   });
 
-  it("inserts exactly one DETECTED recovery plus initial history, with correct tenant/customer/basket; never sends", async () => {
+  it("stores the Woo contact and basket when the consented phone matches and the profile email differs", async () => {
     const f = fixtures();
+    const pending = candidate();
+    if (pending.basket.kind !== "nonempty") throw new Error("expected a basket");
+    pending.basket.checkout.contact = {
+      ...pending.basket.checkout.contact,
+      firstName: " Henry ",
+      lastName: "Test",
+      email: "checkout@example.test",
+    };
+    f.setCandidate(pending);
     expect(
-      await f.service.evaluateMatured(candidate(), { jobId: "job-1" }),
+      await f.service.evaluateMatured(pending, { jobId: "job-1" }),
     ).toEqual({ kind: "created", recoveryId: "recovery-1", generation: 1 });
     expect(f.created).toHaveLength(1);
     expect(f.created[0]).toMatchObject({
@@ -323,6 +333,12 @@ describe("ARCH-048-BACKGROUND-003 Woo first-recovery admission", () => {
       currency: "GBP",
       checkoutUrl: null,
       lastExternalActivityAt: new Date(ACTIVITY),
+      checkoutContactSnapshot: {
+        firstName: "Henry",
+        lastName: "Test",
+        email: "checkout@example.test",
+        phone: PHONE,
+      },
       lineItems: [{ quantity: 2, productId: "product-1", total: "34.20" }],
       wooRestoreSnapshot: {
         schemaVersion: "woo.cart-restore.v1",
@@ -730,6 +746,33 @@ describe("ARCH-048-BACKGROUND-003 Woo first-recovery admission", () => {
       expect(f.denied).toHaveBeenCalledTimes(kind === "denied" ? 1 : 0);
     },
   );
+
+  it("rejects an otherwise valid consent grant for a different checkout phone", async () => {
+    const f = fixtures();
+    const canonicalRecipient = "447400123457";
+    f.consent.evaluateRecipient.mockResolvedValueOnce({
+      ...grant,
+      canonicalRecipient,
+      snapshot: { ...snapshot, canonicalRecipient },
+    });
+
+    expect(await f.service.evaluateMatured(candidate())).toMatchObject({
+      kind: "denied",
+      reason: "RECIPIENT_IDENTITY_MISMATCH",
+    });
+    expect(f.created).toHaveLength(0);
+  });
+
+  it("rejects a different phone at the locked consent recheck", async () => {
+    const f = fixtures();
+    f.setFence([permittedFence({ canonicalPhone: "447400123457" })]);
+
+    expect(await f.service.evaluateMatured(candidate())).toMatchObject({
+      kind: "denied",
+      reason: "CONSENT_CHANGED",
+    });
+    expect(f.created).toHaveLength(0);
+  });
 
   it("checks current consent again inside a short PostgreSQL transaction", async () => {
     const f = fixtures();

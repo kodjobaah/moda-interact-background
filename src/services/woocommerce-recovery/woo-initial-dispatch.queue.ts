@@ -11,6 +11,7 @@ export type WooInitialDispatchJob = Readonly<{
   source: "woocommerce";
   recoveryId: string;
   attemptId: string;
+  approvedAtMs?: number;
 }>;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -21,11 +22,22 @@ export class InvalidWooInitialDispatchJob extends Error {
 }
 
 export function wooInitialDispatchJobId(data: WooInitialDispatchJob): string {
-  return `woo-initial-${createHash("sha256")
+  const digest = createHash("sha256")
     .update(data.recoveryId)
     .update("\0")
     .update(data.attemptId)
-    .digest("hex")}`;
+    .digest("hex");
+  const base = `woo-initial-${digest}`;
+  return data.approvedAtMs === undefined ? base : `${base}-${data.approvedAtMs}`;
+}
+
+function validApprovalVersion(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= 8.64e15
+  );
 }
 
 export function parseWooInitialDispatchJob(job: {
@@ -43,8 +55,13 @@ export function parseWooInitialDispatchJob(job: {
     throw new InvalidWooInitialDispatchJob();
   }
   const fields = data as Record<string, unknown>;
+  const hasApprovalVersion = Object.hasOwn(fields, "approvedAtMs");
+  const keys = Object.keys(fields).sort().join(",");
   if (
-    Object.keys(fields).sort().join(",") !== "attemptId,recoveryId,source" ||
+    keys !== (hasApprovalVersion
+      ? "approvedAtMs,attemptId,recoveryId,source"
+      : "attemptId,recoveryId,source") ||
+    (hasApprovalVersion && !validApprovalVersion(fields.approvedAtMs)) ||
     fields.source !== "woocommerce" ||
     typeof fields.recoveryId !== "string" ||
     typeof fields.attemptId !== "string" ||
@@ -56,6 +73,9 @@ export function parseWooInitialDispatchJob(job: {
     source: "woocommerce",
     recoveryId: fields.recoveryId,
     attemptId: fields.attemptId,
+    ...(typeof fields.approvedAtMs === "number"
+      ? { approvedAtMs: fields.approvedAtMs }
+      : {}),
   };
   if (job.id !== wooInitialDispatchJobId(verified))
     throw new InvalidWooInitialDispatchJob();
@@ -88,27 +108,44 @@ export class WooInitialDispatchQueue {
     ),
   ) {}
 
-  async state(recoveryId: string, attemptId: string) {
-    const jobId = wooInitialDispatchJobId({ source: "woocommerce", recoveryId, attemptId });
+  async state(recoveryId: string, attemptId: string, approvedAtMs?: number) {
+    const jobId = wooInitialDispatchJobId({
+      source: "woocommerce",
+      recoveryId,
+      attemptId,
+      ...(approvedAtMs === undefined ? {} : { approvedAtMs }),
+    });
     const job = await this.queue.getJob(jobId);
     if (!job) return null;
     parseWooInitialDispatchJob(job);
     return job.getState();
   }
 
-  async initial(recoveryId: string, attemptId: string): Promise<void> {
+  async initial(
+    recoveryId: string,
+    attemptId: string,
+    approvedAtMs?: number,
+  ): Promise<void> {
+    if (
+      !ID.test(recoveryId) ||
+      !ID.test(attemptId) ||
+      (approvedAtMs !== undefined && !validApprovalVersion(approvedAtMs))
+    ) {
+      throw new InvalidWooInitialDispatchJob();
+    }
     const data: WooInitialDispatchJob = {
       source: "woocommerce",
       recoveryId,
       attemptId,
+      ...(approvedAtMs === undefined ? {} : { approvedAtMs }),
     };
-    if (!ID.test(recoveryId) || !ID.test(attemptId))
-      throw new InvalidWooInitialDispatchJob();
     const jobId = wooInitialDispatchJobId(data);
     const previous = await this.queue.getJob(jobId);
     if (previous) {
       parseWooInitialDispatchJob(previous);
-      if ((await previous.getState()) === "failed")
+      // A terminal manual dispatch is reopened by the approval publisher.
+      // A repeated handoff for the same approval must leave that evidence intact.
+      if (approvedAtMs === undefined && (await previous.getState()) === "failed")
         await previous.retry("failed");
       return;
     }

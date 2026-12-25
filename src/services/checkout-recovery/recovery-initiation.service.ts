@@ -1,3 +1,4 @@
+import { buildCheckoutContactSnapshot } from "./recovery-contact.js";
 import { isRecoveryErasurePending } from "../customer-erasure/recovery-fence.js";
 import { holdForLifetimeDailyCap } from "../manual-recovery-approval.service.js";
 import { configuredInitialPreparationDeferral } from "../platform-configuration/delivery-continuity.js";
@@ -121,6 +122,7 @@ interface RecoveryInitiationPorts {
     event: RecoveryCheckoutSeed,
     generation: number,
     customerId?: string | null,
+    verifiedRecipient?: string | null,
   ) => Promise<Recovery | null>;
   resolveRecipient: (event: RecoveryCheckoutSeed) => string;
   markRecoveryCapacityBlocked: (recoveryId: string) => Promise<unknown>;
@@ -441,6 +443,7 @@ export class RecoveryInitiationService {
     event: RecoveryCheckoutSeed,
     generation = 1,
     customerId: string | null = null,
+    verifiedRecipient: string | null = null,
   ) {
     const shop = await prisma.shop.findUniqueOrThrow({
       where: { domain: event.shop },
@@ -470,6 +473,10 @@ export class RecoveryInitiationService {
             totalPrice: event.totalPrice !== null ? event.totalPrice : null,
             checkoutUrl: event.checkoutUrl,
             lineItems: event.lineItems,
+            checkoutContactSnapshot: buildCheckoutContactSnapshot(
+              event.customer,
+              verifiedRecipient,
+            ),
             detectedAt: new Date(event.detectedAt),
             lastExternalActivityAt: new Date(
               event.lastExternalActivityAt ?? event.detectedAt,
@@ -637,6 +644,7 @@ export class RecoveryInitiationService {
       event,
       generation,
       customer?.id ?? previous?.customerId ?? null,
+      recipient,
     );
     if (!recovery) return null;
 

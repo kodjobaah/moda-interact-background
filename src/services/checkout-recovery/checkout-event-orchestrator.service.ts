@@ -1,3 +1,8 @@
+import {
+  buildCheckoutContactSnapshot,
+  recoveryContactRecipient,
+} from "./recovery-contact.js";
+import { collectShopifyCheckoutPhones } from "../shopify-whatsapp-consent/phone-resolution.js";
 import type { FailedRecoveryResumptionService } from "./failed-recovery-resumption.service.js";
 import type { PrismaClient } from "@prisma/client";
 import type {
@@ -328,7 +333,8 @@ export class CheckoutEventOrchestratorService {
         : null,
     };
 
-    await this.recordExternalActivity(recovery.id, new Date(event.activityAt), {
+    const activityAt = new Date(event.activityAt);
+    await this.recordExternalActivity(recovery.id, activityAt, {
       shopId: shop.id,
       checkoutToken: event.checkoutToken,
     });
@@ -349,13 +355,26 @@ export class CheckoutEventOrchestratorService {
     }
 
     const checkout = outcome.checkout;
+    const verifiedRecipient = recoveryContactRecipient(recovery.checkoutContactSnapshot);
+    const refreshContact =
+      recovery.status === "DETECTED" &&
+      (!verifiedRecipient ||
+        collectShopifyCheckoutPhones(checkout).valid.some(
+          (phone) => phone.canonicalRecipient === verifiedRecipient,
+        ));
     const refreshed = await this.database.$transaction(async (transaction) => {
       return transaction.checkoutRecovery.updateMany({
         where: {
           id: recovery.id,
-          status: { in: ["DETECTED", "MESSAGE_SENT", "ENGAGED"] },
+          status: refreshContact
+            ? "DETECTED"
+            : { in: ["DETECTED", "MESSAGE_SENT", "ENGAGED"] },
+          lastExternalActivityAt: activityAt,
         },
         data: {
+          ...(refreshContact
+            ? { checkoutContactSnapshot: buildCheckoutContactSnapshot(checkout.customer, verifiedRecipient) }
+            : {}),
           currency: checkout.currencyCode,
           totalPrice: checkout.totalPrice,
           checkoutUrl: checkout.abandonedCheckoutUrl,

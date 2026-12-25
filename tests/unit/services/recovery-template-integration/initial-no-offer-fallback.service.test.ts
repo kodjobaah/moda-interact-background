@@ -153,6 +153,29 @@ beforeEach(() => {
 });
 
 describe("InitialNoOfferFallbackService", () => {
+  it.each(["Henry", null])(
+    "uses the Woo checkout's captured first name %s in the initial fallback",
+    async (firstName) => {
+      const f = fixture();
+      const recovery = {
+        ...f.recovery,
+        checkoutContactSnapshot: { firstName },
+        customer: { firstName: "Dario" },
+      };
+      f.database.checkoutRecovery.findUnique.mockResolvedValueOnce(recovery);
+      const result = await f.service.prepare({
+        shopId: recovery.shopId,
+        recoveryId: recovery.id,
+        outreachAttemptId: f.attempt.id,
+        trigger: "MERCHANT_MODE_NONE",
+      });
+      expect(result.kind).toBe("PREPARED");
+      expect(f.preparer.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({ customerFirstName: firstName }),
+      );
+    },
+  );
+
   it.each<InitialFallbackTrigger>([
     "MERCHANT_MODE_NONE",
     "NO_VERIFIED_PROMOTION",

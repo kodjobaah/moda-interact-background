@@ -52,9 +52,16 @@ export class WooRecoveryOrchestratorService {
     this.log = deps.logger.child({ component: "woo-recovery-orchestrator" });
   }
 
-  async onManualApproval(shopId: string, recoveryId: string): Promise<void> {
+  async onManualApproval(
+    shopId: string,
+    recoveryId: string,
+    approvedAtMs?: number,
+  ): Promise<void> {
     await this.deps.assertWooShop(shopId);
-    retryIfNecessary("manual-approval", await this.deps.outreach.enqueueInitial(recoveryId));
+    retryIfNecessary(
+      "manual-approval",
+      await this.deps.outreach.enqueueInitial(recoveryId, approvedAtMs),
+    );
   }
 
   async onCheckout(

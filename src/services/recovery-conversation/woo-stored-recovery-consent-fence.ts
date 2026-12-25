@@ -63,7 +63,7 @@ export async function checkFinalWooStoredRecoveryConsent(
     context.recoveryId,
   );
   if (terminal) return "woo-observed-order-terminal";
-  if (!(await confirmCurrentWooConsent(tx, context.shopId, woo, undefined)))
+  if (!(await confirmCurrentWooConsent(tx, context.shopId, woo)))
     return "woo-consent-changed";
   if (!(await confirmUniqueWooRecipient(tx, context.shopId, woo)))
     return "woo-recipient-ambiguous";
