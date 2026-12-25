@@ -15,6 +15,7 @@ import { isCatalogueDiscoveryTool } from "./discovery-factuality.js";
 import type { EvidenceExtractor, TurnEvidenceRegistry } from "./evidence.js";
 import { digest } from "./grants.js";
 import { hostDiagnostic } from "./host-diagnostics.js";
+import { mcpAvailabilityCode } from "./mcp-availability.js";
 import { CommerceHostError, type CommerceMcpClient } from "./mcp-client.js";
 import { filterMerchantKnowledgeAvailability } from "./merchant-knowledge-availability.js";
 import {
@@ -195,8 +196,7 @@ export function createRecoveryTools({
     isAuthorized: async (authorizedGrant, toolSignal) =>
       preserveRunnerFailure(async () => {
         toolSignal.throwIfAborted();
-        if (!(await available(toolSignal)).has(descriptor.name))
-          return false;
+        if (!(await available(toolSignal)).has(descriptor.name)) return false;
         return grant.grantedTools.some(
           (candidate) =>
             canonicalJson(candidate) === canonicalJson(authorizedGrant) &&
@@ -205,24 +205,20 @@ export function createRecoveryTools({
                 manifest.builtInTools.some(
                   (builtin) =>
                     builtin.name === descriptor.name &&
-                    builtin.definitionVersion ===
-                      candidate.definitionVersion,
+                    builtin.definitionVersion === candidate.definitionVersion,
                 )
               : "toolId" in descriptor &&
                 candidate.toolId === descriptor.toolId &&
                 candidate.toolRevisionId === descriptor.toolRevisionId &&
                 candidate.toolName === descriptor.name &&
-                candidate.definitionVersion ===
-                  descriptor.definitionVersion),
+                candidate.definitionVersion === descriptor.definitionVersion),
         );
       }),
     execute: async (args, toolSignal): Promise<CommerceToolResult> =>
       preserveRunnerFailure(async () => {
         toolSignal.throwIfAborted();
         await assertCurrent();
-        const invocation = (await available(toolSignal)).get(
-          descriptor.name,
-        );
+        const invocation = (await available(toolSignal)).get(descriptor.name);
         if (!invocation) throw toolNotGranted();
         const builtin = "kind" in descriptor;
         const isDiscount =
@@ -247,9 +243,7 @@ export function createRecoveryTools({
               >;
               return (
                 !("outcome" in output) &&
-                output.offers.some(
-                  (offer) => offer.offerId === offerId,
-                ) &&
+                output.offers.some((offer) => offer.offerId === offerId) &&
                 (recommendationContext.policy.mode !== "FIXED" ||
                   recommendationContext.policy.authorisedDiscountIds.includes(
                     String(offerId),
@@ -261,18 +255,14 @@ export function createRecoveryTools({
                 new CommerceHostError(
                   "DENIED",
                   false,
-                  hostDiagnostic(
-                    "host.authorization",
-                    "HOST_TOOL_NOT_GRANTED",
-                  ),
+                  hostDiagnostic("host.authorization", "HOST_TOOL_NOT_GRANTED"),
                 ),
               );
           }
         }
         // Shared validated arguments and authorization before execute; the
         // host has just rechecked current scope and tool availability.
-        if (isCatalogueDiscoveryTool(descriptor.name))
-          onCatalogueDiscovery();
+        if (isCatalogueDiscoveryTool(descriptor.name)) onCatalogueDiscovery();
         const traceKnowledge =
           descriptor.name === "merchant_knowledge_lookup" &&
           recommendationContext.turn.conversationId ===
@@ -286,7 +276,9 @@ export function createRecoveryTools({
               releaseId: recommendationContext.releaseId,
               capabilityKey: invocation,
               query:
-                typeof args.query === "string" ? args.query.slice(0, 1000) : null,
+                typeof args.query === "string"
+                  ? args.query.slice(0, 1000)
+                  : null,
               purposes: Array.isArray(args.purposes)
                 ? args.purposes
                     .filter((purpose) => typeof purpose === "string")
@@ -297,9 +289,31 @@ export function createRecoveryTools({
             // Diagnostics must not interrupt the tool call.
           }
         }
-        const result = await observeMcp(() =>
-          client.call(invocation, args, toolSignal),
-        );
+        const result = await observeMcp(async () => {
+          try {
+            return await client.call(invocation, args, toolSignal);
+          } catch (error) {
+            const code = mcpAvailabilityCode(error);
+            if (!code) throw error;
+            toolSignal.throwIfAborted();
+            try {
+              logger.info("commerce.turn.tool.unavailable", {
+                conversationId: recommendationContext.turn.conversationId,
+                inboundVersion: recommendationContext.turn.inboundVersion,
+                toolName: descriptor.name,
+                reasonCode: (error as CommerceHostError).diagnostic?.reasonCode,
+              });
+            } catch {
+              // Diagnostic sinks cannot change the result of the tool call.
+            }
+            return {
+              contractVersion: "commerce.v1",
+              status: "ERROR",
+              code,
+              retryable: false,
+            } as const;
+          }
+        });
         if (isDiscount)
           await refreshRecommendationPolicy({
             context: recommendationContext,
@@ -321,9 +335,7 @@ export function createRecoveryTools({
             const toolName = observationTool as Parameters<
               typeof recommendationObservations.record
             >[0]["toolName"];
-            const parsed = CommerceToolOutputs[toolName].safeParse(
-              result.data,
-            );
+            const parsed = CommerceToolOutputs[toolName].safeParse(result.data);
             if (!parsed.success)
               throw retain(
                 new CommerceHostError(
@@ -346,10 +358,7 @@ export function createRecoveryTools({
                 new CommerceHostError(
                   "DENIED",
                   false,
-                  hostDiagnostic(
-                    "host.authorization",
-                    "HOST_TOOL_NOT_GRANTED",
-                  ),
+                  hostDiagnostic("host.authorization", "HOST_TOOL_NOT_GRANTED"),
                 ),
               );
             }
@@ -408,7 +417,10 @@ export function createRecoveryTools({
                     matchPreviews: matches.slice(0, 5).map((match) => {
                       const content = match?.content;
                       return typeof content === "string"
-                        ? { text: content.slice(0, 1200), length: content.length }
+                        ? {
+                            text: content.slice(0, 1200),
+                            length: content.length,
+                          }
                         : null;
                     }),
                   }

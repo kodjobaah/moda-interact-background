@@ -567,6 +567,59 @@ describe("actual processor generation recovery path", () => {
     expect(f.conversation.applyDetectedLanguage).not.toHaveBeenCalled();
     expect(f.admission.failPrepared).not.toHaveBeenCalled();
   });
+  it.each([
+    [
+      new CommerceHostError(
+        "UNAVAILABLE",
+        true,
+        hostDiagnostic("mcp.connection", "MCP_CONNECTION_REFUSED"),
+      ),
+      "saved-text",
+      /Saved board/,
+    ],
+    [
+      new CommerceHostError(
+        "DENIED",
+        false,
+        hostDiagnostic("mcp.authorization", "MCP_HTTP_FORBIDDEN"),
+      ),
+      "acknowledgement",
+      /^Unfortunately, I’m unable to answer your question right now\.$/,
+    ],
+    [
+      new CommerceHostError(
+        "INCOMPATIBLE_VERSION",
+        false,
+        hostDiagnostic("host.grant", "HOST_MANIFEST_GRANT_MISMATCH"),
+      ),
+      "acknowledgement",
+      /^Unfortunately, I’m unable to answer your question right now\.$/,
+    ],
+  ] as const)(
+    "sends one admitted reply when MCP setup fails with %s",
+    async (error, mode, expected) => {
+      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
+      const h = harness();
+      const fallback = await h.f.service.prepare({
+        ...h.f.input,
+        mode,
+        inboundVersion: 1,
+      });
+      expect(fallback?.replyText).toMatch(expected);
+      expect(fallback?.basketProduct).toBeUndefined();
+      h.prepareFailureFallback.mockResolvedValue(fallback!);
+      h.runAgent.mockRejectedValue(error);
+      await h.processor.process({
+        conversationId: "conversation",
+        observedVersion: 1,
+      });
+      expect(h.prepareFailureFallback).toHaveBeenCalledWith(
+        expect.objectContaining({ mode }),
+      );
+      expect(h.admission.sendPreparedConversation).toHaveBeenCalledOnce();
+      expect(h.admission.reserve).toHaveBeenCalledOnce();
+    },
+  );
   it("reserves fallback time before the original claim expires", async () => {
     vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = harness();
