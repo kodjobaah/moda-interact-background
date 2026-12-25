@@ -42,6 +42,7 @@ import type {
 } from "../recovery-template-preparation/recovery-template.types.js";
 import { outboundWhatsAppAdmissionService } from "../outbound-whatsapp-admission.service.js";
 import type { RecoveryPolicySnapshot } from "../recovery-policy.service.js";
+import { recoveryContactFirstName } from "../checkout-recovery/recovery-contact.js";
 import {
   isCheckoutRecoveryWithinLifetime,
   PersistedCheckoutRecoveryLifetimeReader,
@@ -538,12 +539,14 @@ export class AutomatedRecoveryTemplateService {
           lineItems: true,
           lastExternalActivityAt: true,
           expiredAt: true,
+          checkoutContactSnapshot: true,
           customer: { select: { firstName: true } },
           shop: {
             select: {
               id: true,
               domain: true,
               status: true,
+              platform: true,
               defaultLanguageTag: true,
             },
           },
@@ -1015,8 +1018,11 @@ export class AutomatedRecoveryTemplateService {
           : {}),
         proactiveLanguageFallback: !input.requestedTemplate,
         merchantLanguageTag: recovery.shop.defaultLanguageTag,
-        customerFirstName:
+        customerFirstName: recoveryContactFirstName(
+          recovery.customer ? recovery.checkoutContactSnapshot : null,
           input.customerFirstName ?? recovery.customer?.firstName ?? null,
+          recovery.shop.platform,
+        ),
         shopName: { shopId: input.shopId, value: recovery.shop.domain },
         checkoutItems: { shopId: input.shopId, lineItems: recovery.lineItems },
         checkout: recovery.checkoutUrl

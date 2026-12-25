@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import type { RecoveryAgentContext } from "../../agents/types.js";
 import type { conversationService } from "../conversation.service.js";
 import { loadCommerceHistory } from "../../commerce/history.js";
+import { recoveryContactFirstName } from "./recovery-contact.js";
 import {
   recoveryRecipientAttemptsSelect,
   recoveryRecipientCustomerSelect,
@@ -38,11 +39,12 @@ export class RecoveryAgentContextService {
       select: {
         id: true,
         shopId: true,
-        shop: { select: { domain: true, defaultCountryCode: true } },
+        shop: { select: { domain: true, defaultCountryCode: true, platform: true } },
         status: true,
         checkoutToken: true,
         completedAt: true,
         totalPrice: true,
+        checkoutContactSnapshot: true,
         customer: { select: recoveryRecipientCustomerSelect },
         outreachAttempts: recoveryRecipientAttemptsSelect,
         conversation: {
@@ -88,7 +90,11 @@ export class RecoveryAgentContextService {
         ? {
             id: recovery.customer.id,
             phone: resolveRecoveryRecipient(recovery, conversationId),
-            firstName: recovery.customer.firstName,
+            firstName: recoveryContactFirstName(
+              recovery.checkoutContactSnapshot,
+              recovery.customer.firstName,
+              recovery.shop.platform,
+            ),
           }
         : null,
       conversation: {
@@ -124,11 +130,12 @@ export class RecoveryAgentContextService {
       select: {
         id: true,
         shopId: true,
-        shop: { select: { domain: true, defaultCountryCode: true } },
+        shop: { select: { domain: true, defaultCountryCode: true, platform: true } },
         status: true,
         checkoutToken: true,
         completedAt: true,
         totalPrice: true,
+        checkoutContactSnapshot: true,
         customer: { select: recoveryRecipientCustomerSelect },
         outreachAttempts: recoveryRecipientAttemptsSelect,
       },
@@ -157,7 +164,11 @@ export class RecoveryAgentContextService {
         ? {
             id: recovery.customer.id,
             phone: resolveRecoveryRecipient(recovery, conversationId),
-            firstName: recovery.customer.firstName,
+            firstName: recoveryContactFirstName(
+              recovery.checkoutContactSnapshot,
+              recovery.customer.firstName,
+              recovery.shop.platform,
+            ),
           }
         : null,
       conversation: {

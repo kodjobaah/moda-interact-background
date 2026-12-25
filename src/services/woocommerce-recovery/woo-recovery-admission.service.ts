@@ -1,3 +1,4 @@
+import { buildCheckoutContactSnapshot } from "../checkout-recovery/recovery-contact.js";
 import { isRecoveryErasurePending } from "../customer-erasure/recovery-fence.js";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import {
@@ -43,7 +44,6 @@ import {
 import {
   anonymousId,
   confirmCurrentWooConsent,
-  emailConflicts,
   sameAcceptedCandidate,
   SHOP_ID,
   SOURCE_ID,
@@ -519,13 +519,9 @@ export class WooRecoveryAdmissionService implements WooRecoveryAdmissionEvaluato
 
           const customer = await this.database.customer.findUnique({
             where: { id: snapshot.customerId },
-            select: { id: true, shopId: true, email: true },
+            select: { id: true, shopId: true },
           });
-          if (
-            !customer ||
-            customer.shopId !== ref.shopId ||
-            emailConflicts(checkout.contact?.email, customer.email)
-          ) {
+          if (!customer || customer.shopId !== ref.shopId) {
             return { kind: "denied", reason: "RECIPIENT_IDENTITY_MISMATCH" };
           }
 
@@ -602,7 +598,6 @@ export class WooRecoveryAdmissionService implements WooRecoveryAdmissionEvaluato
                   tx,
                   ref.shopId,
                   snapshot,
-                  checkout.contact?.email,
                   {
                     canonicalSiteUrl: installation.canonicalSiteUrl,
                     shopDomain: shop.domain,
@@ -648,6 +643,10 @@ export class WooRecoveryAdmissionService implements WooRecoveryAdmissionEvaluato
                     checkout.restoration === undefined
                       ? Prisma.DbNull
                       : (checkout.restoration as Prisma.InputJsonValue),
+                  checkoutContactSnapshot: buildCheckoutContactSnapshot(
+                    checkout.contact,
+                    snapshot.canonicalRecipient,
+                  ),
                   lineItems: checkout.items.map((item) => ({
                     productId: item.productId ?? null,
                     variantId: item.variationId ?? null,

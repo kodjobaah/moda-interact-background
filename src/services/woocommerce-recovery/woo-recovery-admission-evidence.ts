@@ -10,7 +10,6 @@ type AdmissionFenceRow = {
   customerId: string;
   customerPhoneId: string;
   customerShopId: string;
-  customerEmail: string | null;
   canonicalPhone: string | null;
   endedAt: Date | null;
   shopStatus: string;
@@ -137,21 +136,9 @@ export function matchesAcceptedWatermark(
   );
 }
 
-export function emailConflicts(
-  observed: string | undefined,
-  stored: string | null,
-): boolean {
-  return (
-    !!observed &&
-    !!stored &&
-    observed.trim().toLowerCase() !== stored.trim().toLowerCase()
-  );
-}
-
 function currentConsentStillValid(
   row: AdmissionFenceRow | undefined,
   expected: WooRecoveryConsentSnapshot,
-  observedEmail: string | undefined,
   expectedSite?: { canonicalSiteUrl: string; shopDomain: string },
 ): boolean {
   if (
@@ -170,7 +157,6 @@ function currentConsentStillValid(
         row.shopDomain !== expectedSite.shopDomain)) ||
     row.endedAt ||
     row.canonicalPhone !== expected.canonicalRecipient ||
-    emailConflicts(observedEmail, row.customerEmail) ||
     row.noContact ||
     row.noContactReason !== null ||
     row.noContactRevision !== expected.noContactRevision ||
@@ -200,12 +186,11 @@ export async function confirmCurrentWooConsent(
     | Pick<Prisma.TransactionClient, "$queryRawUnsafe">,
   shopId: string,
   snapshot: WooRecoveryConsentSnapshot,
-  observedEmail: string | undefined,
   expectedSite?: { canonicalSiteUrl: string; shopDomain: string },
 ): Promise<boolean> {
   const statement = Prisma.sql`
           SELECT cp."id" AS "customerPhoneId", cp."customerId", c."shopId" AS "customerShopId",
-            c."email" AS "customerEmail", cp."whatsappCanonicalPhone" AS "canonicalPhone", cp."endedAt",
+            cp."whatsappCanonicalPhone" AS "canonicalPhone", cp."endedAt",
             s."status"::text AS "shopStatus", s."platform"::text AS "shopPlatform",
             i."id" AS "installationId", i."status"::text AS "installationStatus",
             i."revokedAt", i."credentialVersion", i."canonicalSiteUrl",
@@ -238,7 +223,7 @@ export async function confirmCurrentWooConsent(
         );
   return (
     fences.length === 1 &&
-    currentConsentStillValid(fences[0], snapshot, observedEmail, expectedSite)
+    currentConsentStillValid(fences[0], snapshot, expectedSite)
   );
 }
 

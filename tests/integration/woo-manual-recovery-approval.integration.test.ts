@@ -13,7 +13,10 @@ import { moderationAssessmentService } from "../../src/services/conversation-mod
 import { outboundWhatsAppAdmissionService } from "../../src/services/outbound-whatsapp-admission.service.js";
 import { whatsAppService } from "../../src/services/whatsapp.service.js";
 import { createWooRecoveryRuntime } from "../../src/services/woocommerce-recovery/woo-recovery-composition.js";
-import { WooInitialDispatchQueue } from "../../src/services/woocommerce-recovery/woo-initial-dispatch.queue.js";
+import {
+  WooInitialDispatchQueue,
+  wooInitialDispatchJobId,
+} from "../../src/services/woocommerce-recovery/woo-initial-dispatch.queue.js";
 import { createPendingRecoveryCandidateWorker } from "../../src/workers/pending-recovery-candidate.worker.js";
 import { allowModerationFixture } from "./fixtures/arch040-allow-moderation.fixture.js";
 import {
@@ -130,16 +133,17 @@ describe.runIf(
       // Persist the same approval handoff as the merchant API. The production
       // publisher and worker own all processing after this database write.
       async function approveFromQueue() {
-        expect(
-          await db.$executeRaw`
-            UPDATE commerce."CheckoutRecovery"
-            SET "manualApprovalGrantedAt" = CURRENT_TIMESTAMP
-            WHERE id = ${recoveryId} AND status = 'DETECTED'
-              AND "manualApprovalRequestedAt" IS NOT NULL
-              AND "manualApprovalGrantedAt" IS NULL
-          `,
-        ).toBe(1);
+        const [approval] = await db.$queryRaw<{ approvedAt: Date }[]>`
+          UPDATE commerce."CheckoutRecovery"
+          SET "manualApprovalGrantedAt" = CURRENT_TIMESTAMP
+          WHERE id = ${recoveryId} AND status = 'DETECTED'
+            AND "manualApprovalRequestedAt" IS NOT NULL
+            AND "manualApprovalGrantedAt" IS NULL
+          RETURNING "manualApprovalGrantedAt" AS "approvedAt"
+        `;
+        if (!approval) throw new Error("Manual recovery approval was not recorded");
         await enqueueApprovedRecoveries(5);
+        return approval.approvedAt.getTime();
       }
 
       const approvalScope = {
@@ -157,10 +161,24 @@ describe.runIf(
           throw new Error("fixture product lookup was denied");
         });
 
-      await approveFromQueue();
+      const firstApproval = await approveFromQueue();
       await expect
-        .poll(() => queue.state(recoveryId, attempt.id), { timeout: 20_000 })
+        .poll(() => queue.state(recoveryId, attempt.id, firstApproval), {
+          timeout: 20_000,
+        })
         .toBe("failed");
+      // The worker's clock can lag Postgres. Shift only the retained failure
+      // timestamp so the approval and queue timestamps remain valid in SQL.
+      const failedJobId = wooInitialDispatchJobId({
+        source: "woocommerce",
+        recoveryId,
+        attemptId: attempt.id,
+        approvedAtMs: firstApproval,
+      });
+      const finishedOn = firstApproval - 60_000;
+      const failedJobKey = worker.toKey(failedJobId);
+      expect(await connectionRedis.hset(failedJobKey, "finishedOn", finishedOn)).toBe(0);
+      expect(await connectionRedis.hget(failedJobKey, "finishedOn")).toBe(String(finishedOn));
       expect(send).not.toHaveBeenCalled();
       expect(await hasInitialOutreachAdmission(approvalScope)).toBe(true);
 

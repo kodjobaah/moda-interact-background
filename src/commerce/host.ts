@@ -40,6 +40,7 @@ import {
   type CommerceModelInvoker,
 } from "@modainteract/moda-interact-shared/commerce/runner";
 import prisma from "../lib/db.js";
+import { recoveryContactFirstName } from "../services/checkout-recovery/recovery-contact.js";
 import type {
   CommerceAgentResult,
   RecoveryAgentContext,
@@ -696,7 +697,13 @@ async function execute(
           totalPrice: recovery.totalPrice?.toString() ?? null,
           completedAt: recovery.completedAt?.toISOString() ?? null,
         },
-        customer: { firstName: recovery.customer?.firstName ?? null },
+        customer: {
+          firstName: recoveryContactFirstName(
+            recovery.customer ? recovery.checkoutContactSnapshot : null,
+            recovery.customer?.firstName ?? null,
+            recovery.shop.platform,
+          ),
+        },
         conversationType: current.type,
         resolvedConversationLanguage: language.tag,
         verifiedStoreDomain: recovery.shop.domain,

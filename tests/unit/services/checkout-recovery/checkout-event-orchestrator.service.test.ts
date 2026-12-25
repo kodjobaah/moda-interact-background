@@ -341,9 +341,21 @@ describe("CheckoutEventOrchestratorService", () => {
       ...activeRecovery,
       status: "DETECTED",
       admissionBlockReason: null,
+      checkoutContactSnapshot: { phone: "+447400123456" },
     };
     const latestActivity = new Date(activityAt);
+    const checkout = {
+      ...currentCheckout,
+      customer: {
+        phone: "+447400123456",
+        firstName: "Henry",
+        lastName: "Test",
+        email: "checkout@example.test",
+      },
+      internationalContext: { countryCode: "GB" },
+    };
     const harness = createHarness({
+      lookupOutcome: { kind: "found", checkout },
       recovery,
       latestActivity,
       recoveryDelayMinutes: 45,
@@ -385,9 +397,11 @@ describe("CheckoutEventOrchestratorService", () => {
     ).toHaveBeenNthCalledWith(2, {
       where: {
         id: recovery.id,
-        status: { in: ["DETECTED", "MESSAGE_SENT", "ENGAGED"] },
+        status: "DETECTED",
+        lastExternalActivityAt: new Date(activityAt),
       },
       data: {
+        checkoutContactSnapshot: checkout.customer,
         currency: currentCheckout.currencyCode,
         totalPrice: currentCheckout.totalPrice,
         checkoutUrl: currentCheckout.abandonedCheckoutUrl,
@@ -403,6 +417,39 @@ describe("CheckoutEventOrchestratorService", () => {
     expect(harness.recoveryPolicyResolver.resolve).toHaveBeenCalledWith(
       shop.id,
     );
+  });
+
+  it("keeps the Shopify checkout contact when a refresh has a different phone", async () => {
+    const recovery = {
+      ...activeRecovery,
+      status: "DETECTED",
+      checkoutContactSnapshot: { phone: "+447400123456" },
+    };
+    const checkout = {
+      ...currentCheckout,
+      customer: { phone: "+447400123457", firstName: "Other shopper" },
+      internationalContext: { countryCode: "GB" },
+    };
+    const harness = createHarness({
+      recovery,
+      lookupOutcome: { kind: "found", checkout },
+    });
+
+    await harness.service.handleCheckoutUpdatedContract(event);
+
+    expect(harness.database.checkoutRecovery.updateMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        id: recovery.id,
+        status: { in: ["DETECTED", "MESSAGE_SENT", "ENGAGED"] },
+        lastExternalActivityAt: new Date(activityAt),
+      },
+      data: {
+        currency: currentCheckout.currencyCode,
+        totalPrice: currentCheckout.totalPrice,
+        checkoutUrl: currentCheckout.abandonedCheckoutUrl,
+        lineItems: currentCheckout.lineItems,
+      },
+    });
   });
 
   it("schedules a new pending generation from durable EXPIRED recovery state", async () => {
@@ -477,6 +524,7 @@ describe("CheckoutEventOrchestratorService", () => {
       where: {
         id: activeRecovery.id,
         status: { in: ["DETECTED", "MESSAGE_SENT", "ENGAGED"] },
+        lastExternalActivityAt: new Date(activityAt),
       },
       data: {
         currency: currentCheckout.currencyCode,

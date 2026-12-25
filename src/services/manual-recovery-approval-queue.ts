@@ -109,23 +109,29 @@ async function failedApprovalJob(approval: PublishedApproval) {
   const { recoveryId, shopId, approvedAt, platform, attemptId } = approval;
   const approvedAtMs = approvedAt.getTime();
   if (platform === "WOOCOMMERCE" && attemptId) {
-    const jobId = wooInitialDispatchJobId({
-      source: "woocommerce",
-      recoveryId,
-      attemptId,
-    });
-    const dispatch = await approvalQueue().getJob(jobId);
-    if (dispatch) {
+    // Versioned jobs bind the failure to the approval without comparing the
+    // worker's clock with PostgreSQL. Keep the old check for queued legacy jobs.
+    for (const version of [approvedAtMs, undefined]) {
+      const jobId = wooInitialDispatchJobId({
+        source: "woocommerce",
+        recoveryId,
+        attemptId,
+        ...(version === undefined ? {} : { approvedAtMs: version }),
+      });
+      const dispatch = await approvalQueue().getJob(jobId);
+      if (!dispatch) continue;
+
       const data = dispatch.data as WooInitialDispatchJob;
       if (
         dispatch.name !== WOO_INITIAL_DISPATCH_JOB ||
         data.source !== "woocommerce" ||
         data.recoveryId !== recoveryId ||
-        data.attemptId !== attemptId
-      )
+        data.attemptId !== attemptId ||
+        data.approvedAtMs !== version
+      ) {
         return null;
-      return dispatch.finishedOn !== undefined &&
-        dispatch.finishedOn >= approvedAtMs &&
+      }
+      return (version !== undefined || (dispatch.finishedOn ?? 0) >= approvedAtMs) &&
         (await dispatch.getState()) === "failed"
         ? jobId
         : null;
@@ -139,8 +145,6 @@ async function failedApprovalJob(approval: PublishedApproval) {
   return data.recoveryId === recoveryId &&
     data.shopId === shopId &&
     data.approvedAtMs === approvedAtMs &&
-    job.finishedOn !== undefined &&
-    job.finishedOn >= approvedAtMs &&
     (await job.getState()) === "failed"
     ? jobId
     : null;

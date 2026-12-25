@@ -493,6 +493,27 @@ function createRealPreparer(
 beforeEach(() => vi.clearAllMocks());
 
 describe("ARCH-047 shared automated recovery offer/template coordinator", () => {
+  it("prefers the Woo checkout first name over an older profile name", async () => {
+    const recovery = {
+      ...recovered,
+      customer: { firstName: "Dario" },
+      checkoutContactSnapshot: { firstName: "Henry" },
+    };
+    const f = fixture(recovery);
+    const result = await f.service.prepare({
+      shopId: recovery.shopId,
+      recoveryId: recovery.id,
+      stage: "INITIAL",
+      policy: policy as never,
+      conversationLanguageTag: null,
+      customerFirstName: "Dario",
+    });
+    expect(result.kind).toBe("prepared");
+    expect(f.preparer.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ customerFirstName: "Henry" }),
+    );
+  });
+
   it("uses the stored Shopify locale for initial recovery outreach", async () => {
     const conversation = {
       id: "conversation-1",
