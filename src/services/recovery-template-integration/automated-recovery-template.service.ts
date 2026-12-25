@@ -9,10 +9,7 @@ import {
   storedShopperLanguage,
 } from "./customer-outreach-locale.js";
 import { OPTIONAL_ENRICHMENT_FALLBACK } from "../../agents/initial-outreach-neutral-evaluation.js";
-import {
-  requiresCheckoutValidation,
-  selectSendableOutreachOffer,
-} from "@modainteract/moda-interact-shared/commerce/outreach";
+import { requiresCheckoutValidation } from "@modainteract/moda-interact-shared/commerce/outreach";
 import { merchantFollowUpOfferService } from "../recovery-offers/merchant-follow-up-offer.service.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
@@ -94,66 +91,6 @@ export type AutomatedTemplateInput = Readonly<{
   /** Authenticated persisted merchant choice, resolved again by the preparer. */
   requestedTemplate?: Readonly<{ templateName: string; languageCode: string }>;
 }>;
-
-type StudioTemplateInput = Pick<
-  AutomatedTemplateInput,
-  "shopId" | "recoveryId"
-> & {
-  evaluation: NonNullable<
-    RecoveryTemplatePreparationInput["outreachEvaluation"]
-  >;
-};
-
-type TemplateInput = Omit<AutomatedTemplateInput, "policy"> &
-  (
-    | { policy: RecoveryPolicySnapshot; studio?: never }
-    | { studio: StudioTemplateInput["evaluation"]; policy?: never }
-  );
-
-function initialTemplateOffer(
-  evaluation: StudioTemplateInput["evaluation"],
-  now: Date,
-): {
-  offerPresentation: RecoveryTemplatePreparationInput["offerPresentation"];
-  verifiedOffer?: TrustedOffer;
-  recoveryPromise: RecoveryOfferPromise;
-} | null {
-  const decision = evaluation.offerDecision;
-  if (decision.kind === "NO_VERIFIED_OFFER")
-    return {
-      offerPresentation: "NO_OFFER",
-      recoveryPromise: { kind: "NO_OFFER" },
-    };
-  const sendable = selectSendableOutreachOffer(decision);
-  const ids = new Set(sendable.members.map(({ offerId }) => offerId));
-  const offers = decision.offerSet.offers.filter(({ offerId }) =>
-    ids.has(offerId),
-  );
-  const codes = offers.flatMap(({ code }) => (code ? [code] : []));
-  if (sendable.presentation === "CODE_OFFER" && codes.length !== offers.length)
-    return null;
-  return {
-    offerPresentation: sendable.presentation,
-    verifiedOffer: {
-      shopId: evaluation.shopId,
-      kind: sendable.presentation,
-      verified: true,
-      verifiedAt: now,
-      expiresAt: null,
-      ...(sendable.presentation === "CODE_OFFER"
-        ? { code: codes[0]!, codes }
-        : {}),
-      description: sendable.members
-        .map(({ description }) => description)
-        .join(", "),
-    },
-    recoveryPromise: {
-      kind: "CHECKOUT_DISCOUNT",
-      promotionTarget: "CHECKOUT",
-      offerSet: { ...decision.offerSet, offers },
-    },
-  };
-}
 
 const logger = createLogger({
   serviceName: "moda-recovery-worker",
@@ -419,24 +356,6 @@ export class AutomatedRecoveryTemplateService {
 
   async prepare(
     input: AutomatedTemplateInput,
-  ): Promise<AutomatedTemplateResult> {
-    return this.prepareTemplate(input);
-  }
-
-  async prepareForStudio(
-    input: StudioTemplateInput,
-  ): Promise<AutomatedTemplateResult> {
-    return this.prepareTemplate({
-      shopId: input.shopId,
-      recoveryId: input.recoveryId,
-      stage: "INITIAL",
-      conversationLanguageTag: null,
-      studio: input.evaluation,
-    });
-  }
-
-  private async prepareTemplate(
-    input: TemplateInput,
   ): Promise<AutomatedTemplateResult> {
     const unavailable = (reason: string): AutomatedTemplateResult => {
       this.log.warn("recovery_template.integration.unavailable", {
@@ -740,14 +659,7 @@ export class AutomatedRecoveryTemplateService {
       let recoveryPromise: RecoveryOfferPromise = { kind: "NO_OFFER" };
       let admissionToken: CurrentOutreachOfferAdmissionToken | undefined;
       let outreachEvaluation: RecoveryTemplatePreparationInput["outreachEvaluation"];
-      if (input.studio) {
-        if (input.studio.shopId !== input.shopId)
-          return unavailable("INITIAL_EVALUATION_MISMATCH");
-        outreachEvaluation = input.studio;
-        const offer = initialTemplateOffer(outreachEvaluation, now);
-        if (!offer) return unavailable("DISCOUNT_INVALID_OR_INCOMPATIBLE");
-        ({ offerPresentation, verifiedOffer, recoveryPromise } = offer);
-      } else if (input.stage === "INITIAL") {
+      if (input.stage === "INITIAL") {
         if (!input.outreachAttemptId)
           return unavailable("OUTREACH_ATTEMPT_UNAVAILABLE");
         evaluatedGeneration = recovery.generation;
@@ -890,10 +802,54 @@ export class AutomatedRecoveryTemplateService {
           });
           if (ordered.some((entry) => entry === null))
             return await prepareFallback("DISCOUNT_INVALID_OR_INCOMPATIBLE");
-          const offer = initialTemplateOffer(outreachEvaluation, now);
-          if (!offer)
+          const validOrdered: Array<NonNullable<(typeof ordered)[number]>> =
+            ordered.filter(
+              (entry): entry is NonNullable<(typeof ordered)[number]> =>
+                entry !== null,
+            );
+          const groups = new Map<"CODE" | "AUTOMATIC", typeof validOrdered>();
+          for (const entry of validOrdered) {
+            const group = groups.get(entry.offer.method) ?? [];
+            group.push(entry);
+            groups.set(entry.offer.method, group);
+          }
+          const sendable = [...groups.values()].sort(
+            (left, right) => right.length - left.length,
+          )[0]!;
+          const offerSet = {
+            schemaVersion: result.offerSet.schemaVersion,
+            offers: sendable.map(({ offer }) => offer),
+          };
+          const codes = sendable.map(({ offer }) => offer.code);
+          const description = sendable
+            .map(({ member }) => member.description)
+            .join(", ");
+          if (
+            sendable[0]!.offer.method === "CODE" &&
+            codes.some((code) => !code)
+          ) {
             return await prepareFallback("DISCOUNT_INVALID_OR_INCOMPATIBLE");
-          ({ offerPresentation, verifiedOffer, recoveryPromise } = offer);
+          }
+          offerPresentation =
+            sendable[0]!.offer.method === "CODE"
+              ? "CODE_OFFER"
+              : "AUTOMATIC_OFFER";
+          verifiedOffer = {
+            shopId: input.shopId,
+            kind: offerPresentation,
+            verified: true,
+            verifiedAt: now,
+            expiresAt: null,
+            ...(offerPresentation === "CODE_OFFER"
+              ? { code: codes[0]!, codes: codes as string[] }
+              : {}),
+            description,
+          };
+          recoveryPromise = {
+            kind: "CHECKOUT_DISCOUNT",
+            promotionTarget: "CHECKOUT",
+            offerSet,
+          };
         }
       } else if (priorOfferSet && input.outreachAttemptId) {
         const current = await this.followUpOffers.verify({
@@ -1004,22 +960,9 @@ export class AutomatedRecoveryTemplateService {
           };
         }
       }
-      const previewAttempt = input.studio
-        ? selectEffectiveOutreachAttempt({
-            recoveryId: recovery.id,
-            conversationId: recovery.conversation?.id ?? null,
-            slot: "INITIAL",
-            attempts: recovery.outreachAttempts,
-          })
-        : null;
-      if (previewAttempt?.kind === "conflict")
-        return unavailable("INITIAL_OUTREACH_IDENTITY_CONFLICT");
       const mediaAttemptId =
         input.stage === "INITIAL"
-          ? (input.outreachAttemptId ??
-            (previewAttempt?.kind === "selected"
-              ? previewAttempt.current.id
-              : undefined))
+          ? input.outreachAttemptId
           : (input.mediaAttemptId ?? input.outreachAttemptId);
       const mediaScope =
         !input.textOnly && mediaAttemptId
@@ -1131,20 +1074,6 @@ export class AutomatedRecoveryTemplateService {
             "MESSAGE_TOO_LARGE",
           ].includes(prepared.reason)
         ) {
-          if (input.studio) {
-            return this.prepareForStudio({
-              shopId: input.shopId,
-              recoveryId: input.recoveryId,
-              evaluation: {
-                ...input.studio,
-                offerDecision: {
-                  kind: "NO_VERIFIED_OFFER",
-                  reasonCode: "VERIFIED_FALLBACK",
-                  discoveryIncomplete: false,
-                },
-              },
-            });
-          }
           // The preparer already tries an approved TEXT variant of the same
           // purpose. If that cannot represent this offer, independently verify
           // a neutral template against the same current basket evidence.

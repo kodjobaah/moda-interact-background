@@ -1,6 +1,6 @@
 import { verifiedRecoveryShopHeader } from "./recovery-shop-header.js";
 import { recoveryContactFirstName } from "../checkout-recovery/recovery-contact.js";
-import type { Prisma, PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
 import {
   createLogger,
   type StructuredLogger,
@@ -82,53 +82,6 @@ export function trustedHttpsUrl(
   return uri.href;
 }
 
-const shopFields = {
-  id: true,
-  domain: true,
-  status: true,
-  platform: true,
-  defaultLanguageTag: true,
-  brand: {
-    select: {
-      brandName: true,
-      logoUrl: true,
-      logoAltText: true,
-      logoWidth: true,
-      logoHeight: true,
-      squareLogoUrl: true,
-      squareLogoAltText: true,
-      coverImageUrl: true,
-    },
-  },
-} as const;
-const customerFields = { id: true, shopId: true, firstName: true } as const;
-const recoveryFields = {
-  id: true,
-  shopId: true,
-  customerId: true,
-  checkoutUrl: true,
-  checkoutContactSnapshot: true,
-  status: true,
-  expiredAt: true,
-  lastExternalActivityAt: true,
-  shop: { select: shopFields },
-  customer: { select: customerFields },
-} as const;
-
-type RecoveryContextSource = Prisma.CheckoutRecoveryGetPayload<{
-  select: typeof recoveryFields;
-}>;
-type WrapperContextSource = {
-  id: string;
-  shopId: string | null;
-  customerId: string | null;
-  languageTag: string | null;
-  languageSource: string | null;
-  shop: RecoveryContextSource["shop"] | null;
-  customer: RecoveryContextSource["customer"];
-  checkoutRecovery: RecoveryContextSource | null;
-};
-
 /** Actual database relationships, not a caller-supplied customer/shop URL. */
 export class PrismaConversationWrapperReadRepository implements WrapperReadPort {
   constructor(
@@ -143,6 +96,26 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
   async loadContext(
     conversationId: string,
   ): Promise<VerifiedWrapperContext | "TENANT_MISMATCH" | null> {
+    const shopFields = {
+      id: true,
+      domain: true,
+      status: true,
+      platform: true,
+      defaultLanguageTag: true,
+      brand: {
+        select: {
+          brandName: true,
+          logoUrl: true,
+          logoAltText: true,
+          logoWidth: true,
+          logoHeight: true,
+          squareLogoUrl: true,
+          squareLogoAltText: true,
+          coverImageUrl: true,
+        },
+      },
+    } as const;
+    const customerFields = { id: true, shopId: true, firstName: true } as const;
     const conversation = await this.db.conversation.findUnique({
       where: { id: conversationId },
       select: {
@@ -154,40 +127,22 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
         shop: { select: shopFields },
         customer: { select: customerFields },
         checkoutRecovery: {
-          select: recoveryFields,
+          select: {
+            id: true,
+            shopId: true,
+            customerId: true,
+            checkoutUrl: true,
+            checkoutContactSnapshot: true,
+            status: true,
+            expiredAt: true,
+            lastExternalActivityAt: true,
+            shop: { select: shopFields },
+            customer: { select: customerFields },
+          },
         },
       },
     });
-    return conversation ? this.projectContext(conversation) : null;
-  }
-
-  async loadCheckoutPreviewContext(input: {
-    shopId: string;
-    recoveryId: string;
-    conversationId: string;
-    languageTag: string | null;
-  }): Promise<VerifiedWrapperContext | "TENANT_MISMATCH" | null> {
-    const recovery = await prisma.checkoutRecovery.findFirst({
-      where: { id: input.recoveryId, shopId: input.shopId },
-      select: recoveryFields,
-    });
-    if (!recovery) return null;
-    return this.projectContext({
-      id: input.conversationId,
-      shopId: input.shopId,
-      customerId: recovery.customerId,
-      languageTag: input.languageTag,
-      languageSource: null,
-      shop: recovery.shop,
-      customer: recovery.customer,
-      checkoutRecovery: recovery,
-    });
-  }
-
-  private async projectContext(
-    conversation: WrapperContextSource,
-  ): Promise<VerifiedWrapperContext | "TENANT_MISMATCH" | null> {
-    const conversationId = conversation.id;
+    if (!conversation) return null;
     const recovery = conversation.checkoutRecovery;
     const shop = conversation.shop ?? recovery?.shop;
     const customer = conversation.customer ?? recovery?.customer;
