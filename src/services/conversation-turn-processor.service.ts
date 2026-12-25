@@ -3,6 +3,7 @@ import {
   AI_FAILURE_MIN_PREPARATION_SEND_MS,
   GenerationBudgetTimeout,
   eligibleGenerationFailure,
+  mcpReplyFallbackMode,
   type AiFailureFallback,
   type AiFailureFallbackInput,
 } from "./ai-failure-fallback.js";
@@ -934,6 +935,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
           };
         },
         recoverGenerationFailure: async (error) => {
+          const mode = mcpReplyFallbackMode(error);
           if (
             !eligibleGenerationFailure(error) ||
             !this.dependencies.prepareFailureFallback ||
@@ -949,6 +951,12 @@ export class ConversationTurnProcessor<TContext, TResult> {
           this.logger.warn("whatsapp.turn.agent_generation_failed", {
             conversationId,
             observedVersion,
+            ...(error instanceof CommerceHostError && error.diagnostic
+              ? {
+                  stage: error.diagnostic.stage,
+                  reasonCode: error.diagnostic.reasonCode,
+                }
+              : {}),
             failureKind:
               error instanceof GenerationBudgetTimeout
                 ? "generation-child-timeout"
@@ -974,6 +982,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
               checkoutRecoveryId: loaded.checkoutRecoveryId,
               inboundVersion: observedVersion,
               deadlineAt: now.getTime() + PROCESSING_LEASE_MS,
+              ...(mode ? { mode } : {}),
             });
           } catch (preparationError) {
             this.logger.error("whatsapp.turn.fallback_preparation_failed", {

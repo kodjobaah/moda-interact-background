@@ -1,4 +1,7 @@
-import { originalInitialOutreachScope, type InitialOutreachScope } from "../initial-outreach-gate.service.js";
+import {
+  originalInitialOutreachScope,
+  type InitialOutreachScope,
+} from "../initial-outreach-gate.service.js";
 import { readOutreachRevalidationTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import {
@@ -34,6 +37,7 @@ import type {
 import { readCurrentDiscountSourceFence } from "./current-discount-source-fence.js";
 import type { CheckoutPriceReconciliation } from "../recovery-pricing/checkout-price-reconciliation.types.js";
 import { isSafePromotionProductUrl } from "./promotion-product-url.js";
+import { mcpAvailabilityCode } from "../../commerce/mcp-availability.js";
 
 const logger = createLogger({
   serviceName: "moda-recovery-worker",
@@ -380,7 +384,10 @@ export class CurrentOutreachOfferRevalidationService {
     );
     const signal = AbortSignal.any([input.signal, deadline]);
     const initialOutreach = input.allowCheckoutValidation
-      ? originalInitialOutreachScope(input.checkoutRecoveryId, input.outreachAttemptId)
+      ? originalInitialOutreachScope(
+          input.checkoutRecoveryId,
+          input.outreachAttemptId,
+        )
       : undefined;
     const selector = this.createSelector({
       ...(initialOutreach ? { initialOutreach } : {}),
@@ -406,11 +413,14 @@ export class CurrentOutreachOfferRevalidationService {
           : null;
       for (const offerId of ids) {
         signal.throwIfAborted();
-        const result = await selector.call(
-          "commerce_get_discount_details",
-          { offerId },
-          signal,
-        );
+        const result = await selector
+          .call("commerce_get_discount_details", { offerId }, signal)
+          .catch((error: unknown) => {
+            signal.throwIfAborted();
+            const code = mcpAvailabilityCode(error);
+            if (!code || ids.length === 1) throw error;
+            return { status: "ERROR", code } as const;
+          });
         if (result.status !== "OK") {
           discoveryIncomplete = true;
           this.log.warn(
@@ -429,6 +439,7 @@ export class CurrentOutreachOfferRevalidationService {
             result.data,
           );
         if (parsed.success && "outcome" in parsed.data) {
+          discoveryIncomplete = true;
           this.log.warn(
             "recovery_offer.current_source.mcp_member_unavailable",
             {
@@ -440,6 +451,7 @@ export class CurrentOutreachOfferRevalidationService {
               sourceReasonCode: parsed.data.reasonCode,
             },
           );
+          if (ids.length > 1) continue;
           return {
             kind: "FAILURE",
             reasonCode: "OFFER_DISCOVERY_INCOMPLETE",

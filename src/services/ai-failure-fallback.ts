@@ -5,6 +5,7 @@ import {
 } from "@modainteract/moda-interact-shared/internationalization";
 import prisma from "../lib/db.js";
 import { CommerceHostError } from "../commerce/mcp-client.js";
+import { mcpAvailabilityCode } from "../commerce/mcp-availability.js";
 import { readFallbackBasketProduct } from "../commerce/fallback-basket-product.js";
 import type { ConversationVerifiedProducts } from "@modainteract/moda-interact-shared/commerce/presentation";
 import { PrismaConversationWrapperReadRepository } from "./conversation-wrappers/repository.js";
@@ -50,6 +51,7 @@ export async function withGenerationBudget<T>(
 export function eligibleGenerationFailure(error: unknown): boolean {
   if (error instanceof GenerationBudgetTimeout) return true;
   if (!(error instanceof CommerceHostError)) return false;
+  if (mcpReplyFallbackMode(error)) return true;
   const diagnostic = error.diagnostic;
   if (
     [401, 403].includes(
@@ -101,32 +103,45 @@ export function eligibleGenerationFailure(error: unknown): boolean {
   );
 }
 
+export function mcpReplyFallbackMode(
+  error: unknown,
+): "saved-text" | "acknowledgement" | undefined {
+  if (!(error instanceof CommerceHostError)) return;
+  if (mcpAvailabilityCode(error)) return "saved-text";
+  const diagnostic = error.diagnostic;
+  if (
+    (diagnostic?.stage === "mcp.authorization" && error.code === "DENIED") ||
+    diagnostic?.reasonCode === "HOST_MANIFEST_GRANT_MISMATCH"
+  )
+    return "acknowledgement";
+}
+
 // Application-owned copy. The locale is the selected saved common locale, never
 // a failed model's language guess. Entries describe a historical saved snapshot.
-export const FAILURE_COPY: Readonly<
-  Record<ModaSupportedLanguageTag, string>
-> = {
-  en: "Unfortunately, I’m unable to answer your question right now.",
-  fr: "Malheureusement, je ne peux pas répondre à votre question pour le moment.",
-  de: "Leider kann ich Ihre Frage gerade nicht beantworten.",
-  es: "Lamentablemente, no puedo responder a tu pregunta en este momento.",
-  it: "Purtroppo non riesco a rispondere alla tua domanda in questo momento.",
-  nl: "Helaas kan ik je vraag momenteel niet beantwoorden.",
-  da: "Desværre kan jeg ikke besvare dit spørgsmål lige nu.",
-  fi: "Valitettavasti en voi vastata kysymykseesi juuri nyt.",
-  nb: "Dessverre kan jeg ikke svare på spørsmålet ditt akkurat nå.",
-  sv: "Tyvärr kan jag inte besvara din fråga just nu.",
-  cs: "Bohužel teď nemohu odpovědět na vaši otázku.",
-  pl: "Niestety nie mogę teraz odpowiedzieć na Twoje pytanie.",
-  "pt-BR": "Infelizmente, não consigo responder à sua pergunta agora.",
-  "pt-PT": "Infelizmente, não consigo responder à sua pergunta neste momento.",
-  tr: "Ne yazık ki şu anda sorunuzu yanıtlayamıyorum.",
-  ja: "申し訳ありませんが、現在ご質問にお答えできません。",
-  ko: "죄송하지만 지금은 질문에 답변할 수 없습니다.",
-  "zh-Hans": "很抱歉，我现在无法回答您的问题。",
-  "zh-Hant": "很抱歉，我現在無法回答您的問題。",
-  th: "ขออภัย ขณะนี้ฉันไม่สามารถตอบคำถามของคุณได้",
-};
+export const FAILURE_COPY: Readonly<Record<ModaSupportedLanguageTag, string>> =
+  {
+    en: "Unfortunately, I’m unable to answer your question right now.",
+    fr: "Malheureusement, je ne peux pas répondre à votre question pour le moment.",
+    de: "Leider kann ich Ihre Frage gerade nicht beantworten.",
+    es: "Lamentablemente, no puedo responder a tu pregunta en este momento.",
+    it: "Purtroppo non riesco a rispondere alla tua domanda in questo momento.",
+    nl: "Helaas kan ik je vraag momenteel niet beantwoorden.",
+    da: "Desværre kan jeg ikke besvare dit spørgsmål lige nu.",
+    fi: "Valitettavasti en voi vastata kysymykseesi juuri nyt.",
+    nb: "Dessverre kan jeg ikke svare på spørsmålet ditt akkurat nå.",
+    sv: "Tyvärr kan jag inte besvara din fråga just nu.",
+    cs: "Bohužel teď nemohu odpovědět na vaši otázku.",
+    pl: "Niestety nie mogę teraz odpowiedzieć na Twoje pytanie.",
+    "pt-BR": "Infelizmente, não consigo responder à sua pergunta agora.",
+    "pt-PT":
+      "Infelizmente, não consigo responder à sua pergunta neste momento.",
+    tr: "Ne yazık ki şu anda sorunuzu yanıtlayamıyorum.",
+    ja: "申し訳ありませんが、現在ご質問にお答えできません。",
+    ko: "죄송하지만 지금은 질문에 답변할 수 없습니다.",
+    "zh-Hans": "很抱歉，我现在无法回答您的问题。",
+    "zh-Hant": "很抱歉，我現在無法回答您的問題。",
+    th: "ขออภัย ขณะนี้ฉันไม่สามารถตอบคำถามของคุณได้",
+  };
 const SAVED_BASKET_LABEL: Readonly<Record<ModaSupportedLanguageTag, string>> = {
   en: "Saved basket snapshot",
   fr: "Panier enregistré",
@@ -159,6 +174,7 @@ export type AiFailureFallbackInput = Readonly<{
   checkoutRecoveryId: string | null;
   deadlineAt: number;
   inboundVersion?: number;
+  mode?: ReturnType<typeof mcpReplyFallbackMode>;
 }>;
 export class AiFailureFallbackService {
   constructor(
@@ -228,12 +244,24 @@ export class AiFailureFallbackService {
     const tag = language as ModaSupportedLanguageTag;
     const copy = FAILURE_COPY[tag];
     if (!copy) return null;
-    const basket = formatWholeCheckoutItemsSummary(recovery.lineItems, language);
+    if (input.mode === "acknowledgement") return { replyText: copy };
+    const basket = formatWholeCheckoutItemsSummary(
+      recovery.lineItems,
+      language,
+    );
     let basketProduct: ConversationVerifiedProducts | undefined;
     const platform = recovery.shop?.platform;
-    const lookupBudget = Math.min(2000, input.deadlineAt - this.now() - AI_FAILURE_MIN_PREPARATION_SEND_MS);
-    if (basket && (platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
-        input.inboundVersion !== undefined && lookupBudget > 0) {
+    const lookupBudget = Math.min(
+      2000,
+      input.deadlineAt - this.now() - AI_FAILURE_MIN_PREPARATION_SEND_MS,
+    );
+    if (
+      basket &&
+      (platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
+      input.mode !== "saved-text" &&
+      input.inboundVersion !== undefined &&
+      lookupBudget > 0
+    ) {
       try {
         basketProduct = await this.readBasketProduct(
           {
@@ -253,6 +281,11 @@ export class AiFailureFallbackService {
     }
     if (input.deadlineAt - this.now() < AI_FAILURE_MIN_PREPARATION_SEND_MS)
       return null;
-    return { ...basketProduct && { basketProduct }, replyText: basket ? `${copy}\n\n${SAVED_BASKET_LABEL[tag]}\n${basket}` : copy };
+    return {
+      ...(basketProduct && { basketProduct }),
+      replyText: basket
+        ? `${copy}\n\n${SAVED_BASKET_LABEL[tag]}\n${basket}`
+        : copy,
+    };
   }
 }

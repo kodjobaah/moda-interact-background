@@ -661,6 +661,7 @@ async function execute(
       : null;
     const result = await runCommerceTurn({
       toolProtocol: "native",
+      allowPartialToolResults: true,
       turn,
       productContext,
       platform: recommendationContext.provider,
