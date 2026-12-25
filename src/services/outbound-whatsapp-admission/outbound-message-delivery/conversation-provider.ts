@@ -1,3 +1,4 @@
+import { sendConversationPayload } from "../../send-conversation-payload.js";
 import type { ConversationMediaDeliveryPlan } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { WhatsAppSenderIdentity } from "../../../integration/whatsapp/types.js";
 import type { OutboundAdmissionResult } from "../outbound-whatsapp-admission.types.js";
@@ -45,22 +46,14 @@ export async function dispatchConversation(
 ): Promise<OutboundAdmissionResult> {
   let result: { providerMessageId: string; providerStatus?: string };
   try {
-    result =
-      plan && plan.kind !== "TEXT"
-        ? await ctx.provider.sendWhatsAppImage({
-            to,
-            link: plan.image.publicUrl,
-            caption: plan.body,
-            expectedSender: sender,
-            ...(replyToProviderMessageId ? { replyToProviderMessageId } : {}),
-          })
-        : await ctx.provider.sendWhatsAppText({
-            to,
-            expectedSender: sender,
-            text: outboundText,
-            ...(previewUrl !== undefined ? { previewUrl } : {}),
-            ...(replyToProviderMessageId ? { replyToProviderMessageId } : {}),
-          });
+    result = await sendConversationPayload(ctx.provider, {
+      to,
+      outboundText,
+      plan,
+      previewUrl,
+      replyToProviderMessageId,
+      sender,
+    });
   } catch (error) {
     deliveryLogger.error("outbound.conversation.send.failed", {
       shopId,

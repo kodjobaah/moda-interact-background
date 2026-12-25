@@ -1,3 +1,4 @@
+import { sendConversationPayload } from "../send-conversation-payload.js";
 import {
   lockTurnLease,
   TurnLeaseLostError,
@@ -382,19 +383,12 @@ export class RecoveryMultipartDeliveryEngine {
     const plan = permit.deliveryPlan!;
     let providerMessageId: string;
     try {
-      const result =
-        plan.kind === "TEXT"
-          ? await this.sender.sendWhatsAppText({
-              to: source.recipient,
-              text: plan.body,
-              expectedSender: source.sender,
-            })
-          : await this.sender.sendWhatsAppImage({
-              to: source.recipient,
-              caption: plan.body,
-              link: plan.image.publicUrl,
-              expectedSender: source.sender,
-            });
+      const result = await sendConversationPayload(this.sender, {
+        to: source.recipient,
+        outboundText: plan.body,
+        plan,
+        sender: source.sender,
+      });
       providerMessageId = result.providerMessageId;
     } catch (error) {
       const known =
