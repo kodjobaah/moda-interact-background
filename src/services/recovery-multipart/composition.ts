@@ -12,14 +12,18 @@ import {
 } from "./composite.js";
 import {
   buildRecoveryMultipartDeliveryPlan,
-  prepareRecoveryReplyPhotos,
   recoveryReplyBodyParts,
   composeCommerceWhatsAppPreview,
   buildConversationBrandImageDeliveryPlan,
   type RecoveryCompositeMultipartDeliveryPlanV2,
   type WrapperSlot,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
-import { commerceStoreHostname } from "@modainteract/moda-interact-shared/commerce";
+import {
+  commerceStoreHostname,
+  DEFAULT_RECOVERY_REPLY_DELIVERY_PARTS,
+  MIN_RECOVERY_REPLY_DELIVERY_PARTS,
+} from "@modainteract/moda-interact-shared/commerce";
+import { readRecoveryReplyExecutionLimits } from "../platform-configuration/consumers.js";
 import {
   digest,
   readPreparedWrapper,
@@ -108,6 +112,7 @@ export async function composeCommonReply(
     logger?: import("@modainteract/moda-interact-shared/logging").StructuredLogger;
     mediaDependencies?: Parameters<typeof prepareConversationDelivery>[1];
     compositeDependencies?: CompositeDependencies;
+    readReplyExecutionLimits?: typeof readRecoveryReplyExecutionLimits;
     onRefusal?: (stage: string, reason: string) => void;
   } = {},
 ): Promise<WrappedResult | null> {
@@ -214,6 +219,15 @@ export async function composeCommonReply(
   const ordered =
     input.source === "AI" &&
     process.env.RECOVERY_REPLY_BODY_PHOTOS_ENABLED === "true";
+  const maxDeliveryParts = ordered
+    ? await (
+        deps.readReplyExecutionLimits ?? readRecoveryReplyExecutionLimits
+      )().then(
+        ({ maxDeliveryParts }) =>
+          maxDeliveryParts ?? DEFAULT_RECOVERY_REPLY_DELIVERY_PARTS,
+        () => MIN_RECOVERY_REPLY_DELIVERY_PARTS,
+      )
+    : DEFAULT_RECOVERY_REPLY_DELIVERY_PARTS;
   if (
     !ordered &&
     compositeReplyEnabled() &&
@@ -252,44 +266,40 @@ export async function composeCommonReply(
   let multipartPlan: RecoveryCompositeMultipartDeliveryPlanV2,
     brandMediaPolicy: BrandMediaPolicyRef | undefined,
     compositeReceipt: CompositeReceipt | undefined;
-  if (ordered || compositeReplyEnabled()) {
+  if (ordered && maxDeliveryParts === MIN_RECOVERY_REPLY_DELIVERY_PARTS) {
+    multipartPlan = buildRecoveryMultipartDeliveryPlan({
+      parts: recoveryReplyBodyParts(boundaries, undefined, maxDeliveryParts),
+      checkoutUrl: checkout,
+    });
+  } else if (ordered || compositeReplyEnabled()) {
     if (!ordered && !readTemplateCompositeProfile(commonLayout))
       return refuse("COMPOSITE_PROFILE", "MISSING_COMPOSITE_PROFILE");
     const deadlineAt =
       input.mediaDeadlineAt ?? input.commercePresentation?.deadlineAt ?? 0;
     const signal = input.mediaSignal ?? input.commercePresentation?.signal;
-    const photos =
-      ordered && mediaPresentation?.verifiedProducts
-        ? await prepareRecoveryReplyPhotos({
-            pairs: presentedPairs,
+    const prepareMedia =
+      deps.compositeDependencies?.product ??
+      ((mediaInput) =>
+        prepareConversationDelivery(mediaInput, deps.mediaDependencies));
+    const row =
+      ordered && maxDeliveryParts >= 3 && mediaPresentation?.verifiedProducts
+        ? await prepareMedia({
+            body: boundaries.footer,
+            binding: {
+              variable: "response.productImage",
+              placement: "BEFORE_BODY",
+              optional: true,
+            },
             shopId: context.shopId,
-            prepare: async (pair) =>
-              (
-                await (
-                  deps.compositeDependencies?.product ??
-                  ((mediaInput) =>
-                    prepareConversationDelivery(
-                      mediaInput,
-                      deps.mediaDependencies,
-                    ))
-                )({
-                  body: boundaries.footer,
-                  binding: {
-                    variable: "response.productImage",
-                    placement: "BEFORE_BODY",
-                    optional: true,
-                  },
-                  shopId: context.shopId,
-                  displayedPairs: [pair],
-                  verifiedProducts: mediaPresentation.verifiedProducts,
-                  deadlineAt,
-                  signal,
-                })
-              ).plan,
-          })
-        : [];
+            displayedPairs: presentedPairs,
+            verifiedProducts: mediaPresentation.verifiedProducts,
+            deadlineAt,
+            signal,
+            productRow: true,
+          }).catch(() => undefined)
+        : undefined;
     const bodyParts = ordered
-      ? recoveryReplyBodyParts(boundaries, photos)
+      ? recoveryReplyBodyParts(boundaries, row?.plan, maxDeliveryParts)
       : undefined;
     const prepared = await prepareCompositeReply(
       {

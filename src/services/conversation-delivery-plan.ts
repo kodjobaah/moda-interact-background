@@ -60,10 +60,12 @@ export function validConversationPlan(
     !!receipt &&
     receipt.shopId === shopId &&
     plan.image.shopId === shopId &&
-    (receipt.productPairs ?? [receipt.firstPair]).some(
-      (pair) =>
-        pair?.productId === plan.image.productId &&
-        pair.variantId === plan.image.variantId,
+    (plan.image.productPairs ?? [plan.image]).every((shown) =>
+      (receipt.productPairs ?? [receipt.firstPair]).some(
+        (verified) =>
+          verified?.productId === shown.productId &&
+          verified.variantId === shown.variantId,
+      ),
     )
   );
 }

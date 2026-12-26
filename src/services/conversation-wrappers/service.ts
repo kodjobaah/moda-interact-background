@@ -60,6 +60,7 @@ export type ConversationWrapperDependencies = Readonly<{
   logoResolver?: ConversationLogoResolver;
   compositeDependencies?: import("../recovery-multipart/composite.js").CompositeDependencies;
   mediaDependencies?: Parameters<typeof prepareConversationDelivery>[1];
+  readReplyExecutionLimits?: typeof import("../platform-configuration/consumers.js").readRecoveryReplyExecutionLimits;
   logger?: StructuredLogger;
   /** No wrapper is returned as unavailable unless policy opts into safe passthrough. */
   onMissingSlot?: "unavailable" | "passthrough";

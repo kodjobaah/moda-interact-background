@@ -45,7 +45,10 @@ const prepared: PreparedWrapper = {
     },
   ],
 };
-function harness(profile?: (typeof profiles)[number]) {
+function harness(
+  profile?: (typeof profiles)[number],
+  maxDeliveryParts?: number,
+) {
   const sourcePrepared = profile
     ? { ...prepared, ...templateProfile(profile) }
     : prepared;
@@ -135,6 +138,11 @@ function harness(profile?: (typeof profiles)[number]) {
     repository,
     logoResolver,
     mediaDependencies: mediaDependencies as never,
+    readReplyExecutionLimits: async () => ({
+      modelSteps: 12,
+      remoteCalls: 10,
+      ...(maxDeliveryParts !== undefined ? { maxDeliveryParts } : {}),
+    }),
   });
   return {
     slot,
@@ -196,6 +204,30 @@ function presentation(
 }
 describe("one saved common recovery source production composition", () => {
   afterEach(() => vi.unstubAllEnvs());
+  it.each([1, 2])(
+    "enforces the saved limit of %i parts without preparing product photos",
+    async (limit) => {
+      vi.stubEnv("RECOVERY_REPLY_BODY_PHOTOS_ENABLED", "true");
+      const { service, mediaDependencies } = harness(undefined, limit);
+      const answer = "Verified Product is available.";
+      const result = await service.renderConversationResponse({
+        conversationId: "conversation",
+        messageIdentity: "message",
+        source: "AI",
+        responseBody: answer,
+        commercePresentation: presentation(answer),
+      });
+      expect(result.kind).toBe("rendered");
+      if (result.kind !== "rendered") throw new Error("reply not rendered");
+      expect(result.multipartPlan?.parts.map(({ role }) => role)).toEqual(
+        limit === 1 ? ["ANSWER"] : ["HEADER", "ANSWER"],
+      );
+      expect(result.multipartPlan?.parts.at(-1)?.plan.body).toContain(answer);
+      expect(
+        mediaDependencies.prepareConversationProductImage,
+      ).not.toHaveBeenCalled();
+    },
+  );
   it("keeps the photo and answer when the ordered reply has no branding profile", async () => {
     vi.stubEnv("RECOVERY_REPLY_BODY_PHOTOS_ENABLED", "true");
     const { service } = harness();
@@ -213,7 +245,10 @@ describe("one saved common recovery source production composition", () => {
         parts: [
           { role: "HEADER", plan: { kind: "TEXT" } },
           { role: "PRODUCT", plan: { kind: "IMAGE" } },
-          { role: "ANSWER", plan: { kind: "TEXT", body: expect.stringContaining(answer) } },
+          {
+            role: "ANSWER",
+            plan: { kind: "TEXT", body: expect.stringContaining(answer) },
+          },
         ],
       },
     });
@@ -852,6 +887,10 @@ describe("single-bubble composite opt-in", () => {
     const service = new ConversationWrapperService({
       repository: f.repository,
       logoResolver: f.logoResolver,
+      readReplyExecutionLimits: async () => ({
+        modelSteps: 12,
+        remoteCalls: 10,
+      }),
       compositeDependencies: {
         prepare,
         settings: f.mediaDependencies.readShopBrandPublicMediaConfiguration,
