@@ -204,6 +204,25 @@ describe("pinned published outreach profiles", () => {
       expect(f.client.call).not.toHaveBeenCalled();
     }
   });
+  it("accepts different capability wording and gives the model the pinned tool description", async () => {
+    const name = "commerce_get_product";
+    const f = fixture({
+      names: [name],
+      tools: [
+        { name, description: "Advertised capability wording", inputSchema },
+      ],
+    });
+    await f.service.connect();
+    expect(await f.service.tools()).toEqual([
+      { name, description: name, inputSchema },
+    ]);
+    await expect(
+      f.service.call(name, { query: "snowboard" }),
+    ).resolves.toMatchObject({
+      status: "OK",
+    });
+    expect(f.client.call).toHaveBeenCalledOnce();
+  });
   it("validates canonical input/results and bounds before returning data", async () => {
     const f = fixture();
     await f.service.connect();
