@@ -222,7 +222,12 @@ describe("one saved common recovery source production composition", () => {
       expect(result.multipartPlan?.parts.map(({ role }) => role)).toEqual(
         limit === 1 ? ["ANSWER"] : ["HEADER", "ANSWER"],
       );
-      expect(result.multipartPlan?.parts.at(-1)?.plan.body).toContain(answer);
+      const { boundaries } = result.commonLayout!;
+      expect(result.multipartPlan?.parts.map(({ plan }) => plan.body)).toEqual(
+        limit === 1
+          ? [boundaries.header + boundaries.body + boundaries.footer]
+          : [boundaries.header, boundaries.body + boundaries.footer],
+      );
       expect(
         mediaDependencies.prepareConversationProductImage,
       ).not.toHaveBeenCalled();
@@ -239,15 +244,20 @@ describe("one saved common recovery source production composition", () => {
       responseBody: answer,
       commercePresentation: presentation(answer),
     });
+    if (result.kind !== "rendered") throw new Error("reply not rendered");
+    const { boundaries } = result.commonLayout!;
     expect(result).toMatchObject({
       kind: "rendered",
       multipartPlan: {
         parts: [
-          { role: "HEADER", plan: { kind: "TEXT" } },
-          { role: "PRODUCT", plan: { kind: "IMAGE" } },
+          {
+            role: "HEADER",
+            plan: { kind: "TEXT", body: boundaries.header },
+          },
+          { role: "PRODUCT", plan: { kind: "IMAGE", body: "" } },
           {
             role: "ANSWER",
-            plan: { kind: "TEXT", body: expect.stringContaining(answer) },
+            plan: { kind: "TEXT", body: boundaries.body + boundaries.footer },
           },
         ],
       },
@@ -941,6 +951,7 @@ describe("single-bubble composite opt-in", () => {
       role: "HEADER",
       plan: {
         kind: "COMPOSITE_IMAGE",
+        body: "",
         image: {
           provenance: { product: null, displayName: "Saved Shop" },
         },
@@ -948,7 +959,7 @@ describe("single-bubble composite opt-in", () => {
     });
     expect(photo).toMatchObject({
       role: "PRODUCT",
-      plan: { kind: "IMAGE", image: { productId: "selected" } },
+      plan: { kind: "IMAGE", body: "", image: { productId: "selected" } },
     });
     expect(answer).toMatchObject({
       role: "ANSWER",

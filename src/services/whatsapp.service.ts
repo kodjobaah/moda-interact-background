@@ -359,7 +359,7 @@ export class WhatsAppService {
             ...(replyToProviderMessageId
               ? { context: { message_id: replyToProviderMessageId } }
               : {}),
-            image: { link, caption },
+            image: { link, ...(caption ? { caption } : {}) },
           }),
           signal: signal
             ? AbortSignal.any([signal, timeoutSignal])

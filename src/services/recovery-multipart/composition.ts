@@ -284,7 +284,7 @@ export async function composeCommonReply(
     const row =
       ordered && maxDeliveryParts >= 3 && mediaPresentation?.verifiedProducts
         ? await prepareMedia({
-            body: boundaries.footer,
+            body: commonLayout.variables["shop.name"],
             binding: {
               variable: "response.productImage",
               placement: "BEFORE_BODY",
@@ -343,7 +343,7 @@ export async function composeCommonReply(
                 plan: {
                   schemaVersion: 1,
                   kind: "TEXT",
-                  body: boundaries.header + boundaries.footer,
+                  body: boundaries.header,
                 },
               },
               ...bodyParts,
@@ -355,6 +355,7 @@ export async function composeCommonReply(
               },
             ],
         checkoutUrl: checkout,
+        ...(bodyParts ? { checkoutFooter: "FINAL_PART" as const } : {}),
       });
   } else {
     const headerBody = boundaries.header + boundaries.footer,
