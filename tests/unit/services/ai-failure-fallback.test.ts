@@ -210,6 +210,20 @@ describe("technical-generation failure recovery", () => {
       ),
     ).toBe(false),
   );
+  it.each(["DEADLINE", "UNAVAILABLE", "BUDGET_EXHAUSTED"])(
+    "prepares the saved fallback for a failed verification with %s",
+    (code) => {
+      expect(
+        eligibleGenerationFailure(
+          new CommerceHostError(
+            code,
+            false,
+            hostDiagnostic("presentation.verify", "HOST_PRESENTATION_REJECTED"),
+          ),
+        ),
+      ).toBe(true);
+    },
+  );
   it.each([401, 403])(
     "accepts model-account HTTP %s in the actual nested model diagnostic domain",
     (statusCode) => {

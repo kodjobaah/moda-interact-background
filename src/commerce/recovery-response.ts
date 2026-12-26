@@ -305,7 +305,11 @@ export async function composeRecoveryResponse({
           client.call(invocation, pair, signal),
         );
         if (fresh.status !== "OK")
-          throw new CommerceHostError(fresh.code, fresh.retryable);
+          throw new CommerceHostError(
+            fresh.code,
+            fresh.retryable,
+            hostDiagnostic("presentation.verify", "HOST_PRESENTATION_REJECTED"),
+          );
         const parsed = CommerceToolOutputs.commerce_get_product.safeParse(
           fresh.data,
         );
