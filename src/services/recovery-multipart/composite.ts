@@ -49,6 +49,7 @@ import type { CommercePresentationInput } from "../conversation-wrappers/contrac
 const Receipt = z.strictObject({
   schemaVersion: z.literal(2),
   displayName: z.string().optional(),
+  separateAnswer: z.literal(true).optional(),
   logo: ConversationPreparedBrandImageSchema,
   product: ConversationPreparedProductImageSchema.nullable(),
   verifiedProducts: ConversationVerifiedProductsSchema.nullable(),
@@ -178,7 +179,9 @@ export function compositeTrustedContextV2(
       runtimeSha256: r.runtimeSha256,
     },
     ...boundaries(common, policy),
-    body: common.boundaries.body + common.boundaries.footer,
+    body: r.separateAnswer
+      ? common.boundaries.footer
+      : common.boundaries.body + common.boundaries.footer,
     output: r.output,
   };
 }
@@ -229,6 +232,9 @@ export async function prepareCompositeReply(
     messageIdentity?: string;
     presentedPairs: { productId: string; variantId: string | null }[];
     presentation?: Pick<CommercePresentationInput, "verifiedProducts">;
+    bodyParts?: Parameters<
+      typeof buildRecoveryCompositeMultipartDeliveryPlanV2
+    >[0]["bodyParts"];
     deadlineAt: number;
     signal?: AbortSignal | undefined;
   },
@@ -285,9 +291,10 @@ export async function prepareCompositeReply(
   const mediaBudget = { maxBudgetMs };
   if (!Number.isFinite(budget) || budget <= 0 || input.signal?.aborted)
     return omit("BUDGET", "MEDIA_DEADLINE");
-  const captionFits =
-    Array.from(input.common.boundaries.body + input.common.boundaries.footer)
-      .length <= 1024;
+  const caption = input.bodyParts
+    ? input.common.boundaries.footer
+    : input.common.boundaries.body + input.common.boundaries.footer;
+  const captionFits = Array.from(caption).length <= 1024;
   if (!captionFits && !productRequested)
     return omit("PLAN", "CAPTION_TOO_LONG");
   const signal = input.signal
@@ -412,6 +419,7 @@ export async function prepareCompositeReply(
       schemaVersion: 2,
       ...sources,
       displayName: provenance.displayName,
+      ...(input.bodyParts ? { separateAnswer: true as const } : {}),
       templateReferenceHash: digest(canonicalJson(input.common.commonRef)),
       fontResourceSha256: identity.fontResourceSha256,
       runtimeSha256: identity.runtimeSha256,
@@ -438,7 +446,11 @@ export async function prepareCompositeReply(
     return {
       kind: "COMPOSITE" as const,
       plan: buildRecoveryCompositeMultipartDeliveryPlanV2(
-        { plan, trusted: finalTrusted },
+        {
+          plan,
+          trusted: finalTrusted,
+          ...(input.bodyParts ? { bodyParts: input.bodyParts } : {}),
+        },
         digest,
       ),
       receipt,

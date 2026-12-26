@@ -12,6 +12,8 @@ import {
 } from "./composite.js";
 import {
   buildRecoveryMultipartDeliveryPlan,
+  prepareRecoveryReplyPhotos,
+  recoveryReplyBodyParts,
   composeCommerceWhatsAppPreview,
   buildConversationBrandImageDeliveryPlan,
   type RecoveryCompositeMultipartDeliveryPlanV2,
@@ -196,15 +198,24 @@ export async function composeCommonReply(
       renderDiagnostic.refusal?.stage ?? "WRAPPER_BOUNDARIES",
       renderDiagnostic.refusal?.reason ?? "INVALID_COMMON_LAYOUT_BOUNDARIES",
     );
-  const basketProduct = !input.commercePresentation && input.source === "AI" &&
-    input.basketProduct?.shopId === context.shopId ? input.basketProduct : undefined;
+  const basketProduct =
+    !input.commercePresentation &&
+    input.source === "AI" &&
+    input.basketProduct?.shopId === context.shopId
+      ? input.basketProduct
+      : undefined;
   if (basketProduct?.products[0]) {
     const { productId, variantId } = basketProduct.products[0];
     presentedPairs = [{ productId, variantId }];
   }
-  let mediaPresentation = input.commercePresentation ??
+  let mediaPresentation =
+    input.commercePresentation ??
     (basketProduct ? { verifiedProducts: basketProduct } : undefined);
+  const ordered =
+    input.source === "AI" &&
+    process.env.RECOVERY_REPLY_BODY_PHOTOS_ENABLED === "true";
   if (
+    !ordered &&
     compositeReplyEnabled() &&
     input.source === "AI" &&
     input.commercePresentation?.envelope.answerKind === "ANSWER" &&
@@ -241,21 +252,57 @@ export async function composeCommonReply(
   let multipartPlan: RecoveryCompositeMultipartDeliveryPlanV2,
     brandMediaPolicy: BrandMediaPolicyRef | undefined,
     compositeReceipt: CompositeReceipt | undefined;
-  if (compositeReplyEnabled()) {
-    if (!readTemplateCompositeProfile(commonLayout))
+  if (ordered || compositeReplyEnabled()) {
+    if (!ordered && !readTemplateCompositeProfile(commonLayout))
       return refuse("COMPOSITE_PROFILE", "MISSING_COMPOSITE_PROFILE");
+    const deadlineAt =
+      input.mediaDeadlineAt ?? input.commercePresentation?.deadlineAt ?? 0;
+    const signal = input.mediaSignal ?? input.commercePresentation?.signal;
+    const photos =
+      ordered && mediaPresentation?.verifiedProducts
+        ? await prepareRecoveryReplyPhotos({
+            pairs: presentedPairs,
+            shopId: context.shopId,
+            prepare: async (pair) =>
+              (
+                await (
+                  deps.compositeDependencies?.product ??
+                  ((mediaInput) =>
+                    prepareConversationDelivery(
+                      mediaInput,
+                      deps.mediaDependencies,
+                    ))
+                )({
+                  body: boundaries.footer,
+                  binding: {
+                    variable: "response.productImage",
+                    placement: "BEFORE_BODY",
+                    optional: true,
+                  },
+                  shopId: context.shopId,
+                  displayedPairs: [pair],
+                  verifiedProducts: mediaPresentation.verifiedProducts,
+                  deadlineAt,
+                  signal,
+                })
+              ).plan,
+          })
+        : [];
+    const bodyParts = ordered
+      ? recoveryReplyBodyParts(boundaries, photos)
+      : undefined;
     const prepared = await prepareCompositeReply(
       {
         common: commonLayout,
         conversationId: input.conversationId,
         messageIdentity: input.messageIdentity,
-        presentedPairs,
-        ...(mediaPresentation ? { presentation: mediaPresentation } : {}),
-        deadlineAt:
-          input.mediaDeadlineAt ?? input.commercePresentation?.deadlineAt ?? 0,
-        ...((input.mediaSignal ?? input.commercePresentation?.signal)
-          ? { signal: input.mediaSignal ?? input.commercePresentation?.signal }
+        presentedPairs: ordered ? [] : presentedPairs,
+        ...(!ordered && mediaPresentation
+          ? { presentation: mediaPresentation }
           : {}),
+        deadlineAt,
+        ...(signal ? { signal } : {}),
+        ...(bodyParts ? { bodyParts } : {}),
       },
       {
         ...deps.compositeDependencies,
@@ -279,9 +326,24 @@ export async function composeCommonReply(
       }
     } else
       multipartPlan = buildRecoveryMultipartDeliveryPlan({
-        parts: [
-          { role: "ANSWER", plan: { schemaVersion: 1, kind: "TEXT", body } },
-        ],
+        parts: bodyParts
+          ? [
+              {
+                role: "HEADER",
+                plan: {
+                  schemaVersion: 1,
+                  kind: "TEXT",
+                  body: boundaries.header + boundaries.footer,
+                },
+              },
+              ...bodyParts,
+            ]
+          : [
+              {
+                role: "ANSWER",
+                plan: { schemaVersion: 1, kind: "TEXT", body },
+              },
+            ],
         checkoutUrl: checkout,
       });
   } else {
@@ -333,7 +395,10 @@ export async function composeCommonReply(
             shopId: context.shopId,
             displayedPairs: presentedPairs,
             verifiedProducts: mediaPresentation.verifiedProducts,
-            deadlineAt: input.commercePresentation?.deadlineAt ?? input.mediaDeadlineAt ?? Date.now(),
+            deadlineAt:
+              input.commercePresentation?.deadlineAt ??
+              input.mediaDeadlineAt ??
+              Date.now(),
             signal: input.commercePresentation?.signal,
           },
           deps.mediaDependencies,

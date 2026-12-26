@@ -30,6 +30,31 @@ export function exactCommonDecomposition(
           p.body === boundaries.body + boundaries.footer
       : p.body === body;
   }
+  const [first, ...rest] = parts;
+  if (
+    rest.at(-1)?.role === "ANSWER" &&
+    rest.at(-1)?.plan.body === boundaries.body + boundaries.footer &&
+    rest
+      .slice(0, -1)
+      .every(
+        ({ role, plan }) =>
+          role === "PRODUCT" && plan.body === boundaries.footer,
+      )
+  ) {
+    if (first?.plan.kind === "COMPOSITE_IMAGE")
+      return (
+        first.role === "HEADER" &&
+        first.plan.image.provenance.product === null &&
+        hasCanonicalCompositeFooter(common) &&
+        first.plan.logicalBody === body &&
+        first.plan.body === boundaries.footer
+      );
+    if (
+      first?.role === "HEADER" &&
+      first.plan.body === boundaries.header + boundaries.footer
+    )
+      return true;
+  }
   if (
     parts[0]!.role === "HEADER" &&
     parts[0]!.plan.kind === "TEXT" &&
