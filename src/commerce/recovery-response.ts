@@ -65,6 +65,7 @@ export async function composeRecoveryResponse({
   identityReceipt,
   responseContractHash,
   deadlineAt,
+  maxRemoteCalls,
   cancelled,
 }: {
   result: Extract<RunCommerceTurnResult, { ok: true }>;
@@ -86,6 +87,7 @@ export async function composeRecoveryResponse({
   identityReceipt: RecoveryIdentityDecisionReceipt | null;
   responseContractHash: string;
   deadlineAt: number;
+  maxRemoteCalls: number;
   cancelled: () => boolean;
 }): Promise<CommerceAgentResult> {
   const {
@@ -112,7 +114,7 @@ export async function composeRecoveryResponse({
   if (envelope.answerKind === "ANSWER" && envelope.evidenceIds.length > 0) {
     const refresh = await evidence.refresh(envelope.evidenceIds, {
       remoteCalls: usedCalls,
-      maxRemoteCalls: 10,
+      maxRemoteCalls,
       now: Date.now,
       assertCurrent: async () => {
         await assertCurrent();
@@ -292,7 +294,7 @@ export async function composeRecoveryResponse({
       },
       consumeBudget: () => {
         if (signal.aborted) throw new PresentationVerificationError("DEADLINE");
-        if (usedCalls >= 10)
+        if (usedCalls >= maxRemoteCalls)
           throw new PresentationVerificationError("BUDGET_EXHAUSTED");
         usedCalls += 1;
       },
