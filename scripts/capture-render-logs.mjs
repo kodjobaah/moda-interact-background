@@ -3,60 +3,140 @@ import { createWriteStream, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { parseArgs } from "node:util";
 
-const workerGroups = new Map([
-  [
-    "production-workers",
-    [
-      ["production-recovery-worker", "srv-dbpoil6c6qcc73e541j0"],
-      ["production-messaging-worker", "srv-dbpojjmc6qcc73e56on0"],
-    ],
+const releaseServices = {
+  "recovery-worker": ["srv-dbpoil6c6qcc73e541j0", "srv-dacl19vavr4c73fk4dj0"],
+  "messaging-worker": ["srv-dbpojjmc6qcc73e56on0", "srv-dacl19vavr4c73fk4dkg"],
+  "billing-worker": ["srv-dbpoil6c6qcc73e541lg", "srv-dag8r00u01pc73fflu9g"],
+  "shopify-event-worker": [
+    "srv-dbpoikuc6qcc73e541e0",
+    "srv-dacl19vavr4c73fk4dig",
   ],
-  [
-    "test-workers",
+  "shopify-app": ["srv-dbpoil6c6qcc73e541kg", "srv-dacl19vavr4c73fk4dk0"],
+  api: ["srv-dbpoikuc6qcc73e541eg", "srv-db2ktd2d0e5s73bg5org"],
+  admin: ["srv-dbpoikuc6qcc73e541h0", "srv-dacl19vavr4c73fk4dh0"],
+  commerce: ["srv-dbpojjmc6qcc73e56oog", "srv-dapbo29srm7s73eterm0"],
+  mcp: ["srv-dbpoikuc6qcc73e541gg", "srv-db6c2bvavr4c73atrvdg"],
+};
+const recoveryAndMessaging = ["recovery-worker", "messaging-worker"];
+const environments = ["production", "test"];
+
+function selectServices(environment, names) {
+  const index = environments.indexOf(environment);
+  return names.map((name) => [
+    `${environment}-${name}`,
+    releaseServices[name][index],
+  ]);
+}
+
+const serviceNames = Object.keys(releaseServices);
+const services = new Map(
+  environments.flatMap((environment) =>
+    selectServices(environment, serviceNames),
+  ),
+);
+const serviceGroups = new Map([
+  ...environments.flatMap((environment) => [
     [
-      ["test-recovery-worker", "srv-dacl19vavr4c73fk4dj0"],
-      ["test-messaging-worker", "srv-dacl19vavr4c73fk4dkg"],
+      `${environment}-workers`,
+      selectServices(environment, recoveryAndMessaging),
     ],
+    [
+      `${environment}-release-services`,
+      selectServices(environment, serviceNames),
+    ],
+  ]),
+  [
+    "recovery-messaging-workers",
+    environments.flatMap((environment) =>
+      selectServices(environment, recoveryAndMessaging),
+    ),
   ],
 ]);
-const workers = new Map([...workerGroups.values()].flat());
 
-const usage = `Usage: npm run capture-logs -- [WORKER] [--limit COUNT]
+const usage = `Usage: npm run capture-logs -- [TARGET] [--limit COUNT] [--start TIME] [--end TIME] [--level LEVELS] [--text QUERY]
 
-Workers:
-  production-recovery-worker
-  production-messaging-worker
-  production-workers            Capture both production workers (default)
-  test-recovery-worker
-  test-messaging-worker
-  test-workers                  Capture both test workers
+Groups:
+  production-workers            Production recovery and messaging workers (default)
+  test-workers                  Test recovery and messaging workers
+  recovery-messaging-workers    Recovery and messaging workers in both environments
+  production-release-services   All production services listed below
+  test-release-services         All test services listed below
 
-Each worker saves to its own file in logs/render/ using your Render CLI login.
-Stream until Ctrl+C, or use --limit COUNT for a snapshot from each worker.`;
+Single services (prefix with production- or test-):
+  ${serviceNames.join(", ")}
+
+Each service saves to its own file in logs/render/ using your Render CLI login.
+Stream until Ctrl+C, or supply a filter or --limit for a snapshot per service.
+Use RFC 3339 timestamps for --start and --end, for example 2026-12-24T22:52:39Z.
+Without --limit, Render uses its default snapshot size.`;
+
+function parseCaptureOptions(args) {
+  const { positionals, values } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      help: { type: "boolean", short: "h" },
+      limit: { type: "string" },
+      start: { type: "string" },
+      end: { type: "string" },
+      level: { type: "string" },
+      text: { type: "string" },
+    },
+  });
+  const { help, ...filters } = values;
+  if (help) return { help };
+
+  const [target = "production-workers"] = positionals;
+  const id = services.get(target);
+  const targets = serviceGroups.get(target) ?? (id ? [[target, id]] : []);
+  if (positionals.length > 1 || !targets.length)
+    throw new Error("Choose one service or service group.");
+  if (filters.limit !== undefined && !/^[1-9]\d*$/.test(filters.limit))
+    throw new Error("--limit must be a positive integer.");
+  if (Object.values(filters).some((value) => !value.trim()))
+    throw new Error("Snapshot filters require a value.");
+
+  for (const time of [filters.start, filters.end]) {
+    if (
+      time !== undefined &&
+      (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+        time,
+      ) ||
+        !Number.isFinite(Date.parse(time)))
+    ) {
+      throw new Error("--start and --end must use RFC 3339 timestamps.");
+    }
+  }
+  if (Date.parse(filters.start) > Date.parse(filters.end))
+    throw new Error("--start must be at or before --end.");
+
+  const logOptions = Object.entries(filters).flatMap(([key, value]) => [
+    `--${key}`,
+    value,
+  ]);
+  return { targets, logOptions: logOptions.length ? logOptions : ["--tail"] };
+}
 
 async function main(args) {
-  if (args.length === 1 && ["--help", "-h"].includes(args[0])) {
+  let options;
+  try {
+    options = parseCaptureOptions(args);
+  } catch (error) {
+    console.error(error.message);
+    console.error(usage);
+    return 64;
+  }
+  if (options.help) {
     console.log(usage);
     return 0;
   }
 
-  const target =
-    args[0] && !args[0].startsWith("-") ? args.shift() : "production-workers";
-  const serviceId = workers.get(target);
-  const targets =
-    workerGroups.get(target) ?? (serviceId ? [[target, serviceId]] : []);
-  const isSnapshot =
-    args.length === 2 && args[0] === "--limit" && /^[1-9]\d*$/.test(args[1]);
-  if (!targets.length || (args.length && !isSnapshot)) {
-    console.error(usage);
-    return 64;
-  }
-
+  const { targets, logOptions } = options;
   const logsDir = resolve("logs/render");
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, "");
-  const logOptions = isSnapshot ? args : ["--tail"];
   const env = { ...process.env };
   delete env.RENDER_API_KEY;
 
@@ -69,9 +149,9 @@ async function main(args) {
   process.once("SIGINT", () => stop(130));
   process.once("SIGTERM", () => stop(143));
 
-  async function capture([worker, id]) {
-    const path = resolve(logsDir, `${worker}-${stamp}-${process.pid}.log`);
-    console.log(`Saving ${worker} logs to ${path}`);
+  async function capture([service, id]) {
+    const path = resolve(logsDir, `${service}-${stamp}-${process.pid}.log`);
+    console.log(`Saving ${service} logs to ${path}`);
     const child = spawn(
       "render",
       ["logs", "--resources", id, "--output", "text", ...logOptions],
@@ -99,7 +179,7 @@ async function main(args) {
       let startError;
       child.once("error", (error) => {
         startError = error;
-        output.write(`${worker}: ${error.message}\n`);
+        output.write(`${service}: ${error.message}\n`);
       });
       child.once("close", (code) => {
         active.delete(child);
@@ -110,7 +190,7 @@ async function main(args) {
     const [status] = await Promise.all([closed, saved]);
     if (status !== 0 && !interrupted) {
       console.error(
-        `${worker} capture exited with status ${status}. See ${path}`,
+        `${service} capture exited with status ${status}. See ${path}`,
       );
     }
     return status;
