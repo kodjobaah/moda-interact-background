@@ -7,6 +7,8 @@ import {
   type DeliveryContinuityPolicy,
 } from "./delivery-continuity-policy.js";
 
+export const RECOVERY_WHATSAPP_DELIVERY_KEY = "recovery.whatsappDelivery";
+
 /** ARCH-043 Admin registry, including the 18 October moderation policy addition.
  * Keep this exact identity list in sync with the architect-approved Admin contract.
  * Background is not permitted to read all registered purposes. */
@@ -32,6 +34,7 @@ export const REGISTERED_KEYS = [
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
   DELIVERY_CONTINUITY_KEY,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 ] as const;
 export type RegisteredKey = (typeof REGISTERED_KEYS)[number];
 
@@ -49,6 +52,7 @@ export const BACKGROUND_READABLE_KEYS = [
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
   DELIVERY_CONTINUITY_KEY,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 ] as const;
 export type BackgroundReadableKey = (typeof BACKGROUND_READABLE_KEYS)[number];
 const allowed = new Set<string>(BACKGROUND_READABLE_KEYS);
@@ -194,6 +198,7 @@ export type KeyValues = {
   "woo.couponSync": WooCouponSyncPolicy;
   "commerce.recoveryExecution": RecoveryExecutionPolicy;
   [DELIVERY_CONTINUITY_KEY]: DeliveryContinuityPolicy;
+  [RECOVERY_WHATSAPP_DELIVERY_KEY]: { enabled: boolean };
   "omini.moderation": ModerationPolicy;
 };
 export type ConfigurationSnapshot<K extends BackgroundReadableKey> = Readonly<{
@@ -350,6 +355,12 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
   raw: unknown,
 ): KeyValues[K] {
   switch (key) {
+    case RECOVERY_WHATSAPP_DELIVERY_KEY: {
+      const { enabled } = objectFor(key, raw, ["enabled"]);
+      if (typeof enabled !== "boolean")
+        throw new PlatformConfigurationFailure("INVALID", key);
+      return { enabled } as KeyValues[K];
+    }
     case "shopBrand.publicMedia": {
       const row = objectFor(key, raw, ["publicOrigin", "bucketName"]);
       const origin = safeHttps(key, row.publicOrigin, true);

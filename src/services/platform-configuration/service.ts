@@ -17,6 +17,7 @@ import {
   type KeyValues,
   SHOP_BRAND_PUBLIC_MEDIA_DEFAULTS,
   RECOVERY_EXECUTION_DEFAULTS,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 } from "./contracts.js";
 import type {
   ConfigurationRepository,
@@ -44,6 +45,7 @@ const policies = new Set<string>([
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
   DELIVERY_CONTINUITY_KEY,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 ]);
 
 function strictB64(input: unknown, length?: number): Uint8Array {
@@ -296,6 +298,14 @@ export function createBackgroundPlatformConfigurationService(input: {
                 SHOP_BRAND_PUBLIC_MEDIA_DEFAULTS,
               ),
             ),
+          });
+          continue;
+        }
+        if (!row && key === RECOVERY_WHATSAPP_DELIVERY_KEY) {
+          output[key] = Object.freeze({
+            key,
+            version: 0,
+            value: Object.freeze({ enabled: input.environment !== "test" }),
           });
           continue;
         }

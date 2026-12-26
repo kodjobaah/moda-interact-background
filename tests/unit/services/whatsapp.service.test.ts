@@ -8,13 +8,16 @@ import {
 
 vi.mock("../../../src/services/platform-configuration/consumers.js", () => ({
   platformConsumerConfiguration: {
-    read: async () => ({
-      value: {
-        phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || "",
-        businessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || "",
-        accessToken: process.env.WHATSAPP_ACCESS_TOKEN || "",
-      },
-    }),
+    read: async (key: string) =>
+      key === "recovery.whatsappDelivery"
+        ? { value: { enabled: process.env.TEST_RECOVERY_DELIVERY !== "off" } }
+        : {
+            value: {
+              phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || "",
+              businessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || "",
+              accessToken: process.env.WHATSAPP_ACCESS_TOKEN || "",
+            },
+          },
   },
 }));
 
@@ -32,6 +35,35 @@ describe("WhatsAppService API base URL", () => {
     vi.stubEnv("WHATSAPP_BUSINESS_ACCOUNT_ID", businessAccountId);
     vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", phoneNumberId);
     vi.stubEnv("WHATSAPP_ACCESS_TOKEN", accessToken);
+  });
+
+  it("blocks every send before network dispatch when real delivery is off", async () => {
+    vi.stubEnv("TEST_RECOVERY_DELIVERY", "off");
+    const transport = vi.fn<typeof fetch>();
+    const service = new WhatsAppService(transport);
+    const paused = {
+      code: "configuration-missing",
+      message: "Real WhatsApp recovery delivery is paused",
+    };
+    await expect(
+      service.assertOutboundSenderConfigured(),
+    ).rejects.toMatchObject(paused);
+    await expect(service.sendWhatsAppText(input)).rejects.toMatchObject(paused);
+    await expect(
+      service.sendWhatsAppImage({
+        to: input.to,
+        link: "https://example.com/image.jpg",
+        caption: input.text,
+      }),
+    ).rejects.toMatchObject(paused);
+    await expect(
+      service.sendWhatsAppTemplate({
+        to: input.to,
+        templateName: "initial_reminder",
+        languageCode: "en",
+      }),
+    ).rejects.toMatchObject(paused);
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it.each(["0", "1"])(

@@ -96,9 +96,9 @@ function setup(initial: ConfigurationRow[]) {
 }
 
 describe("ARCH-043 Background typed configuration read boundary", () => {
-  it("recognises 21 exact registry identities, reads thirteen purposes, and denies the other eight", async () => {
-    expect(new Set(REGISTERED_KEYS).size).toBe(21);
-    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(13);
+  it("recognises 22 exact registry identities, reads fourteen purposes, and denies the other eight", async () => {
+    expect(new Set(REGISTERED_KEYS).size).toBe(22);
+    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(14);
     const { service, readRows } = setup([]);
     for (const key of REGISTERED_KEYS.filter(
       (key) => !BACKGROUND_READABLE_KEYS.includes(key as never),
@@ -108,6 +108,25 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
       });
     }
     expect(readRows).not.toHaveBeenCalled();
+  });
+
+  it("defaults real delivery off in Test and accepts an explicit override", async () => {
+    const { service, update } = setup([]);
+    expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
+      version: 0,
+      value: { enabled: false },
+    });
+    update([row("recovery.whatsappDelivery", { enabled: true })]);
+    expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
+      version: 1,
+      value: { enabled: true },
+    });
+    update([row("recovery.whatsappDelivery", { enabled: "true" })]);
+    await expect(
+      service.read("recovery.whatsappDelivery"),
+    ).rejects.toMatchObject({
+      code: "INVALID",
+    });
   });
 
   it("exposes omini.moderation as a typed policy with exact Admin defaults and fresh revision", async () => {
@@ -236,6 +255,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
       },
       "commerce.recoveryExecution": RECOVERY_EXECUTION_DEFAULTS,
       [DELIVERY_CONTINUITY_KEY]: DELIVERY_CONTINUITY_DEFAULTS,
+      "recovery.whatsappDelivery": { enabled: true },
       "ai.providers": {
         openAiApiKey: "openai-generic-secret",
         groqApiKey: "groq-generic-secret",
@@ -252,6 +272,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
           "shopBrand.publicMedia",
           "commerce.recoveryExecution",
           DELIVERY_CONTINUITY_KEY,
+          "recovery.whatsappDelivery",
         ].includes(key)
           ? value
           : seal(key, 1, value),
@@ -261,7 +282,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
     for (const key of BACKGROUND_READABLE_KEYS) {
       expect((await context.service.read(key)).value).toEqual(values[key]);
     }
-    expect(context.readRows).toHaveBeenCalledTimes(13);
+    expect(context.readRows).toHaveBeenCalledTimes(14);
   });
 
   it("reads the configured outreach ceiling and defaults legacy rows", async () => {

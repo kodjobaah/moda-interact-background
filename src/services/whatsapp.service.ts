@@ -10,6 +10,7 @@ import {
   type StructuredLogger,
 } from "@modainteract/moda-interact-shared/logging";
 import { platformConsumerConfiguration } from "./platform-configuration/consumers.js";
+import { RECOVERY_WHATSAPP_DELIVERY_KEY } from "./platform-configuration/contracts.js";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import type {
   SendMessageResult,
@@ -100,10 +101,29 @@ export class WhatsAppService {
       Partial<Pick<StructuredLogger, "info">> = defaultLogger,
   ) {}
 
+  private async assertRecoveryDeliveryEnabled(): Promise<void> {
+    const policy = await platformConsumerConfiguration
+      .read(RECOVERY_WHATSAPP_DELIVERY_KEY)
+      .catch(() => {
+        throw new WhatsAppServiceError(
+          "configuration-missing",
+          "WhatsApp recovery delivery policy is unavailable",
+        );
+      });
+    if (!policy.value.enabled) {
+      this.logger.info?.("whatsapp.recovery_delivery.paused", {});
+      throw new WhatsAppServiceError(
+        "configuration-missing",
+        "Real WhatsApp recovery delivery is paused",
+      );
+    }
+  }
+
   /** Validate encrypted sender credentials before a HUMAN dispatch permit is committed.
    * The provider send still reads the latest credentials independently.
    */
   async assertOutboundSenderConfigured(): Promise<void> {
+    await this.assertRecoveryDeliveryEnabled();
     const { value } =
       await platformConsumerConfiguration.read("messaging.sender");
     if (
@@ -171,6 +191,10 @@ export class WhatsAppService {
       process.env.WHATSAPP_API_BASE_URL?.trim() || DEFAULT_WHATSAPP_API_BASE_URL
     ).replace(/\/+$/, "");
 
+    const timeoutSignal = AbortSignal.timeout(
+      await readDeliveryTimeout("whatsappSendTimeoutMs"),
+    );
+    await this.assertRecoveryDeliveryEnabled();
     let response: Response;
     try {
       emitCredentialDiagnostic({
@@ -215,15 +239,8 @@ export class WhatsAppService {
             },
           }),
           signal: signal
-            ? AbortSignal.any([
-                signal,
-                AbortSignal.timeout(
-                  await readDeliveryTimeout("whatsappSendTimeoutMs"),
-                ),
-              ])
-            : AbortSignal.timeout(
-                await readDeliveryTimeout("whatsappSendTimeoutMs"),
-              ),
+            ? AbortSignal.any([signal, timeoutSignal])
+            : timeoutSignal,
         },
       );
     } catch (error) {
@@ -300,6 +317,10 @@ export class WhatsAppService {
       process.env.WHATSAPP_API_BASE_URL?.trim() || DEFAULT_WHATSAPP_API_BASE_URL
     ).replace(/\/+$/, "");
 
+    const timeoutSignal = AbortSignal.timeout(
+      await readDeliveryTimeout("whatsappSendTimeoutMs"),
+    );
+    await this.assertRecoveryDeliveryEnabled();
     let response: Response;
     try {
       emitCredentialDiagnostic({
@@ -341,15 +362,8 @@ export class WhatsAppService {
             image: { link, caption },
           }),
           signal: signal
-            ? AbortSignal.any([
-                signal,
-                AbortSignal.timeout(
-                  await readDeliveryTimeout("whatsappSendTimeoutMs"),
-                ),
-              ])
-            : AbortSignal.timeout(
-                await readDeliveryTimeout("whatsappSendTimeoutMs"),
-              ),
+            ? AbortSignal.any([signal, timeoutSignal])
+            : timeoutSignal,
         },
       );
     } catch (error) {
@@ -487,6 +501,10 @@ export class WhatsAppService {
       ...(components.length > 0 ? { components } : {}),
     };
 
+    const timeoutSignal = AbortSignal.timeout(
+      await readDeliveryTimeout("whatsappSendTimeoutMs"),
+    );
+    await this.assertRecoveryDeliveryEnabled();
     let response: Response;
     try {
       emitCredentialDiagnostic({
@@ -518,9 +536,7 @@ export class WhatsAppService {
             type: "template",
             template,
           }),
-          signal: AbortSignal.timeout(
-            await readDeliveryTimeout("whatsappSendTimeoutMs"),
-          ),
+          signal: timeoutSignal,
         },
       );
     } catch (error) {
