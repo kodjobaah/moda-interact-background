@@ -10,7 +10,6 @@ import {
 import { createRecoveryModel } from "./recovery-model.js";
 import { makeRecoveryTerminalFinalizer } from "./recovery-terminal-finalizer.js";
 import { structuredFinalizationInstructions } from "./structured-finalization-instructions.js";
-import { planCommerceVerificationBudget } from "@modainteract/moda-interact-shared/commerce";
 import { createProductContextRepository } from "./product-context-repository.js";
 import { PresentationVerificationError } from "./presentation.js";
 import {
@@ -18,6 +17,7 @@ import {
   shopVoiceInstruction,
 } from "./product-discovery-instructions.js";
 import { createRecoveryTools } from "./recovery-tools.js";
+import { readRecoveryReplyExecutionLimits } from "../services/platform-configuration/consumers.js";
 import { composeRecoveryResponse } from "./recovery-response.js";
 import {
   DETECTION_CONFIDENCE_THRESHOLD,
@@ -33,6 +33,8 @@ import {
   prepareCurrentCustomerMessages,
   type CommerceCurrentCustomerMessages,
   CommerceTurnIdentitySchema,
+  DEFAULT_COMMERCE_RUNNER_LIMITS,
+  planCommerceVerificationBudget,
   verifyResponseContract,
 } from "@modainteract/moda-interact-shared/commerce";
 import {
@@ -337,6 +339,9 @@ async function execute(
     }
     throw error;
   }
+  const replyLimits = deps.resolvedBudgetForTest
+    ? DEFAULT_COMMERCE_RUNNER_LIMITS
+    : await readRecoveryReplyExecutionLimits();
   const mediaTurnStartedAt = Date.now();
   const signal = AbortSignal.any([
     AbortSignal.timeout(budget.deadlineMs),
@@ -719,7 +724,9 @@ async function execute(
       budgets: {
         deadlineMs: budget.deadlineMs,
         outputTokens: budget.outputTokens,
-        remoteCalls: planCommerceVerificationBudget(10).discoveryCalls,
+        modelSteps: replyLimits.modelSteps,
+        remoteCalls: planCommerceVerificationBudget(replyLimits.remoteCalls)
+          .discoveryCalls,
       },
       dependencies: {
         ...(terminalFinalizer ? { finalizeTerminal: terminalFinalizer } : {}),
@@ -830,6 +837,7 @@ async function execute(
       identityReceipt: identityDecisionState.receipt,
       responseContractHash: manifest.responseContractHash,
       deadlineAt: mediaTurnStartedAt + budget.deadlineMs,
+      maxRemoteCalls: replyLimits.remoteCalls,
       cancelled: () => deps.signal?.aborted === true,
     });
   } finally {

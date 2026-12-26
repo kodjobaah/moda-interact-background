@@ -1,3 +1,8 @@
+import {
+  RECOVERY_REPLY_EXECUTION_KEY,
+  RecoveryReplyExecutionLimitsSchema,
+  type RecoveryReplyExecutionLimits,
+} from "@modainteract/moda-interact-shared/commerce";
 import { PlatformConfigurationFailure } from "./errors.js";
 import {
   DELIVERY_CONTINUITY_KEY,
@@ -33,6 +38,7 @@ export const REGISTERED_KEYS = [
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  RECOVERY_REPLY_EXECUTION_KEY,
   DELIVERY_CONTINUITY_KEY,
   RECOVERY_WHATSAPP_DELIVERY_KEY,
 ] as const;
@@ -51,6 +57,7 @@ export const BACKGROUND_READABLE_KEYS = [
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  RECOVERY_REPLY_EXECUTION_KEY,
   DELIVERY_CONTINUITY_KEY,
   RECOVERY_WHATSAPP_DELIVERY_KEY,
 ] as const;
@@ -197,6 +204,7 @@ export type KeyValues = {
   "speech.transcription": SpeechPolicy;
   "woo.couponSync": WooCouponSyncPolicy;
   "commerce.recoveryExecution": RecoveryExecutionPolicy;
+  [RECOVERY_REPLY_EXECUTION_KEY]: RecoveryReplyExecutionLimits;
   [DELIVERY_CONTINUITY_KEY]: DeliveryContinuityPolicy;
   [RECOVERY_WHATSAPP_DELIVERY_KEY]: { enabled: boolean };
   "omini.moderation": ModerationPolicy;
@@ -406,6 +414,11 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
         values[field] = integer(key, value, min, max);
       }
       return values as KeyValues[K];
+    }
+    case RECOVERY_REPLY_EXECUTION_KEY: {
+      const limits = RecoveryReplyExecutionLimitsSchema.safeParse(raw);
+      if (!limits.success) throw new PlatformConfigurationFailure("INVALID", key);
+      return limits.data as KeyValues[K];
     }
     case "commerce.recoveryExecution": {
       const defaults = RECOVERY_EXECUTION_DEFAULTS;

@@ -96,9 +96,9 @@ function setup(initial: ConfigurationRow[]) {
 }
 
 describe("ARCH-043 Background typed configuration read boundary", () => {
-  it("recognises 22 exact registry identities, reads fourteen purposes, and denies the other eight", async () => {
-    expect(new Set(REGISTERED_KEYS).size).toBe(22);
-    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(14);
+  it("recognises 23 exact registry identities, reads fifteen purposes, and denies the other eight", async () => {
+    expect(new Set(REGISTERED_KEYS).size).toBe(23);
+    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(15);
     const { service, readRows } = setup([]);
     for (const key of REGISTERED_KEYS.filter(
       (key) => !BACKGROUND_READABLE_KEYS.includes(key as never),
@@ -254,6 +254,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
         bucketName: "moda-interact-shop-brands",
       },
       "commerce.recoveryExecution": RECOVERY_EXECUTION_DEFAULTS,
+      "commerce.recoveryReply": { modelSteps: 8, remoteCalls: 12 },
       [DELIVERY_CONTINUITY_KEY]: DELIVERY_CONTINUITY_DEFAULTS,
       "recovery.whatsappDelivery": { enabled: true },
       "ai.providers": {
@@ -271,6 +272,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
           "omini.moderation",
           "shopBrand.publicMedia",
           "commerce.recoveryExecution",
+          "commerce.recoveryReply",
           DELIVERY_CONTINUITY_KEY,
           "recovery.whatsappDelivery",
         ].includes(key)
@@ -282,7 +284,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
     for (const key of BACKGROUND_READABLE_KEYS) {
       expect((await context.service.read(key)).value).toEqual(values[key]);
     }
-    expect(context.readRows).toHaveBeenCalledTimes(14);
+    expect(context.readRows).toHaveBeenCalledTimes(15);
   });
 
   it("reads the configured outreach ceiling and defaults legacy rows", async () => {
