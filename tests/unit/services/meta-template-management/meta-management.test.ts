@@ -56,7 +56,7 @@ const claim = {
   providerId: null,
   submissionState: "SUBMITTING",
 };
-function fixture() {
+function fixture(canManageTemplates?: () => Promise<boolean>) {
   const repository = {
     load: vi.fn(async () => record),
     claim: vi.fn(async () => claim),
@@ -87,12 +87,46 @@ function fixture() {
     repository as never,
     provider,
     reporting as never,
+    canManageTemplates,
   );
   return { service, repository, provider, reporting };
 }
 
 describe("BG003 Meta template management", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("uses the latest Admin setting for polling and webhook jobs", async () => {
+    const canManageTemplates = vi.fn(async () => false);
+    const f = fixture(canManageTemplates);
+    await expect(f.service.processDueRegistrations()).resolves.toEqual({
+      inspected: 0,
+      processed: 0,
+    });
+    await expect(
+      f.service.processTemplateStatusObservation({
+        eventIdentity: "test-observation",
+        wabaId: record.wabaId,
+        providerTemplateName: record.providerTemplateName,
+        providerLanguageCode: "en",
+        providerStatus: "APPROVED",
+        occurredAt: now.toISOString(),
+      }),
+    ).resolves.toBe("disabled");
+    expect(f.repository.listDue).not.toHaveBeenCalled();
+    expect(f.repository.recordObservation).not.toHaveBeenCalled();
+    expect(f.provider.find).not.toHaveBeenCalled();
+    expect(f.provider.verifyWaba).not.toHaveBeenCalled();
+
+    canManageTemplates.mockResolvedValue(true);
+    f.repository.listDue.mockResolvedValue([
+      { id: record.id, submissionState: "READY_TO_SUBMIT" },
+    ] as never);
+    await expect(f.service.processDueRegistrations()).resolves.toEqual({
+      inspected: 1,
+      processed: 1,
+    });
+    expect(f.provider.create).toHaveBeenCalledOnce();
+  });
 
   it("normal timer routes Admin requests only through reconciliation, never submission", async () => {
     const f = fixture();
