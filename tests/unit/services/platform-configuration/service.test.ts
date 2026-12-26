@@ -110,16 +110,27 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
     expect(readRows).not.toHaveBeenCalled();
   });
 
-  it("defaults real delivery off in Test and accepts an explicit override", async () => {
+  it("defaults delivery and Meta template management off in Test", async () => {
     const { service, update } = setup([]);
     expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
       version: 0,
-      value: { enabled: false },
+      value: { enabled: false, manageTemplates: false },
     });
     update([row("recovery.whatsappDelivery", { enabled: true })]);
     expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
       version: 1,
-      value: { enabled: true },
+      value: { enabled: true, manageTemplates: false },
+    });
+    update([
+      row(
+        "recovery.whatsappDelivery",
+        { enabled: false, manageTemplates: true },
+        2,
+      ),
+    ]);
+    expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
+      version: 2,
+      value: { enabled: false, manageTemplates: true },
     });
     update([row("recovery.whatsappDelivery", { enabled: "true" })]);
     await expect(
@@ -255,7 +266,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
       },
       "commerce.recoveryExecution": RECOVERY_EXECUTION_DEFAULTS,
       [DELIVERY_CONTINUITY_KEY]: DELIVERY_CONTINUITY_DEFAULTS,
-      "recovery.whatsappDelivery": { enabled: true },
+      "recovery.whatsappDelivery": { enabled: true, manageTemplates: true },
       "ai.providers": {
         openAiApiKey: "openai-generic-secret",
         groqApiKey: "groq-generic-secret",
