@@ -198,7 +198,10 @@ export type KeyValues = {
   "woo.couponSync": WooCouponSyncPolicy;
   "commerce.recoveryExecution": RecoveryExecutionPolicy;
   [DELIVERY_CONTINUITY_KEY]: DeliveryContinuityPolicy;
-  [RECOVERY_WHATSAPP_DELIVERY_KEY]: { enabled: boolean };
+  [RECOVERY_WHATSAPP_DELIVERY_KEY]: {
+    enabled: boolean;
+    manageTemplates: boolean;
+  };
   "omini.moderation": ModerationPolicy;
 };
 export type ConfigurationSnapshot<K extends BackgroundReadableKey> = Readonly<{
@@ -356,10 +359,13 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
 ): KeyValues[K] {
   switch (key) {
     case RECOVERY_WHATSAPP_DELIVERY_KEY: {
-      const { enabled } = objectFor(key, raw, ["enabled"]);
-      if (typeof enabled !== "boolean")
+      const { enabled, manageTemplates } = objectFor(key, raw, [
+        "enabled",
+        "manageTemplates",
+      ]);
+      if (typeof enabled !== "boolean" || typeof manageTemplates !== "boolean")
         throw new PlatformConfigurationFailure("INVALID", key);
-      return { enabled } as KeyValues[K];
+      return { enabled, manageTemplates } as KeyValues[K];
     }
     case "shopBrand.publicMedia": {
       const row = objectFor(key, raw, ["publicOrigin", "bucketName"]);

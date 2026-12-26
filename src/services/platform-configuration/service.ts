@@ -225,6 +225,12 @@ export function createBackgroundPlatformConfigurationService(input: {
         throw new PlatformConfigurationFailure("UNSEAL_FAILED", key);
       }
     }
+    if (key === RECOVERY_WHATSAPP_DELIVERY_KEY && record(plaintext)) {
+      plaintext = {
+        manageTemplates: input.environment !== "test",
+        ...plaintext,
+      };
+    }
     const result = decodeConfiguration(key, plaintext);
     // Historical rows remain decodable; runtime credentials use the deployment key map.
     if (key === "commerce.connectionKeys") {
@@ -305,7 +311,10 @@ export function createBackgroundPlatformConfigurationService(input: {
           output[key] = Object.freeze({
             key,
             version: 0,
-            value: Object.freeze({ enabled: input.environment !== "test" }),
+            value: Object.freeze({
+              enabled: input.environment !== "test",
+              manageTemplates: input.environment !== "test",
+            }),
           });
           continue;
         }
