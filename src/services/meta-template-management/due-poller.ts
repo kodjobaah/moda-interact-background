@@ -80,6 +80,11 @@ export function startMetaTemplateDuePoller({
 }
 
 export function startProductionMetaTemplateDuePoller(): () => Promise<void> {
+  if (resolveDeploymentEnvironmentName() === "test") {
+    logger.info("meta.template.due.disabled", {});
+    return async () => {};
+  }
+
   return startMetaTemplateDuePoller({
     processDue: (limit) =>
       metaTemplateManagementService.processDueRegistrations(limit),
