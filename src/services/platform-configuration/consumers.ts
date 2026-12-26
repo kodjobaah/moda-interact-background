@@ -1,3 +1,4 @@
+import { RECOVERY_REPLY_EXECUTION_KEY } from "@modainteract/moda-interact-shared/commerce";
 /** ARCH-043 consumer adapters. Shared source of truth remains BACKGROUND-001. */
 import {
   parseCredentialKeyring,
@@ -24,6 +25,10 @@ export async function readShopBrandPublicMediaConfiguration() {
 /** Read the current environment's validated policy, not a process constant. */
 export async function readDeliveryContinuityPolicy() {
   return (await configuration.read(DELIVERY_CONTINUITY_KEY)).value;
+}
+
+export async function readRecoveryReplyExecutionLimits() {
+  return (await configuration.read(RECOVERY_REPLY_EXECUTION_KEY)).value;
 }
 
 export async function readRecoveryExecutionPolicy() {

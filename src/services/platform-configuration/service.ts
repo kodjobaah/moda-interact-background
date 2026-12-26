@@ -1,5 +1,9 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
+import {
+  DEFAULT_COMMERCE_RUNNER_LIMITS,
+  RECOVERY_REPLY_EXECUTION_KEY,
+} from "@modainteract/moda-interact-shared/commerce";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
 import {
   decryptCredential,
@@ -44,6 +48,7 @@ const policies = new Set<string>([
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  RECOVERY_REPLY_EXECUTION_KEY,
   DELIVERY_CONTINUITY_KEY,
   RECOVERY_WHATSAPP_DELIVERY_KEY,
 ]);
@@ -319,6 +324,14 @@ export function createBackgroundPlatformConfigurationService(input: {
                 DELIVERY_CONTINUITY_DEFAULTS,
               ),
             ),
+          });
+          continue;
+        }
+        if (!row && key === RECOVERY_REPLY_EXECUTION_KEY) {
+          output[key] = Object.freeze({
+            key,
+            version: 0,
+            value: DEFAULT_COMMERCE_RUNNER_LIMITS,
           });
           continue;
         }
