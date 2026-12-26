@@ -20,6 +20,8 @@ import {
   type MetaTemplateProvider,
 } from "./meta-graph.adapter.js";
 import { MetaTemplateRepository } from "./repository.js";
+import { platformConsumerConfiguration } from "../platform-configuration/consumers.js";
+import { RECOVERY_WHATSAPP_DELIVERY_KEY } from "../platform-configuration/contracts.js";
 import type { TrustedMetaImageSampleHandle } from "./image-header-sample.js";
 
 const logger = createLogger({
@@ -37,6 +39,8 @@ export class MetaTemplateManagementService {
       StructuredLogger,
       "info" | "warn" | "error"
     > = logger,
+    private readonly canManageTemplates: () => Promise<boolean> = async () =>
+      true,
   ) {}
 
   async submitPreparedRegistration(
@@ -433,10 +437,16 @@ export class MetaTemplateManagementService {
   async processDueRegistrations(
     limit = 25,
   ): Promise<{ inspected: number; processed: number }> {
+    if (!(await this.canManageTemplates())) {
+      this.reporting.info("meta.template.due.disabled", {});
+      return { inspected: 0, processed: 0 };
+    }
     const due = await this.repository.listDue(limit);
     let processed = 0;
     const failures: unknown[] = [];
-    for (const item of due) {
+    for (const [index, item] of due.entries()) {
+      // A saved switch change stops the batch before starting another registration.
+      if (index > 0 && !(await this.canManageTemplates())) break;
       try {
         if (item.adminReceiptIds) {
           const outcome = await this.reconcileRegistration(
@@ -502,7 +512,9 @@ export class MetaTemplateManagementService {
    * Receipt and UNKNOWN fence commit before Meta GET. */
   async processTemplateStatusObservation(
     input: AuthenticatedTemplateObservation,
-  ): Promise<"duplicate" | "unmatched" | ReconcileOutcome["kind"]> {
+  ): Promise<
+    "disabled" | "duplicate" | "unmatched" | ReconcileOutcome["kind"]
+  > {
     try {
       // Meta's webhook samples use BCP-47 separators (pt-BR), while persisted
       // template registrations use Meta provider codes (pt_BR). Normalize before
@@ -528,6 +540,10 @@ export class MetaTemplateManagementService {
           "INVALID_AUTHENTICATED_OBSERVATION",
           "blocked",
         );
+      }
+      if (!(await this.canManageTemplates())) {
+        this.reporting.info("whatsapp.template_status.disabled", {});
+        return "disabled";
       }
       const receipt = await this.repository.recordObservation({
         ...input,
@@ -566,5 +582,11 @@ export class MetaTemplateManagementService {
   }
 }
 
-export const metaTemplateManagementService =
-  new MetaTemplateManagementService();
+export const metaTemplateManagementService = new MetaTemplateManagementService(
+  undefined,
+  undefined,
+  undefined,
+  async () =>
+    (await platformConsumerConfiguration.read(RECOVERY_WHATSAPP_DELIVERY_KEY))
+      .value.manageTemplates,
+);
