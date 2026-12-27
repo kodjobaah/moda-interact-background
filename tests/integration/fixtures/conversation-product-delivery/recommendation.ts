@@ -74,8 +74,6 @@ export function recommendation(
     if (!url) throw new Error("Fixture requires a verified product URL");
     return url;
   });
-  // Keep the recommendation under the caption target. This tests a complete
-  // short answer rather than the existing long-caption compaction policy.
   const replyText = products.map((p, i) => `${p.title}: ${urls[i]}`).join("\n");
   const presentation: CommercePresentationInput = {
     envelope: {

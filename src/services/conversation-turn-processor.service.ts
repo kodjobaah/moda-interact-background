@@ -1263,8 +1263,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
                   controlRevision ??
                   -1,
                 firstPair: composed.presentedPairs?.[0] ?? null,
-                ...(process.env.RECOVERY_REPLY_BODY_PHOTOS_ENABLED === "true" &&
-                composed.multipartPlan?.parts.some(
+                ...(composed.multipartPlan?.parts.some(
                   ({ role }) => role === "PRODUCT",
                 ) &&
                 composed.presentedPairs

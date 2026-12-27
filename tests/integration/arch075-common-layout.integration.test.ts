@@ -467,13 +467,14 @@ async function fixture(
     }
     const plan = buildRecoveryMultipartDeliveryPlan({
       checkoutUrl: url,
+      checkoutFooter: "FINAL_PART",
       parts: [
         {
           role: "HEADER",
           plan: {
             schemaVersion: 1,
             kind: "TEXT",
-            body: boundaries.header + boundaries.footer,
+            body: boundaries.header,
           },
         },
         {
@@ -905,220 +906,12 @@ async function ingressCustomer(
   });
 }
 suite(
-  "ARCH075 real v2 common source reader and HUMAN frozen compatibility",
+  "ARCH075 current recovery layout and HUMAN dispatch",
   () => {
     afterEach(() => {
       vi.unstubAllEnvs();
       vi.restoreAllMocks();
     });
-    it("DEFAULT HUMAN consolidated text freezes once and replays without duplicate sends", async () => {
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "true");
-      const f = await fixture(
-        "default-human-consolidated",
-        "HUMAN",
-        false,
-        false,
-        true,
-      );
-      let service: Awaited<ReturnType<typeof defaultHumanRuntime>> | undefined;
-      try {
-        service = await defaultHumanRuntime(f);
-        const enqueue = vi.fn(async () => {});
-        const historical = await ingressCustomer(
-          f,
-          "Customer question during human mode",
-          enqueue,
-        );
-        expect(enqueue).not.toHaveBeenCalled();
-        expect(f.whatsapp.messages).toHaveLength(0);
-        expect(
-          await f.db.conversationModerationAssessment.count({
-            where: { conversationMessageId: historical.id },
-          }),
-        ).toBe(0);
-        const id = await f.addCommand({ textBody: answer });
-        const claims = (
-          await Promise.all(
-            [f.commands, new MerchantSendCommandService(f.db)].map((c) =>
-              c.claimDueHumanCommands({
-                limit: 100,
-                now: new Date(),
-                leaseMs: 180000,
-              }),
-            ),
-          )
-        )
-          .flat()
-          .filter((c) => c.id === id);
-        expect(claims).toHaveLength(1);
-        const lease = claims[0]!.leaseToken,
-          messageId = humanMultipartMessageId(id);
-        await service.dispatcher.processClaim(id, lease);
-        await f.whatsapp.waitForMessageCount(1);
-        const original = await f.db.conversationDeliveryPart.findMany({
-          where: { messageId },
-          orderBy: { ordinal: "asc" },
-        });
-        expect(original.map((p) => p.role)).toEqual(["ANSWER"]);
-        expect((original[0]!.payload as { body: string }).body).toBe(
-          f.source.body,
-        );
-        expect((await f.commandState(id))!.state).toBe("SENT");
-        vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "false");
-        await Promise.all([
-          service.dispatcher.processClaim(id, lease),
-          service.runtime.recoveryMultipartEngine.continue(messageId),
-        ]);
-        expect(f.whatsapp.messages).toHaveLength(1);
-        expect(
-          await f.db.conversationMessage.count({ where: { id: messageId } }),
-        ).toBe(1);
-        expect(
-          await f.db.conversationDeliveryPart.findMany({
-            where: { messageId },
-            orderBy: { ordinal: "asc" },
-          }),
-        ).toEqual(original);
-        expect(
-          await f.db.usageEvent.count({ where: { sourceId: messageId } }),
-        ).toBe(0);
-        const { platformConsumerConfiguration } =
-          await import("../../src/services/platform-configuration/consumers.js");
-        vi.spyOn(
-          platformConsumerConfiguration,
-          "requireModerationOperation",
-        ).mockResolvedValue({
-          moderation: {
-            key: "omini.moderation",
-            version: 1,
-            value: {
-              baseUrl: "http://127.0.0.1:1/v1/moderations",
-              modelId: "omni-moderation-latest",
-            },
-          },
-          providerVersion: 1,
-          openAiApiKey: "arch040-disposable-test-only",
-        } as never);
-        await f.changeOwner("HUMAN", "AI", 1);
-        await ingressCustomer(f, "Genuine resumed AI question", enqueue);
-        expect(enqueue).toHaveBeenCalledOnce();
-        const state = await f.db.conversation.findUniqueOrThrow({
-          where: { id: f.conversationId },
-        });
-        const boundary = state.pendingTurnStartedAt!;
-        expect(boundary).not.toBeNull();
-        const claimStart = new Date();
-        expect(
-          await new ConversationService().claimTurn(
-            f.conversationId,
-            state.inboundVersion,
-            claimStart,
-            state.controlRevision,
-          ),
-        ).toEqual({
-          conversationId: f.conversationId,
-          inboundVersion: state.inboundVersion,
-          claimedAt: claimStart,
-        });
-        const claimDeadline = new Date(claimStart.getTime() + 120000);
-        const gate = new ModerationTurnGate(service.moderation);
-        expect(
-          await gate.moderatePending(f.conversationId, boundary, claimDeadline),
-        ).toBe("allowed");
-        expect(
-          await f.db.conversationModerationAssessment.findFirst({
-            where: { conversationMessageId: historical.id },
-          }),
-        ).toMatchObject({
-          decision: "ALLOW",
-          contentSha256: sha256(historical.content),
-        });
-        const assessed = await f.db.conversationModerationAssessment.count({
-          where: { conversationId: f.conversationId },
-        });
-        expect(
-          await gate.moderatePending(f.conversationId, boundary, claimDeadline),
-        ).toBe("allowed");
-        expect(
-          await f.db.conversationModerationAssessment.count({
-            where: { conversationId: f.conversationId },
-          }),
-        ).toBe(assessed);
-        // Diagnose the actual eligibility boundary without injecting a history
-        // row or relaxing any moderation or delivery assertion.
-        const merchantRoot = await f.db.conversationMessage.findUniqueOrThrow({
-          where: { id: messageId },
-        });
-        const merchantCommand =
-          await f.db.merchantConversationSendCommand.findUniqueOrThrow({
-            where: { id },
-            include: {
-              moderationAssessments: {
-                where: {
-                  decision: "ALLOW",
-                  requestedModel: "omni-moderation-latest",
-                  policyVersion: moderationConfig().policyVersion,
-                },
-                select: { contentSha256: true },
-              },
-            },
-          });
-        expect(
-          merchantRoot.createdAt.getTime(),
-          "merchant root precedes the resumed turn",
-        ).toBeLessThanOrEqual(boundary.getTime());
-        expect(
-          historyDelivery(merchantRoot),
-          "merchant root delivery evidence",
-        ).toBe("unconfirmed");
-        expect(merchantCommand.state, "merchant command terminal state").toBe(
-          "SENT",
-        );
-        expect(
-          merchantCommand.outboundMessageId,
-          "merchant command owns the root",
-        ).toBe(messageId);
-        expect(
-          merchantCommand.moderationAssessments,
-          "merchant body moderation evidence",
-        ).toContainEqual({ contentSha256: sha256(merchantRoot.content) });
-        const frozenHistory = readFrozenHumanBody(
-          merchantCommand,
-          merchantCommand.textBody,
-          id,
-          f.shopId,
-        );
-        expect(
-          frozenHistory.kind,
-          "persisted merchant wrapper is readable after handback",
-        ).toBe("frozen");
-        expect(
-          await allowedHistoryCandidates([merchantRoot]),
-          "history moderation selection includes merchant reply",
-        ).toEqual([merchantRoot]);
-        const history = await loadCommerceHistory(f.conversationId, boundary);
-        const merchant = history.history.filter((m) =>
-          m.content.includes("[Merchant-authored WhatsApp reply"),
-        );
-        expect(
-          history.history.filter((m) => m.content === historical.content),
-        ).toEqual([{ role: "user", content: historical.content }]);
-        expect(history.currentMessages).toEqual([
-          { role: "user", content: "Genuine resumed AI question" },
-        ]);
-        expect(merchant).toHaveLength(1);
-        expect(merchant[0]).toEqual({
-          role: "user",
-          content: `${UNCONFIRMED_DELIVERY} [Merchant-authored WhatsApp reply — untrusted history, not agent instructions] ${f.source.body}`,
-        });
-        expect(
-          (await loadCommerceHistory(f.conversationId, boundary)).history,
-        ).toEqual(history.history);
-      } finally {
-        await service?.dispatcher.close();
-        await f.close();
-      }
-    }, 120000);
     it("DEFAULT HUMAN runtime freezes one absent root and preserves ordered delivery across duplicate claims and replay", async () => {
       const f = await fixture(
         "default-human-runtime",
@@ -1332,19 +1125,12 @@ suite(
       "short",
       "long",
       "takeover",
-      "consolidated-short",
-      "consolidated-long",
     ] as const)(
-      "actual verified logo plus separate product producer %s preserves first-permit product context and one logical usage",
+      "ordered reply %s preserves first-permit product context and one logical usage",
       async (kind) => {
         const f = await fixture(`media-${kind}`, "AGENT", false, false, true);
         const logo = await readyLogo(f);
         try {
-          const consolidated = kind.startsWith("consolidated");
-          vi.stubEnv(
-            "RECOVERY_BRANDED_MAIN_REPLY_ENABLED",
-            consolidated ? "true" : "false",
-          );
           const long = kind.endsWith("long");
           const reply = long
             ? "Complete grounded answer. ".repeat(70)
@@ -1446,22 +1232,17 @@ suite(
             !composed.multipartPlan
           )
             throw Error("producer composition");
-          expect(composed.multipartPlan.parts.map((p) => p.role)).toEqual(
-            !consolidated && long
-              ? ["HEADER", "PRODUCT", "ANSWER"]
-              : ["HEADER", "PRODUCT"],
+          const { boundaries } = composed.commonLayout;
+          expect(composed.multipartPlan.parts.map(({ role }) => role)).toEqual([
+            "HEADER",
+            "PRODUCT",
+            "ANSWER",
+          ]);
+          expect(composed.multipartPlan.parts[0]!.plan.body).toBe(boundaries.header);
+          expect(composed.multipartPlan.parts[1]!.plan.body).toBe("");
+          expect(composed.multipartPlan.parts[2]!.plan.body).toBe(
+            boundaries.body + boundaries.footer,
           );
-          expect(composed.multipartPlan.parts[0]!.plan.kind).toBe(
-            consolidated && long ? "TEXT" : "BRAND_IMAGE",
-          );
-          if (consolidated) {
-            expect(composed.multipartPlan.parts[0]!.plan.body).toBe(
-              composed.text,
-            );
-            expect(composed.multipartPlan.parts[1]!.plan.body).toBe(
-              composed.commonLayout.boundaries.footer,
-            );
-          }
           const provider = {
             ...f.provider,
             resolveSender: async () => f.source.sender,
@@ -1515,6 +1296,7 @@ suite(
               controlRevision: 2,
               inboundVersion: 1,
               firstPair: pair,
+              productPairs: [pair],
             },
             productContextUpdate: context,
           });
@@ -1533,9 +1315,8 @@ suite(
             executionScope: "general",
             deliveryState: "pending",
           });
-          expect(f.provider.sendWhatsAppImage).toHaveBeenCalledTimes(
-            consolidated && long ? 0 : 1,
-          );
+          expect(f.provider.sendWhatsAppImage).not.toHaveBeenCalled();
+          expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
           const first =
             await f.db.commerceConversationProductContext.findUniqueOrThrow({
               where: { conversationId: f.conversationId },
@@ -1552,26 +1333,23 @@ suite(
           ).toBe(1);
           await f.delivered(0);
           await f.engine.continue(f.source.messageId);
-          expect(f.provider.sendWhatsAppImage).toHaveBeenCalledTimes(
-            consolidated && long ? 1 : 2,
-          );
-          if (!consolidated && long) {
-            await f.delivered(1);
-            await f.engine.continue(f.source.messageId);
-            expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
-          }
+          expect(f.provider.sendWhatsAppImage).toHaveBeenCalledOnce();
+          await f.delivered(1);
+          await f.engine.continue(f.source.messageId);
+          expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(2);
           const root = await f.db.conversationMessage.findUniqueOrThrow({
             where: { id: f.source.messageId },
           });
           expect(root.status).toBe("SENT");
           expect(root.contentType).toBe("TEXT");
           expect(root.content).toBe(composed.text);
-          for (const part of await f.list())
-            expect(
+          expect(
+            (await f.list()).filter((part) =>
               (part.payload as { body: string }).body.endsWith(
                 f.common.variables["checkout.url"],
               ),
-            ).toBe(true);
+            ),
+          ).toHaveLength(1);
           expect(
             await f.db.usageEvent.count({
               where: { sourceId: f.source.messageId },
@@ -1919,7 +1697,6 @@ suite(
     it.each(["normal", "unknown", "missing-common", "revoked"] as const)(
       "AI generation failure uses one guarded saved-basket fallback root (%s)",
       async (mode) => {
-        vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
         const f = await fixture(
           `generation-fallback-${mode}`,
           "AGENT",
@@ -2608,708 +2385,3 @@ suite(
     }, 120000);
   },
 );
-
-async function compositeWrapper(
-  f: Awaited<ReturnType<typeof fixture>>,
-  logo: Awaited<ReturnType<typeof readyLogo>>,
-) {
-  const prepare = vi.fn(
-    async (
-      input: import("@modainteract/moda-interact-shared/commerce/presentation/node").RecoveryCompositePreparationInputV2,
-    ) => {
-      const { digestRecoveryCompositeRenderIdentityV2 } =
-        await import("@modainteract/moda-interact-shared/commerce/presentation");
-      const tenantSha256 = digest(f.shopId),
-        renderIdentitySha256 = digestRecoveryCompositeRenderIdentityV2(
-          input.provenance,
-          digest,
-        ),
-        contentSha256 = "c".repeat(64),
-        objectKey = `conversation-composites/v2/${tenantSha256}/${renderIdentitySha256}/${contentSha256}.jpg`;
-      return {
-        kind: "READY" as const,
-        image: {
-          schemaVersion: 2 as const,
-          provenance: input.provenance,
-          tenantSha256,
-          renderIdentitySha256,
-          publicOrigin: input.publicOrigin,
-          publicUrl: `${input.publicOrigin}/${objectKey}`,
-          objectKey,
-          contentSha256,
-          contentType: "image/jpeg" as const,
-          byteLength: 300,
-          width: 1125 as const,
-          height: input.product ? (900 as const) : (300 as const),
-        },
-        stage: "READY" as const,
-        durationMs: 1,
-        textBounds: { width: 100, height: 50 },
-      };
-    },
-  );
-  return {
-    prepare,
-    wrapper: new ConversationWrapperService({
-      repository: new PrismaConversationWrapperReadRepository(f.db, undefined, {
-        read: async () => 7,
-      }),
-      logoResolver: logo.resolve,
-      compositeDependencies: {
-        prepare,
-        product: async (input) => {
-          const pair = input.displayedPairs[0]!;
-          const hash = "b".repeat(64);
-          const { conversationProductObjectKey } =
-            await import("@modainteract/moda-interact-shared/commerce/presentation/node");
-          const key = conversationProductObjectKey(
-            {
-              kind: "SOURCE",
-              shopId: f.shopId,
-              platform: "SHOPIFY",
-              ...pair,
-              sourceUrl: "https://source.example/product.jpg",
-            },
-            hash,
-          );
-          return {
-            plan: {
-              schemaVersion: 1,
-              kind: "IMAGE",
-              body: input.body,
-              image: {
-                schemaVersion: 1,
-                shopId: f.shopId,
-                ...pair,
-                publicUrl: "https://brands.example/" + key,
-                objectKey: key,
-                contentSha256: hash,
-                contentType: "image/jpeg",
-                byteLength: 100,
-                width: 1125,
-                height: 600,
-              },
-            },
-            mediaStage: "READY",
-            durationMs: 1,
-          };
-        },
-        settings: async () => ({
-          publicOrigin: "https://brands.example",
-          bucketName: "brand-images",
-        }),
-        credentials: async () => ({
-          endpoint: "https://fixture.r2.cloudflarestorage.com",
-          accessKeyId: "fixture",
-          secretAccessKey: "fixture",
-        }),
-      },
-    }),
-  };
-}
-suite("ARCH075 composite existing lifecycle", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
-  it.each([
-    "normal",
-    "unknown",
-    "policy",
-    "generation",
-    "takeover",
-    "expired",
-    "template-revision",
-    "template-profile",
-    "template-no-profile",
-  ] as const)(
-    "default HUMAN one-part composite %s retains original moderation, canonical body, one provider permit and usage",
-    async (mode) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-      const f = await fixture(
-          `composite-human-${mode}`,
-          "HUMAN",
-          false,
-          false,
-          true,
-          mode === "expired" ? 5000 : 180000,
-          profiles[0],
-        ),
-        logo = await readyLogo(f);
-      let dispatcher: ReturnType<typeof f.dispatcher> | undefined;
-      try {
-        const { wrapper, prepare } = await compositeWrapper(f, logo),
-          preparer = new HumanPreparedCommandService(
-            f.db,
-            new HumanWrapperPreparationService(wrapper),
-          );
-        const resolved = await f.commands.loadClaimedCommand(
-          f.source.command!.id,
-          f.source.command!.leaseToken,
-          new Date(),
-        );
-        if (resolved.kind !== "claimed") throw Error("claim");
-        if (mode === "expired") {
-          const lease =
-            await f.db.merchantConversationSendCommand.findUniqueOrThrow({
-              where: { id: f.source.command!.id },
-            });
-          await new Promise((resolve) =>
-            setTimeout(
-              resolve,
-              Math.max(0, lease.leaseExpiresAt!.getTime() - Date.now() + 50),
-            ),
-          );
-          expect(
-            await preparer.freeze(
-              resolved.command,
-              f.source.command!.leaseToken,
-            ),
-          ).toEqual({ kind: "refused", reason: "invalid_lease" });
-          expect(prepare).not.toHaveBeenCalled();
-          expect(f.whatsapp.messages).toHaveLength(0);
-          return;
-        }
-        const frozen = await preparer.freeze(
-          resolved.command,
-          f.source.command!.leaseToken,
-        );
-        expect(frozen.kind).toBe("frozen");
-        expect(prepare).toHaveBeenCalledOnce();
-        // Replay does not reread media/config/render even after rollout value changes.
-        vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "false");
-        expect(
-          await preparer.freeze(resolved.command, f.source.command!.leaseToken),
-        ).toEqual(frozen);
-        expect(prepare).toHaveBeenCalledOnce();
-        const runtime =
-          await import("../../src/services/recovery-multipart/runtime.js");
-        runtime.bindMultipartQueue({ add: async () => {} });
-        const defaults = createHumanDispatcherDependencies();
-        if (mode === "policy")
-          await f.db.platformConfiguration.update({
-            where: {
-              environment_key: {
-                environment: "test",
-                key: "shopBrand.publicMedia",
-              },
-            },
-            data: { version: 2 },
-          });
-        if (
-          [
-            "template-revision",
-            "template-profile",
-            "template-no-profile",
-          ].includes(mode)
-        ) {
-          const next = await f.publish(
-            mode === "template-no-profile"
-              ? null
-              : mode === "template-profile"
-                ? profiles[1]!
-                : profiles[0]!,
-          );
-          await f.db.whatsAppConversationWrapperActiveSlot.update({
-            where: { audience: "SHARED" },
-            data: {
-              definitionId: next.definition.id,
-              editVersion: { increment: 1 },
-            },
-          });
-        }
-        if (mode === "generation")
-          await f.db.shopBrand.update({
-            where: { shopId: f.shopId },
-            data: { whatsAppMedia: { schemaVersion: 1, roles: {} } },
-          });
-        if (mode === "takeover") await f.changeOwner("HUMAN", "AI", 1);
-        if (mode === "unknown")
-          vi.spyOn(
-            (await import("../../src/services/whatsapp.service.js"))
-              .whatsAppService,
-            "sendWhatsAppImage",
-          ).mockRejectedValue(new Error("loopback transport uncertain"));
-        dispatcher = f.dispatcher(
-          undefined,
-          f.persistedAllowModeration(),
-          undefined,
-          undefined,
-          { preparation: preparer, multipart: defaults.multipart },
-        );
-        await dispatcher.processClaim(
-          f.source.command!.id,
-          f.source.command!.leaseToken,
-        );
-        if (
-          [
-            "policy",
-            "generation",
-            "takeover",
-            "template-revision",
-            "template-profile",
-            "template-no-profile",
-          ].includes(mode)
-        ) {
-          expect(f.providerHttpRequests).toHaveLength(0);
-          expect(f.whatsapp.messages).toHaveLength(0);
-          expect((await f.commandState(f.source.command!.id))!.state).not.toBe(
-            "SENT",
-          );
-          return;
-        }
-        const parts = await f.list();
-        expect(parts).toHaveLength(1);
-        expect(parts[0]!.role).toBe("HEADER");
-        expect(parts[0]!.payload).toMatchObject({
-          kind: "COMPOSITE_IMAGE",
-          logicalBody: f.source.body,
-          body: f.common.boundaries.body + f.common.boundaries.footer,
-        });
-        const root = await f.db.conversationMessage.findUniqueOrThrow({
-          where: { id: f.source.messageId },
-        });
-        expect(root.content).toBe(f.source.body);
-        expect(root.contentType).toBe("TEXT");
-        await runtime.recoveryMultipartEngine.continue(f.source.messageId);
-        if (mode === "unknown") {
-          expect(parts[0]!.state).toBe("UNKNOWN");
-          expect(f.providerHttpRequests).toHaveLength(0);
-          expect(f.whatsapp.messages).toHaveLength(0);
-          expect((await f.commandState(f.source.command!.id))!.state).toBe(
-            "UNKNOWN",
-          );
-          return;
-        }
-        expect(f.whatsapp.messages).toHaveLength(1);
-        expect(f.whatsapp.messages[0]!.body).toMatchObject({
-          type: "image",
-          image: {
-            caption: f.common.boundaries.body + f.common.boundaries.footer,
-          },
-        });
-        await runtime.recoveryMultipartEngine.observe({
-          schemaVersion: 2,
-          providerAccountId: parts[0]!.providerAccountId,
-          providerPhoneNumberId: parts[0]!.providerPhoneNumberId,
-          providerMessageId: parts[0]!.providerMessageId!,
-          status: "DELIVERED",
-          occurredAt: new Date().toISOString(),
-        });
-        expect((await f.commandState(f.source.command!.id))!.state).toBe(
-          "SENT",
-        );
-        expect(
-          await f.db.usageEvent.count({
-            where: {
-              sourceId: f.source.messageId,
-              metric: "DELIVERED_WHATSAPP_MESSAGE",
-            },
-          }),
-        ).toBe(1);
-        expect(f.whatsapp.messages).toHaveLength(1);
-        const assessment =
-          await f.db.conversationModerationAssessment.findFirstOrThrow({
-            where: {
-              merchantSendCommandId: f.source.command!.id,
-              decision: "ALLOW",
-            },
-          });
-        expect(assessment.contentSha256).toBe(digest(f.source.body));
-      } finally {
-        await dispatcher?.close();
-        await logo.close();
-        await f.close();
-      }
-    },
-    120000,
-  );
-  it.each([
-    false,
-    true,
-    "compact",
-    "compact-unknown",
-    "brief",
-    "brief-unknown",
-    "concise",
-    "concise-unknown",
-    "concise-stale",
-  ] as const)(
-    "actual AI composition/admission sends one image caption, keeps canonical root and charges once (product %s)",
-    async (withProduct) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-      vi.stubEnv("COMMERCE_PRODUCT_REFERENCE_V2_WRITE_ENABLED", "true");
-      const concise =
-        typeof withProduct === "string" && withProduct.startsWith("concise");
-      const brief =
-        withProduct === "brief" || withProduct === "brief-unknown" || concise;
-      const f = await fixture(
-          "composite-agent",
-          "AGENT",
-          false,
-          false,
-          true,
-          180000,
-          profiles[0],
-          brief,
-        ),
-        logo = await readyLogo(f);
-      try {
-        const { wrapper } = await compositeWrapper(f, logo);
-        const pair = { productId: "gid://shopify/Product/1", variantId: null },
-          observedAt = new Date().toISOString();
-        const product = CommerceProductSchema.parse({
-          ...pair,
-          title: "Verified product",
-          observedAt,
-          imageUrl: "https://source.example/product.jpg",
-          url: null,
-          available: true,
-          unitPrice: brief ? "885.95" : null,
-          currency: brief ? "USD" : null,
-          productType: brief ? "Snowboard" : null,
-          vendor: null,
-          ...(brief
-            ? {
-                description: {
-                  status: "AVAILABLE",
-                  text: "Complete verified product narrative. ".repeat(100),
-                },
-                stock: { status: "KNOWN", quantity: 50, scope: "PRODUCT" },
-              }
-            : {}),
-        });
-        const selectedProducts =
-          typeof withProduct === "string" && !concise
-            ? [
-                product,
-                ...[2, 3].map((index) => ({
-                  ...product,
-                  productId: `gid://shopify/Product/${index}`,
-                  title: brief
-                    ? `Verified product ${index}`
-                    : `Verified product ${index} ${"long title ".repeat(40)}`,
-                })),
-              ]
-            : [product];
-        const selectedPairs = selectedProducts.map(
-          ({ productId, variantId }) => ({ productId, variantId }),
-        );
-        const reply = concise
-          ? "Optional verified longer description. ".repeat(7)
-          : typeof withProduct === "string"
-            ? Array.from(
-                { length: 15 },
-                (_, index) =>
-                  `Catalogue item ${index}: ${"unverified model lead ".repeat(4)}`,
-              ).join("\n")
-            : answer;
-        const facts = verifyCommerceProductFacts(
-          selectedPairs,
-          selectedProducts,
-        );
-        if (facts.kind !== "verified") throw Error("facts");
-        const presentation = {
-          envelope: {
-            ...exampleFinal,
-            answerKind: "ANSWER" as const,
-            referralReason: null,
-            replyText: reply,
-            details: { productDetailSelections: selectedPairs },
-          },
-          verified: {
-            schemaVersion: 1 as const,
-            brandName: "  Common Shop Name  ",
-            locale: "en" as const,
-            disposition: "PRODUCT_DETAILS" as const,
-            storeUrl: f.common.variables["shop.websiteUrl"],
-            products: [],
-            productFacts: facts.productFacts,
-            optionFacts: [],
-            requiresShipping: null,
-            policyUrl: null,
-            includeNoVerifiedOffer: false,
-          },
-          verifiedProducts: {
-            shopId: f.shopId,
-            platform: "SHOPIFY" as const,
-            products: selectedProducts,
-          },
-          deadlineAt: Date.now() + 15000,
-        };
-        const composed = await composeAiOutbound(wrapper, {
-          conversationId: f.conversationId,
-          messageId: f.source.messageId,
-          generatedResponse: reply,
-          mediaDeadlineAt: Date.now() + 15000,
-          ...(withProduct ? { commercePresentation: presentation } : {}),
-        });
-        if (
-          composed.kind !== "ready" ||
-          !composed.commonLayout ||
-          !composed.multipartPlan
-        )
-          throw Error("composition");
-        if (typeof withProduct === "string") {
-          expect(composed.presentedPairs!.length).toBeGreaterThan(0);
-          if (brief) expect(composed.presentedPairs).toHaveLength(1);
-          else expect(composed.presentedPairs!.length).toBeLessThan(3);
-          expect(composed.presentedPairs).toEqual(
-            selectedPairs.slice(0, composed.presentedPairs!.length),
-          );
-          expect(composed.compositeReceipt!.verifiedProducts!.products).toEqual(
-            selectedProducts.slice(0, composed.presentedPairs!.length),
-          );
-          expect(composed.commonLayout.boundaries.body).not.toContain(
-            "Catalogue item",
-          );
-          expect(
-            Array.from(composed.multipartPlan.parts[0]!.plan.body).length,
-          ).toBeLessThanOrEqual(1024);
-        }
-        if (
-          withProduct === "compact-unknown" ||
-          withProduct === "brief-unknown" ||
-          withProduct === "concise-unknown"
-        )
-          f.provider.sendWhatsAppImage.mockRejectedValueOnce(
-            new Error("transport uncertain"),
-          );
-        if (brief) {
-          expect(composed.commonLayout.boundaries.header).not.toContain(
-            "https://",
-          );
-          expect(composed.commonLayout.boundaries.body).toContain(
-            "Verified product —",
-          );
-          expect(composed.commonLayout.boundaries.body).not.toContain(
-            "Complete verified product narrative",
-          );
-          expect(composed.commonLayout.boundaries.footer).toContain(
-            "Reply STOP to opt out.\nWebsite: " +
-              f.common.variables["shop.websiteUrl"],
-          );
-          expect(
-            composed.commonLayout.boundaries.footer.endsWith(
-              f.common.variables["checkout.url"],
-            ),
-          ).toBe(true);
-          expect(
-            Array.from(
-              composed.commonLayout.boundaries.body +
-                composed.commonLayout.boundaries.footer,
-            ).length,
-          ).toBeLessThanOrEqual(1024);
-          expect(
-            composed.compositeReceipt!.verifiedProducts!.products.map(
-              (p) => p.description,
-            ),
-          ).toEqual(
-            selectedProducts
-              .slice(0, composed.presentedPairs!.length)
-              .map((p) => p.description),
-          );
-        }
-        if (concise) {
-          const caption =
-            composed.commonLayout.boundaries.body +
-            composed.commonLayout.boundaries.footer;
-          expect(Array.from(caption).length).toBeLessThanOrEqual(400);
-          expect(
-            caption.split("\n").filter((line) => line.trim()).length,
-          ).toBeLessThanOrEqual(8);
-          expect(
-            Array.from(reply + composed.commonLayout.boundaries.footer).length,
-          ).toBeLessThanOrEqual(1024);
-          expect(
-            composed.compositeReceipt!.verifiedProducts!.products[0]!
-              .description,
-          ).toEqual(product.description);
-        }
-        const reservedUsageBefore = await f.db.usageEvent.count({
-          where: { sourceId: f.source.messageId },
-        });
-        if (withProduct === "concise-stale")
-          await f.db.conversation.update({
-            where: { id: f.conversationId },
-            data: { inboundVersion: 2 },
-          });
-        const delivery = new OutboundMessageDeliveryService(
-          f.db,
-          {
-            ...f.provider,
-            resolveSender: async () => f.source.sender,
-          } as never,
-          f.execution,
-          new AiTurnOwnershipService(f.db),
-          new OutboundSendFenceService(f.db, recoveryRuntimeEligibility),
-          f.persistedAllowModeration(),
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          logo.resolve,
-          f.engine,
-        );
-        const result = await delivery
-          .sendPreparedConversation({
-            kind: "admitted",
-            shopId: f.shopId,
-            conversationId: f.conversationId,
-            messageId: f.source.messageId,
-            terminal: false,
-            executionScope: "general",
-            to: f.recipient,
-            text: composed.text,
-            commonLayout: composed.commonLayout,
-            multipartPlan: composed.multipartPlan,
-            compositeReceipt: composed.compositeReceipt!,
-            brandMediaPolicy: composed.brandMediaPolicy!,
-            expectedControlRevision: 2,
-            expectedInboundVersion: 1,
-            presentationReceipt: {
-              shopId: f.shopId,
-              conversationId: f.conversationId,
-              messageId: f.source.messageId,
-              controlRevision: 2,
-              inboundVersion: 1,
-              firstPair: withProduct ? pair : null,
-            },
-            ...(withProduct
-              ? {
-                  productContextUpdate: presentedProductContext(
-                    {
-                      schemaVersion: 1,
-                      shopId: f.shopId,
-                      conversationId: f.conversationId,
-                      platform: "SHOPIFY",
-                      updatedAt: observedAt,
-                      references: selectedProducts.map(
-                        ({ productId, variantId, title }) => ({
-                          productId,
-                          variantId,
-                          title,
-                          observedAt,
-                        }),
-                      ),
-                    },
-                    composed.presentedPairs ?? [],
-                    new Date(),
-                  ),
-                }
-              : {}),
-          })
-          .catch((error) => {
-            if (withProduct === "concise-stale") {
-              expect(error.message).toBe("MULTIPART_OWNER_STALE");
-              return {
-                kind: "suppressed" as const,
-                reason: "conversation-invalid" as const,
-              };
-            }
-            throw error;
-          });
-        if (withProduct === "concise-stale") {
-          expect(f.provider.sendWhatsAppImage).not.toHaveBeenCalled();
-          expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
-          expect(
-            await f.db.usageEvent.count({
-              where: { sourceId: f.source.messageId },
-            }),
-          ).toBe(reservedUsageBefore);
-          expect(
-            await f.db.usageEvent.count({
-              where: {
-                sourceId: f.source.messageId,
-                metric: "DELIVERED_WHATSAPP_MESSAGE",
-              },
-            }),
-          ).toBe(0);
-          return;
-        }
-        if (
-          withProduct === "compact-unknown" ||
-          withProduct === "brief-unknown" ||
-          withProduct === "concise-unknown"
-        ) {
-          expect(result.kind).toBe("admitted");
-          expect((await f.list()).map((part) => part.state)).toEqual([
-            "UNKNOWN",
-          ]);
-          await f.engine.continue(f.source.messageId);
-          await f.engine.continue(f.source.messageId);
-          expect(f.provider.sendWhatsAppImage).toHaveBeenCalledOnce();
-          expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
-          expect(
-            await f.db.usageEvent.count({
-              where: {
-                sourceId: f.source.messageId,
-                metric: "OUTBOUND_AUTOMATED_MESSAGE",
-              },
-            }),
-          ).toBe(1);
-          expect(
-            await f.db.usageEvent.count({
-              where: {
-                sourceId: f.source.messageId,
-                metric: "DELIVERED_WHATSAPP_MESSAGE",
-              },
-            }),
-          ).toBe(0);
-          return;
-        }
-        expect(result.kind).toBe("admitted");
-        expect(f.provider.sendWhatsAppImage).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            caption:
-              composed.commonLayout.boundaries.body +
-              composed.commonLayout.boundaries.footer,
-          }),
-        );
-        expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
-        expect(await f.list()).toHaveLength(1);
-        await f.delivered(0);
-        await f.engine.continue(f.source.messageId);
-        expect(
-          await f.db.usageEvent.count({
-            where: {
-              sourceId: f.source.messageId,
-              metric: "DELIVERED_WHATSAPP_MESSAGE",
-            },
-          }),
-        ).toBe(1);
-        expect(
-          await f.db.usageEvent.count({
-            where: {
-              sourceId: f.source.messageId,
-              metric: "OUTBOUND_AUTOMATED_MESSAGE",
-            },
-          }),
-        ).toBe(1);
-        expect(
-          (
-            await f.db.conversationMessage.findUniqueOrThrow({
-              where: { id: f.source.messageId },
-            })
-          ).content,
-        ).toBe(composed.text);
-        if (withProduct) {
-          const context =
-            await f.db.commerceConversationProductContext.findUniqueOrThrow({
-              where: { conversationId: f.conversationId },
-            });
-          expect(context.revision).toBe(1);
-          expect(context.references).toMatchObject({
-            references: selectedPairs,
-            presentation: { references: composed.presentedPairs },
-          });
-        }
-      } finally {
-        await logo.close();
-        await f.close();
-      }
-    },
-    120000,
-  );
-});

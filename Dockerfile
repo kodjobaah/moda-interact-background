@@ -2,7 +2,7 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-COPY package*.json ./
+COPY package*.json modainteract-moda-interact-shared-6.6.1-reply-layout.1.tgz ./
 
 RUN npm ci
 

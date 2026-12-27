@@ -7,7 +7,7 @@ const sharp = createRequire(
     .resolve("@modainteract/moda-interact-shared/commerce/presentation/node"),
 )("sharp") as typeof import("sharp").default;
 import { describe, it, expect, vi } from "vitest";
-import { CommerceProductSchema } from "@modainteract/moda-interact-shared/commerce";
+import { recoveryReplyBodyParts } from "@modainteract/moda-interact-shared/commerce/presentation";
 import {
   conversationProductObjectKey,
   prepareRecoveryCompositeImageV2,
@@ -139,18 +139,6 @@ describe("actual packed composite renderer through Background host", () => {
         },
         boundaries,
       } as unknown as CommonLayoutReceipt;
-      const sourceProduct = CommerceProductSchema.parse({
-        ...pair,
-        title: "Selected product",
-        observedAt: new Date().toISOString(),
-        imageUrl: "https://shop.example/product.jpg",
-        url: null,
-        available: true,
-        unitPrice: null,
-        currency: null,
-        productType: null,
-        vendor: null,
-      });
       const sourceBytes = new Map([
           [logo.publicUrl, logoBytes],
           [image.publicUrl, productBytes],
@@ -206,22 +194,11 @@ describe("actual packed composite renderer through Background host", () => {
             probe,
           }),
       );
-      const input = {
-        common,
-        presentedPairs: product ? [pair] : [],
-        deadlineAt: Date.now() + 15000,
-        ...(product
-          ? {
-              presentation: {
-                verifiedProducts: {
-                  shopId: "shop",
-                  platform: "SHOPIFY" as const,
-                  products: [sourceProduct],
-                },
-              } as never,
-            }
-          : {}),
-      };
+      const bodyParts = recoveryReplyBodyParts(
+        boundaries,
+        product ? { schemaVersion: 1, kind: "IMAGE", body: "", image } : undefined,
+      );
+      const input = { common, bodyParts, deadlineAt: Date.now() + 15000 };
       const deps = {
         logoResolver: async () => ({
           image: logo,
@@ -232,16 +209,6 @@ describe("actual packed composite renderer through Background host", () => {
             version: 1,
             publicOrigin: origin,
           },
-        }),
-        product: async (p: { body: string }) => ({
-          plan: {
-            schemaVersion: 1 as const,
-            kind: "IMAGE" as const,
-            body: p.body,
-            image,
-          },
-          mediaStage: "READY",
-          durationMs: 1,
         }),
         prepare,
         settings: async () => ({
@@ -271,7 +238,9 @@ describe("actual packed composite renderer through Background host", () => {
       if (result?.kind !== "COMPOSITE") throw Error("composite");
       const plan = result.plan.parts[0]!.plan;
       if (plan.kind !== "COMPOSITE_IMAGE") throw Error("composite");
-      expect(plan.body).toBe(boundaries.body + boundaries.footer);
+      expect(plan.body).toBe("");
+      expect(plan.image.provenance.product).toBeNull();
+      expect(result.plan.parts.slice(1)).toEqual(bodyParts);
       expect(plan.logicalBody).toBe(
         boundaries.header + boundaries.body + boundaries.footer,
       );
@@ -285,7 +254,7 @@ describe("actual packed composite renderer through Background host", () => {
       expect(meta).toMatchObject({
         format: "jpeg",
         width: profile.canvasWidth,
-        height: product ? profile.withProductHeight : profile.headerOnlyHeight,
+        height: profile.headerOnlyHeight,
       });
       expect(meta.exif).toBeUndefined();
       expect(
