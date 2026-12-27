@@ -9,6 +9,7 @@ import {
 import {
   composeCommerceWhatsAppPreview,
   CommerceVerifiedPresentationSchema,
+  resolveRecoveryReplyBasketPhoto,
   type CommerceVerifiedPresentation,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { RunCommerceTurnResult } from "@modainteract/moda-interact-shared/commerce/runner";
@@ -444,6 +445,7 @@ export async function composeRecoveryResponse({
         compositionDiagnostic,
       });
       commerceVerifiedPresentation = verified.presentation;
+      usedCalls = verified.usedCalls;
       presentedRecommendationPairs = verified.pairs;
       imageProducts.push(...verified.imageProducts);
       currentShippingPresentationVerified = verified.shippingVerified;
@@ -539,6 +541,46 @@ export async function composeRecoveryResponse({
           ),
         }
       : envelope;
+  const basketPhoto = await resolveRecoveryReplyBasketPhoto({
+    reply: deliveredEnvelope,
+    hasPresentedProducts:
+      presentedRecommendationPairs.length > 0 ||
+      (commerceVerifiedPresentation.productFacts?.length ?? 0) > 0 ||
+      commerceVerifiedPresentation.optionFacts.length > 0,
+    basket: recommendationContext.basket?.lines ?? [],
+    shopId: turn.shopId,
+    shopDomain: recovery.shop.domain,
+    platform: recommendationContext.provider,
+    readProduct: async (pair) => {
+      if (signal.aborted || usedCalls >= maxRemoteCalls) return undefined;
+      const invocation = (await available()).get("commerce_get_product");
+      if (!invocation) return undefined;
+      await assertCurrent();
+      const remaining = deadlineAt - Date.now() - 1000;
+      if (remaining <= 0) return undefined;
+      usedCalls += 1;
+      const photoSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(remaining),
+      ]);
+      const fresh = await observeMcp(() =>
+        client.call(invocation, pair, photoSignal),
+      );
+      if (fresh.status !== "OK") return null;
+      const parsed = CommerceToolOutputs.commerce_get_product.safeParse(
+        fresh.data,
+      );
+      return parsed.success ? parsed.data.product : null;
+    },
+  });
+  if (basketPhoto) await assertCurrent();
+  const deliveredProductObservations = productObservations();
+  if (basketPhoto)
+    deliveredProductObservations.push({
+      toolName: "commerce_get_product",
+      products: basketPhoto.verifiedProducts.products,
+      observedAt: new Date().toISOString(),
+    });
   // Custom details are intentionally not returned to the delivery adapter.
   return {
     answerKind: envelope.answerKind,
@@ -549,11 +591,11 @@ export async function composeRecoveryResponse({
       envelope: deliveredEnvelope,
       verified: commerceVerifiedPresentation,
       resolvedReplyLanguageTag: replyLanguageTag,
-      productPairs: presentedRecommendationPairs,
+      productPairs: basketPhoto?.displayedPairs ?? presentedRecommendationPairs,
       verifiedProducts: {
         shopId: turn.shopId,
         platform: recommendationContext.provider,
-        products: [
+        products: basketPhoto?.verifiedProducts.products ?? [
           ...new Map(
             imageProducts.map((product) => [
               JSON.stringify([product.productId, product.variantId]),
@@ -565,11 +607,11 @@ export async function composeRecoveryResponse({
       deadlineAt,
       signal,
     },
-    ...(envelope.answerKind === "ANSWER" && productObservations().length
+    ...(envelope.answerKind === "ANSWER" && deliveredProductObservations.length
       ? {
           productContextUpdate: mergeConversationProductContext(
             result.productContextUpdate ?? productContext,
-            productObservations(),
+            deliveredProductObservations,
             {
               shopId: turn.shopId,
               conversationId: turn.conversationId,
