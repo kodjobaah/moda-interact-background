@@ -56,7 +56,8 @@ export async function composeRecoveryResponse({
   productContext,
   latestCustomerMessage,
   fallbackLanguageTag,
-  requestedLanguageTag,
+  resolvedMessageLanguageTag,
+  shopperLanguageDetection,
   explicitReply,
   currentLanguageTag,
   namedRequest,
@@ -78,7 +79,8 @@ export async function composeRecoveryResponse({
   productContext: CommerceConversationProductContext | null;
   latestCustomerMessage: string;
   fallbackLanguageTag: ReturnType<typeof recoveryReplyFallbackLocale>;
-  requestedLanguageTag: ReturnType<typeof supportedOutreachLocale> | undefined;
+  resolvedMessageLanguageTag: string | undefined;
+  shopperLanguageDetection: { languageTag: string; confidence: number } | undefined;
   explicitReply: boolean;
   currentLanguageTag: string;
   namedRequest: string | null;
@@ -155,7 +157,7 @@ export async function composeRecoveryResponse({
       detectedLanguageConfidence: envelope.detectedLanguageConfidence,
     });
   const replyLanguageTag =
-    requestedLanguageTag ??
+    resolvedMessageLanguageTag ??
     supportedOutreachLocale(languageEvaluation.languageTag) ??
     fallbackLanguageTag;
   const replyLocale = resolveModaConfigurationLocale(replyLanguageTag);
@@ -621,7 +623,8 @@ export async function composeRecoveryResponse({
           ),
         }
       : {}),
-    detectedLanguageTag: envelope.detectedLanguageTag,
-    detectedLanguageConfidence: envelope.detectedLanguageConfidence,
+    detectedLanguageTag: shopperLanguageDetection?.languageTag ?? envelope.detectedLanguageTag,
+    detectedLanguageConfidence:
+      shopperLanguageDetection?.confidence ?? envelope.detectedLanguageConfidence,
   };
 }
