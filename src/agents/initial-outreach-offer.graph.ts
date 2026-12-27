@@ -64,9 +64,9 @@ export function createInitialOutreachOfferGraph(
         throw Object.assign(new Error("OUTREACH_CALL_BUDGET_INVALID"), {
           code: "BUDGET_EXHAUSTED",
         });
-      let connected = false;
-      let listed = new Set<string>();
-      let failedMcpTool: string | undefined;
+      let connection: Promise<Set<string>> | undefined;
+      const mcpFailures = new Set<unknown>();
+      let terminalMcpFailure = false;
       let model: CommerceModelInvoker | undefined;
       let publishedBehaviourPrompt = "";
       let modelSteps = 0,
@@ -128,40 +128,41 @@ export function createInitialOutreachOfferGraph(
           outputTokens: limits?.outputTokens ?? 512,
         },
       } as InitialOutreachEvaluationInput;
+      const connect = async () => {
+        await deps.selector.connect();
+        const listed = new Set(
+          (await deps.selector.tools()).map((tool) => tool.name),
+        );
+        publishedBehaviourPrompt =
+          deps.selector.profile?.()?.behaviourPrompt ?? "";
+        return listed;
+      };
       const ports: InitialOutreachPorts = {
         signal: deps.signal,
         now: deps.now ?? (() => new Date()),
         callTool: async (call) => {
-          failedMcpTool = undefined;
-          if (!connected) {
-            try {
-              await deps.selector.connect();
-              listed = new Set(
-                (await deps.selector.tools()).map((tool) => tool.name),
-              );
-            } catch (error) {
-              failedMcpTool = call.name;
+          const listed = await (connection ??= connect()).catch(
+            (error: unknown) => {
+              mcpFailures.add(error);
               throw error;
-            }
-            publishedBehaviourPrompt =
-              deps.selector.profile?.()?.behaviourPrompt ?? "";
-            connected = true;
-          }
+            },
+          );
+          call.signal.throwIfAborted();
           if (!listed.has(call.name))
             throw Object.assign(new Error("OUTREACH_TOOL_NOT_LISTED"), {
               code: "DENIED",
               retryable: false,
             });
-          mcpCalls++;
+          const callNumber = ++mcpCalls;
           deps.onEvent?.("tool_called", {
             toolName: call.name,
-            callNumber: mcpCalls,
+            callNumber,
           });
           verbose(
             "tool.request",
             {
               toolName: call.name,
-              callNumber: mcpCalls,
+              callNumber,
               modelStep: modelSteps,
             },
             call.arguments,
@@ -169,27 +170,28 @@ export function createInitialOutreachOfferGraph(
           const result = await deps.selector
             .call(call.name, call.arguments, call.signal)
             .catch((error: unknown) => {
-              failedMcpTool = call.name;
+              mcpFailures.add(error);
               throw error;
             });
           verbose(
             "tool.response",
             {
               toolName: call.name,
-              callNumber: mcpCalls,
+              callNumber,
               modelStep: modelSteps,
             },
             result,
           );
           if (result.status === "ERROR") {
-            failedMcpTool = call.name;
-            throw Object.assign(
+            const error = Object.assign(
               new Error(result.renderedText ?? "OUTREACH_PROVIDER_REFUSAL"),
               {
                 code: result.code,
                 retryable: result.retryable,
               },
             );
+            mcpFailures.add(error);
+            throw error;
           }
           return result.data;
         },
@@ -224,6 +226,9 @@ export function createInitialOutreachOfferGraph(
           },
         },
         log: (event, sourceError?: unknown) => {
+          if (event.toolName === null && event.reasonCode)
+            terminalMcpFailure =
+              sourceError instanceof Error && mcpFailures.has(sourceError.cause);
           deps.onDiagnostic?.(event, sourceError);
         },
       };
@@ -235,11 +240,8 @@ export function createInitialOutreachOfferGraph(
         );
       let finalDecision: InitialOutreachAgentResult;
       if (evaluation.kind === "refused") {
-        const failedCall = evaluation.toolActivity.at(-1);
         const mcpEnrichmentUnavailable =
-          failedCall?.status === "ERROR" &&
-          failedCall.toolName === failedMcpTool &&
-          failedCall.errorCode === evaluation.reasonCode &&
+          terminalMcpFailure &&
           (evaluation.reasonCode !== "CANCELLED" || !deps.signal.aborted) &&
           [
             "CANCELLED",
@@ -247,12 +249,12 @@ export function createInitialOutreachOfferGraph(
             "PROVIDER_UNAVAILABLE",
             "DEADLINE",
             "INVALID_RESULT",
-          ].includes(evaluation.reasonCode) &&
-          [
-            "commerce_get_product",
-            "commerce_get_discount_options",
-            "commerce_get_discount_details",
-          ].includes(failedCall.toolName);
+          ].includes(evaluation.reasonCode);
+        const enrichmentFailure = mcpEnrichmentUnavailable
+          ? "MCP_UNAVAILABLE"
+          : evaluation.basketVerification?.verifiedProductCount
+            ? "PRICE_UNVERIFIABLE"
+            : undefined;
         const code =
           evaluation.reasonCode === "PROVIDER_UNAVAILABLE"
             ? "UNAVAILABLE"
@@ -278,8 +280,8 @@ export function createInitialOutreachOfferGraph(
                   ? "_NON_RETRYABLE"
                   : ""
               }`,
-          ...(mcpEnrichmentUnavailable
-            ? { optionalEnrichmentFailure: "MCP_UNAVAILABLE" as const }
+          ...(enrichmentFailure
+            ? { optionalEnrichmentFailure: enrichmentFailure }
             : {}),
           retryable:
             !explicitlyNonRetryable &&
@@ -313,7 +315,7 @@ export function createInitialOutreachOfferGraph(
             basketFingerprint: context.basket.fingerprint,
             evaluatedAt: evaluation.evaluatedAt,
             currentMerchandiseSubtotal: evaluation.currentMerchandiseSubtotal,
-            completeness: "COMPLETE",
+            completeness: evaluation.basketVerification ? "PARTIAL" : "COMPLETE",
             reasonCodes: [],
             lines: evaluation.lines.map((line) => ({
               lineKey: line.lineKey,

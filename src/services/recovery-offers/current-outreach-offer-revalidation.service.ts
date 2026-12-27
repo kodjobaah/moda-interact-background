@@ -5,8 +5,10 @@ import {
 import { readOutreachRevalidationTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
 import { sameReconciledPrices } from "../recovery-pricing/same-reconciled-prices.js";
 import {
+  evaluatePurchaseDiscount,
   requiresCheckoutValidation,
   selectInitialOutreachOffers,
+  type InitialOutreachEvaluationResult,
 } from "@modainteract/moda-interact-shared/commerce/outreach";
 import {
   CommerceToolOutputs,
@@ -154,12 +156,35 @@ function candidateFromDetails(
   details: InitialOutreachCommerceDiscountDetails,
   clock: () => Date,
   allowCheckoutValidation: boolean,
+  partial?: Extract<InitialOutreachEvaluationResult, { kind: "ready" }>,
 ): ObservedCheckoutOffer {
   const offer = details.offer as InitialOutreachCommerceOffer;
   return {
     offer,
     details,
-    eligibility: evaluateCheckoutDiscount({
+    eligibility: partial ? evaluatePurchaseDiscount({
+      purchase: {
+        provider: context.platform,
+        partialBasket: true,
+        mode: context.mode,
+        authorisedDiscountIds: context.authorisedDiscountIds,
+        currency: context.basket.currency,
+        currentMerchandiseSubtotal: partial.currentMerchandiseSubtotal,
+        lines: partial.lines.map((line) => ({
+          lineKey: line.lineKey,
+          productId: line.productId,
+          variantId: line.variantId,
+          categoryIds: line.currentProduct.categoryIds ?? null,
+          collectionIds: line.currentProduct.collectionIds ?? null,
+          isSaleItem: null,
+          quantity: line.quantity,
+          unitPrice: line.currentProduct.unitPrice,
+        })),
+      },
+      offerFromOptions: offer,
+      details,
+      evaluatedAt: clock(),
+    }) : evaluateCheckoutDiscount({
       context,
       offerFromOptions: offer,
       details,
@@ -401,6 +426,12 @@ export class CurrentOutreachOfferRevalidationService {
     let closeError: unknown;
     let discoveryIncomplete = false;
     const freshCandidates: ObservedCheckoutOffer[] = [];
+    const proposedEvaluation = input.proposed.kind === "CHECKOUT_DISCOUNT"
+      ? input.proposed.evaluation
+      : undefined;
+    const partialEvaluation = proposedEvaluation?.kind === "ready" && proposedEvaluation.basketVerification
+      ? proposedEvaluation
+      : undefined;
     let freshProduct: InitialOutreachCommerceProduct | null = null;
     try {
       await selector.connect();
@@ -503,6 +534,7 @@ export class CurrentOutreachOfferRevalidationService {
             this.clock,
             input.allowCheckoutValidation === true &&
               input.proposed.kind === "CHECKOUT_DISCOUNT",
+            partialEvaluation,
           ),
         );
       }
@@ -641,7 +673,7 @@ export class CurrentOutreachOfferRevalidationService {
         input.proposed,
         freshCandidates,
         discoveryIncomplete,
-        input.allowCheckoutValidation === true,
+        input.allowCheckoutValidation === true && !partialEvaluation,
       );
       if (!result)
         return noOffer(

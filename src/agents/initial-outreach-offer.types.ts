@@ -226,7 +226,7 @@ export const InitialOutreachAgentResultSchema = z.discriminatedUnion("kind", [
     ]),
     reasonCode: z.string().min(1).max(96),
     retryable: z.boolean(),
-    optionalEnrichmentFailure: z.literal("MCP_UNAVAILABLE").optional(),
+    optionalEnrichmentFailure: z.enum(["MCP_UNAVAILABLE", "PRICE_UNVERIFIABLE"]).optional(),
   }),
 ]);
 

@@ -453,7 +453,7 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
         abandonedCheckoutMaxCandidates: [1, 100],
         abandonedCheckoutLookupWindowMs: [60000, 3600000],
         studioPreviewModelSteps: [1, 64],
-        studioPreviewRemoteCalls: [1, 64],
+        studioPreviewRemoteCalls: [1, Number.MAX_SAFE_INTEGER],
         studioPreviewDeadlineMs: [1000, 90000],
         studioPreviewOutputTokens: [1, 32768],
       };
