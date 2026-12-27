@@ -849,6 +849,9 @@ export class AutomatedRecoveryTemplateService {
             kind: "CHECKOUT_DISCOUNT",
             promotionTarget: "CHECKOUT",
             offerSet,
+            replyOffers: sendable.flatMap(({ member }) =>
+              member.replyOffer ? [member.replyOffer] : [],
+            ),
           };
         }
       } else if (priorOfferSet && input.outreachAttemptId) {

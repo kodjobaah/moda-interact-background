@@ -5,9 +5,14 @@ import { CommerceHostError } from "../commerce/mcp-client.js";
 import { mcpAvailabilityCode } from "../commerce/mcp-availability.js";
 import { readFallbackBasketProduct } from "../commerce/fallback-basket-product.js";
 import {
+  confirmedRecoveryReplyOffers,
+  recoveryReplyOfferAttempts,
+} from "../commerce/recovery-reply-offers.js";
+import {
   isRecoverableRecoveryRunnerFailure,
   isRecoveryReplyVerificationUnavailable,
   prepareRecoveryReplyFallback,
+  resolveRecoveryReplyBasketPhoto,
   type ConversationVerifiedProducts,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import { PrismaConversationWrapperReadRepository } from "./conversation-wrappers/repository.js";
@@ -178,7 +183,9 @@ export class AiFailureFallbackService {
             customerId: true,
             status: true,
             lineItems: true,
-            shop: { select: { platform: true } },
+            updatedAt: true,
+            outreachAttempts: recoveryReplyOfferAttempts,
+            shop: { select: { platform: true, domain: true } },
           },
         },
       },
@@ -205,17 +212,32 @@ export class AiFailureFallbackService {
       languageTag: language,
       lineItems: recovery.lineItems,
       acknowledgementOnly: input.mode === "acknowledgement",
+      offers: confirmedRecoveryReplyOffers(recovery.outreachAttempts, input.conversationId),
+      now: this.now(),
     });
     if (!fallback) return null;
     if (input.mode === "acknowledgement")
       return { replyText: fallback.replyText };
     let basketProduct: ConversationVerifiedProducts | undefined;
     const platform = recovery.shop?.platform;
+    if ((platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
+        Array.isArray(recovery.lineItems) && recovery.updatedAt) {
+      const savedPhoto = await resolveRecoveryReplyBasketPhoto({
+        basket: recovery.lineItems,
+        savedAt: recovery.updatedAt.toISOString(),
+        hasPresentedProducts: false,
+        shopId: input.shopId,
+        shopDomain: recovery.shop.domain,
+        platform,
+      });
+      basketProduct = savedPhoto?.verifiedProducts;
+    }
     const lookupBudget = Math.min(
       2000,
       input.deadlineAt - this.now() - AI_FAILURE_MIN_PREPARATION_SEND_MS,
     );
     if (
+      !basketProduct &&
       fallback.includesSavedBasket &&
       (platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
       input.mode !== "saved-text" &&
@@ -234,6 +256,7 @@ export class AiFailureFallbackService {
           recovery.lineItems,
           platform,
           AbortSignal.timeout(lookupBudget),
+          recovery.shop.domain,
         );
       } catch {
         // Product lookup is optional. Keep the complete saved text.

@@ -1,6 +1,7 @@
 import { readRecoveryPreparedOutreachCompositeImageV1 } from "@modainteract/moda-interact-shared/commerce/presentation/node";
 import type { SendTemplateInput } from "../../integration/whatsapp/types.js";
 import type { InitialOutreachCheckoutOfferSet } from "@modainteract/moda-interact-shared/commerce";
+import type { RecoveryReplyOffer } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { PreparedRecoveryTemplate } from "../recovery-template-preparation/recovery-template.types.js";
 import type { RecoveryPromotionTarget } from "../recovery-template-preparation/recovery-template.types.js";
 import type { FinalTemplateIdentity } from "./final-template-registration.service.js";
@@ -33,6 +34,7 @@ export type RecoveryOfferPromise = Readonly<
       kind: "CHECKOUT_DISCOUNT";
       promotionTarget: "CHECKOUT";
       offerSet: InitialOutreachCheckoutOfferSet;
+      replyOffers?: readonly RecoveryReplyOffer[];
     }
   | {
       kind: "ALTERNATIVE_PRODUCT_PROMOTION";

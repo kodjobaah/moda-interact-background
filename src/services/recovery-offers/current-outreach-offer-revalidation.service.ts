@@ -1,3 +1,4 @@
+import { recoveryReplyOfferFromFacts } from "@modainteract/moda-interact-shared/commerce/presentation";
 import {
   originalInitialOutreachScope,
   type InitialOutreachScope,
@@ -253,6 +254,16 @@ function makeCheckoutResult(
       code: candidate.offer.method === "CODE" ? candidate.offer.code : null,
       description: candidate.offer.title,
       eligibility: candidate.eligibility,
+      replyOffer: recoveryReplyOfferFromFacts({
+        code: candidate.offer.method === "CODE" ? candidate.offer.code : null,
+        description: candidate.offer.title,
+        endsAt: candidate.offer.endsAt,
+        facts: candidate.details.facts,
+        hasVerifiedEligibility: candidate.eligibility.verdict === "SUPPORTED",
+        items: context.basket.items
+          .filter((item) => candidate.eligibility.eligibleLineKeys.includes(item.lineKey))
+          .map((item) => item.title),
+      }),
     };
   });
   return {

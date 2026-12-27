@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RecoveryReplyOfferSchema } from "@modainteract/moda-interact-shared/commerce/presentation";
 import { InitialOutreachEvaluationResultSchema } from "@modainteract/moda-interact-shared/commerce/outreach";
 import {
   CommerceToolOutputs,
@@ -173,6 +174,7 @@ export const InitialOutreachAgentResultSchema = z.discriminatedUnion("kind", [
           code: z.string().max(100).nullable(),
           description: z.string().min(1).max(200),
           eligibility: z.custom<CheckoutEligibilityDecision>(),
+          replyOffer: RecoveryReplyOfferSchema.optional(),
         }),
       )
       .min(1)

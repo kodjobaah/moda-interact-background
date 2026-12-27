@@ -9,6 +9,10 @@ import {
 import {
   composeCommerceWhatsAppPreview,
   CommerceVerifiedPresentationSchema,
+  chooseConversationProductRowSources,
+  prepareRecoveryReplyFallback,
+  resolveRecoveryReplyBasketPhoto,
+  shouldUseRecoveryReplyFallback,
   type CommerceVerifiedPresentation,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { RunCommerceTurnResult } from "@modainteract/moda-interact-shared/commerce/runner";
@@ -43,6 +47,7 @@ import { readRecommendationSelection } from "./recommendations/disposition.js";
 import { verifyRecoveryRecommendations } from "./recommendations/verify-recovery.js";
 import type { RecoveryVerificationContext } from "./recommendations/refresh-recovery-facts.js";
 import { renderStoreReferral } from "./referral.js";
+import { confirmedRecoveryReplyOffers } from "./recovery-reply-offers.js";
 import { containsInternalReplyContent } from "./reply-content.js";
 
 export async function composeRecoveryResponse({
@@ -55,7 +60,8 @@ export async function composeRecoveryResponse({
   productContext,
   latestCustomerMessage,
   fallbackLanguageTag,
-  requestedLanguageTag,
+  resolvedMessageLanguageTag,
+  shopperLanguageDetection,
   explicitReply,
   currentLanguageTag,
   namedRequest,
@@ -77,7 +83,8 @@ export async function composeRecoveryResponse({
   productContext: CommerceConversationProductContext | null;
   latestCustomerMessage: string;
   fallbackLanguageTag: ReturnType<typeof recoveryReplyFallbackLocale>;
-  requestedLanguageTag: ReturnType<typeof supportedOutreachLocale> | undefined;
+  resolvedMessageLanguageTag: string | undefined;
+  shopperLanguageDetection: { languageTag: string; confidence: number } | undefined;
   explicitReply: boolean;
   currentLanguageTag: string;
   namedRequest: string | null;
@@ -154,7 +161,7 @@ export async function composeRecoveryResponse({
       detectedLanguageConfidence: envelope.detectedLanguageConfidence,
     });
   const replyLanguageTag =
-    requestedLanguageTag ??
+    resolvedMessageLanguageTag ??
     supportedOutreachLocale(languageEvaluation.languageTag) ??
     fallbackLanguageTag;
   const replyLocale = resolveModaConfigurationLocale(replyLanguageTag);
@@ -444,6 +451,7 @@ export async function composeRecoveryResponse({
         compositionDiagnostic,
       });
       commerceVerifiedPresentation = verified.presentation;
+      usedCalls = verified.usedCalls;
       presentedRecommendationPairs = verified.pairs;
       imageProducts.push(...verified.imageProducts);
       currentShippingPresentationVerified = verified.shippingVerified;
@@ -524,13 +532,18 @@ export async function composeRecoveryResponse({
     optionCount: commerceVerifiedPresentation.optionFacts.length,
     detailCount: commerceVerifiedPresentation.productFacts?.length ?? 0,
   });
-  // Referrals retain the trusted contact/language grounding boundary. Only
-  // grounded ANSWER content is preserved verbatim through AGENT composition.
+  const fallbackReply = shouldUseRecoveryReplyFallback(envelope)
+    ? prepareRecoveryReplyFallback({
+        languageTag: replyLanguageTag,
+        lineItems: recovery.lineItems,
+        offers: confirmedRecoveryReplyOffers(recovery.outreachAttempts, turn.conversationId),
+      })
+    : null;
   const deliveredEnvelope =
     envelope.answerKind === "REFER_TO_STORE"
       ? {
           ...envelope,
-          replyText: renderStoreReferral(
+          replyText: fallbackReply?.replyText ?? renderStoreReferral(
             recovery.shop.domain,
             replyLanguageTag,
             Boolean(
@@ -539,6 +552,66 @@ export async function composeRecoveryResponse({
           ),
         }
       : envelope;
+  const photoPairs = deliveredEnvelope.answerKind === "ANSWER"
+    ? (commerceVerifiedPresentation.productFacts?.length
+        ? commerceVerifiedPresentation.productFacts
+        : commerceVerifiedPresentation.optionFacts.length
+          ? commerceVerifiedPresentation.optionFacts
+          : presentedRecommendationPairs)
+        .map(({ productId, variantId }) => ({ productId, variantId }))
+        .slice(0, 3)
+    : [];
+  const verifiedProducts = {
+    shopId: turn.shopId,
+    platform: recommendationContext.provider,
+    products: [...new Map(imageProducts.map((product) => [
+      JSON.stringify([product.productId, product.variantId]), product,
+    ])).values()].slice(0, 3),
+  };
+  const basketPhoto = await resolveRecoveryReplyBasketPhoto({
+    hasPresentedProducts: chooseConversationProductRowSources({
+      shopId: turn.shopId,
+      platform: recommendationContext.provider,
+      displayedPairs: photoPairs,
+      verifiedProducts,
+    }).length > 0,
+    basket: Array.isArray(recovery.lineItems)
+      ? recovery.lineItems
+      : recommendationContext.basket?.lines ?? [],
+    ...(recovery.updatedAt ? { savedAt: recovery.updatedAt.toISOString() } : {}),
+    shopId: turn.shopId,
+    shopDomain: recovery.shop.domain,
+    platform: recommendationContext.provider,
+    readProduct: async (pair) => {
+      if (signal.aborted || usedCalls >= maxRemoteCalls) return undefined;
+      const invocation = (await available()).get("commerce_get_product");
+      if (!invocation) return undefined;
+      await assertCurrent();
+      const remaining = deadlineAt - Date.now() - 1000;
+      if (remaining <= 0) return undefined;
+      usedCalls += 1;
+      const photoSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(remaining),
+      ]);
+      const fresh = await observeMcp(() =>
+        client.call(invocation, pair, photoSignal),
+      );
+      if (fresh.status !== "OK") return null;
+      const parsed = CommerceToolOutputs.commerce_get_product.safeParse(
+        fresh.data,
+      );
+      return parsed.success ? parsed.data.product : null;
+    },
+  });
+  if (basketPhoto) await assertCurrent();
+  const deliveredProductObservations = productObservations();
+  if (basketPhoto)
+    deliveredProductObservations.push({
+      toolName: "commerce_get_product",
+      products: basketPhoto.verifiedProducts.products,
+      observedAt: new Date().toISOString(),
+    });
   // Custom details are intentionally not returned to the delivery adapter.
   return {
     answerKind: envelope.answerKind,
@@ -549,27 +622,16 @@ export async function composeRecoveryResponse({
       envelope: deliveredEnvelope,
       verified: commerceVerifiedPresentation,
       resolvedReplyLanguageTag: replyLanguageTag,
-      productPairs: presentedRecommendationPairs,
-      verifiedProducts: {
-        shopId: turn.shopId,
-        platform: recommendationContext.provider,
-        products: [
-          ...new Map(
-            imageProducts.map((product) => [
-              JSON.stringify([product.productId, product.variantId]),
-              product,
-            ]),
-          ).values(),
-        ].slice(0, 3),
-      },
+      productPairs: basketPhoto?.displayedPairs ?? photoPairs,
+      verifiedProducts: basketPhoto?.verifiedProducts ?? verifiedProducts,
       deadlineAt,
       signal,
     },
-    ...(envelope.answerKind === "ANSWER" && productObservations().length
+    ...(envelope.answerKind === "ANSWER" && deliveredProductObservations.length
       ? {
           productContextUpdate: mergeConversationProductContext(
             result.productContextUpdate ?? productContext,
-            productObservations(),
+            deliveredProductObservations,
             {
               shopId: turn.shopId,
               conversationId: turn.conversationId,
@@ -579,7 +641,8 @@ export async function composeRecoveryResponse({
           ),
         }
       : {}),
-    detectedLanguageTag: envelope.detectedLanguageTag,
-    detectedLanguageConfidence: envelope.detectedLanguageConfidence,
+    detectedLanguageTag: shopperLanguageDetection?.languageTag ?? envelope.detectedLanguageTag,
+    detectedLanguageConfidence:
+      shopperLanguageDetection?.confidence ?? envelope.detectedLanguageConfidence,
   };
 }

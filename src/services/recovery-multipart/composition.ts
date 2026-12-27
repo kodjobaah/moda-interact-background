@@ -177,12 +177,9 @@ export async function composeCommonReply(
         : p.verified.disposition === "PRODUCT_OPTIONS"
           ? p.verified.optionFacts
           : null;
-    presentedPairs =
-      p.envelope.answerKind === "ANSWER"
-        ? facts
-          ? facts.map(({ productId, variantId }) => ({ productId, variantId }))
-          : [...(p.productPairs ?? [])]
-        : [];
+    presentedPairs = p.productPairs?.length
+      ? [...p.productPairs]
+      : facts?.map(({ productId, variantId }) => ({ productId, variantId })) ?? [];
   }
   const renderDiagnostic: { refusal?: { stage: string; reason: string } } = {};
   let boundaries = renderCommonLayoutBoundaries(
@@ -209,10 +206,8 @@ export async function composeCommonReply(
     input.basketProduct?.shopId === context.shopId
       ? input.basketProduct
       : undefined;
-  if (basketProduct?.products[0]) {
-    const { productId, variantId } = basketProduct.products[0];
-    presentedPairs = [{ productId, variantId }];
-  }
+  if (basketProduct)
+    presentedPairs = basketProduct.products.map(({ productId, variantId }) => ({ productId, variantId }));
   let mediaPresentation =
     input.commercePresentation ??
     (basketProduct ? { verifiedProducts: basketProduct } : undefined);
