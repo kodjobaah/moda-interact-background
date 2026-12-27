@@ -40,10 +40,6 @@ export async function processTemplateStatusJob(
         "blocked",
       );
     }
-    if (resolveDeploymentEnvironmentName() === "test") {
-      logger.info("whatsapp.template_status.disabled", {});
-      return;
-    }
     await metaTemplateManagementService.processTemplateStatusObservation({
       eventIdentity: input.eventIdentity,
       wabaId: input.wabaId,
