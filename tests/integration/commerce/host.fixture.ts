@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, vi } from "vitest";
 import { createServer, type Server as HttpServer } from "node:http";
 import { LLMock } from "@copilotkit/aimock";
 import { OpenRouterModelClient } from "@modainteract/moda-interact-shared/commerce/model/node";
+import { SHOPPER_LANGUAGE_TOOL } from "@modainteract/moda-interact-shared/commerce/runner";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import {
@@ -90,6 +91,7 @@ let boundaryFailure:
   "401" | "403" | "429" | "503" | "MALFORMED" | "TRANSPORT" | null = null;
 let structuredResult: unknown = null;
 let toolResults: Record<string, unknown> = {};
+let shopperLanguage: { languageTag: string | null; confidence: number };
 let toolResultCallCounts: Record<string, number> = {};
 let fixtureError: unknown = null;
 const observations: Array<{ method: string; params: any; claims: any }> = [];
@@ -291,6 +293,7 @@ beforeEach(() => {
   boundaryFailure = null;
   structuredResult = null;
   toolResults = {};
+  shopperLanguage = { languageTag: null, confidence: 0 };
   toolResultCallCounts = {};
   fixtureError = null;
   active = exampleManifest(digest, true);
@@ -412,6 +415,15 @@ const run = (
     // IDs; raw malformed-provider negatives opt out explicitly.
     model: {
       invoke: async (request, signal) => {
+        if (request.tools[0]?.name === SHOPPER_LANGUAGE_TOOL)
+          return {
+            calls: [{
+              id: "fixture-language",
+              name: SHOPPER_LANGUAGE_TOOL,
+              arguments: shopperLanguage,
+            }],
+            outputTokens: 16,
+          };
         const step = await invoke(request, signal);
         fixtureStep++;
         if (preserveRawModelCalls || !step || !Array.isArray(step.calls))
@@ -550,6 +562,9 @@ export const hostFixture = {
   },
   get toolResults() {
     return toolResults;
+  },
+  set shopperLanguage(value: { languageTag: string | null; confidence: number }) {
+    shopperLanguage = value;
   },
   set toolResults(value) {
     toolResults = value;

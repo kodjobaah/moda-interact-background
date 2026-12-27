@@ -2,6 +2,7 @@ import { readDeliveryTimeout } from "../services/platform-configuration/delivery
 import type { InitialOutreachScope } from "../services/initial-outreach-gate.service.js";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { isDeepStrictEqual } from "node:util";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { observeCommerceTool } from "./observe-tool.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -408,9 +409,14 @@ export class CommerceMcpClient {
     ));
   }
   private client = new Client({ name: "moda-background", version: "1.0.0" });
-  private operation: CommerceHostOperation = "initialize";
-  private httpFailure: CommerceHostDiagnostic | undefined;
-  private httpSourceFailure: McpSourceFailure | undefined;
+  private readonly requestContext = new AsyncLocalStorage<{
+    operation: CommerceHostOperation;
+    httpFailure?: CommerceHostDiagnostic;
+    httpSourceFailure?: McpSourceFailure;
+  }>();
+  private get operation(): CommerceHostOperation {
+    return this.requestContext.getStore()?.operation ?? "initialize";
+  }
   constructor(
     private config: McpConfiguration,
     private turn: CommerceTurnIdentity | CommerceOutreachMcpIdentity,
@@ -427,25 +433,23 @@ export class CommerceMcpClient {
     reason: CommerceHostReason,
     execute: () => Promise<T>,
   ): Promise<T> {
-    this.operation = operation;
-    this.httpFailure = undefined;
-    try {
-      return await execute();
-    } catch (error) {
-      if (error instanceof CommerceHostError) throw error;
-      if (this.signal.aborted) throw this.abortedHostError(error);
-      throw new CommerceHostError(
-        "UNAVAILABLE",
-        true,
-        this.httpFailure ??
-          hostDiagnostic(stage, reason, { operation, cause: error }),
-        error,
-        this.httpSourceFailure,
-      );
-    } finally {
-      this.httpFailure = undefined;
-      this.httpSourceFailure = undefined;
-    }
+    return this.requestContext.run({ operation }, async () => {
+      try {
+        return await execute();
+      } catch (error) {
+        if (error instanceof CommerceHostError) throw error;
+        if (this.signal.aborted) throw this.abortedHostError(error);
+        const context = this.requestContext.getStore();
+        throw new CommerceHostError(
+          "UNAVAILABLE",
+          true,
+          context?.httpFailure ??
+            hostDiagnostic(stage, reason, { operation, cause: error }),
+          error,
+          context?.httpSourceFailure,
+        );
+      }
+    });
   }
   private httpError(
     code: string,
@@ -459,8 +463,12 @@ export class CommerceMcpClient {
       operation: this.operation,
       ...(statusCode === undefined ? {} : { statusCode }),
     });
-    this.httpFailure = diagnostic;
-    this.httpSourceFailure = sourceFailure;
+    const context = this.requestContext.getStore();
+    if (context) {
+      context.httpFailure = diagnostic;
+      if (sourceFailure) context.httpSourceFailure = sourceFailure;
+      else delete context.httpSourceFailure;
+    }
     return new CommerceHostError(
       code,
       retryable,
@@ -545,7 +553,8 @@ export class CommerceMcpClient {
             this.operation,
             error,
           );
-          this.httpFailure = diagnostic;
+          const context = this.requestContext.getStore();
+          if (context) context.httpFailure = diagnostic;
           throw new CommerceHostError("UNAVAILABLE", true, diagnostic, error);
         }
         if (!response.ok) {

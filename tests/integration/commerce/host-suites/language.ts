@@ -3,6 +3,32 @@ import { hostFixture as f } from "../host.fixture.js";
 
 export function registerLanguageHostTests() {
   describe("Commerce host language signals and referrals", () => {
+    it("generates and renders the reply in the language detected from the latest message", async () => {
+      f.state.languageTag = "pt-BR";
+      f.state.languageSource = "DETECTED";
+      f.shopperLanguage = { languageTag: "en", confidence: 0.99 };
+      const context = structuredClone(f.context);
+      context.conversation.messages = [
+        { role: "user", content: "What are your opening hours?" },
+      ];
+      const result = await f.run(async (request) => {
+        expect(request.context).toMatchObject({ language: { tag: "en" } });
+        return f.final({
+          answerKind: "ANSWER",
+          referralReason: null,
+          detectedLanguageTag: null,
+          detectedLanguageConfidence: null,
+          replyText: "We open at 9 am.",
+        });
+      }, context);
+      expect(result).toMatchObject({
+        replyText: "We open at 9 am.",
+        detectedLanguageTag: "en",
+        detectedLanguageConfidence: 0.99,
+        commercePresentation: { resolvedReplyLanguageTag: "en" },
+      });
+    });
+
     it("supplies the resolved fallback language before generating an uncertain reply", async () => {
       f.state.languageTag = "en";
       f.state.languageSource = "MERCHANT_DEFAULT";

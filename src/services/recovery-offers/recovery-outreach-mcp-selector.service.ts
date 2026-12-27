@@ -141,7 +141,6 @@ export class RecoveryOutreachMcpSelectorService {
       if (
         !member ||
         !published ||
-        descriptor.description !== published.description ||
         allowed.has(member.name) ||
         typeof descriptor.description !== "string" ||
         descriptor.description.length > 4000 ||
@@ -151,11 +150,13 @@ export class RecoveryOutreachMcpSelectorService {
       // Compile only the published bounded schemas; never evaluate caller regex/JSON Schema.
       compileSubset(member.inputSchema, "input");
       compileCommercePurposeOutputSchema(member.outputSchema);
+      // The MCP list can use capability wording. The model sees only the
+      // description from the pinned published tool.
       allowed.set(
         member.name,
         Object.freeze({
           name: member.name,
-          description: descriptor.description,
+          description: published.description,
           inputSchema: member.inputSchema,
         }),
       );

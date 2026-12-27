@@ -10,7 +10,6 @@ import {
 import { createRecoveryModel } from "./recovery-model.js";
 import { makeRecoveryTerminalFinalizer } from "./recovery-terminal-finalizer.js";
 import { structuredFinalizationInstructions } from "./structured-finalization-instructions.js";
-import { planCommerceVerificationBudget } from "@modainteract/moda-interact-shared/commerce";
 import { createProductContextRepository } from "./product-context-repository.js";
 import { PresentationVerificationError } from "./presentation.js";
 import {
@@ -18,11 +17,10 @@ import {
   shopVoiceInstruction,
 } from "./product-discovery-instructions.js";
 import { createRecoveryTools } from "./recovery-tools.js";
+import { readRecoveryReplyExecutionLimits } from "../services/platform-configuration/consumers.js";
 import { composeRecoveryResponse } from "./recovery-response.js";
-import {
-  DETECTION_CONFIDENCE_THRESHOLD,
-  requestedReplyLanguage,
-} from "../services/conversation-language.service.js";
+import { recoveryReplyOfferAttempts } from "./recovery-reply-offers.js";
+import { DETECTION_CONFIDENCE_THRESHOLD } from "../services/conversation-language.service.js";
 import { namedCatalogueRequest } from "./named-catalogue-request.js";
 import { recoveryReplyFallbackLocale } from "../services/recovery-template-integration/customer-outreach-locale.js";
 import {
@@ -33,9 +31,13 @@ import {
   prepareCurrentCustomerMessages,
   type CommerceCurrentCustomerMessages,
   CommerceTurnIdentitySchema,
+  DEFAULT_COMMERCE_RUNNER_LIMITS,
+  planCommerceVerificationBudget,
   verifyResponseContract,
 } from "@modainteract/moda-interact-shared/commerce";
 import {
+  resolveShopperReplyLanguage,
+  resolvedShopperLanguageInstruction,
   runCommerceTurn,
   type CommerceModelInvoker,
 } from "@modainteract/moda-interact-shared/commerce/runner";
@@ -192,6 +194,7 @@ async function execute(
             },
           },
           customer: { select: { firstName: true } },
+          outreachAttempts: recoveryReplyOfferAttempts,
         },
       },
     },
@@ -337,6 +340,9 @@ async function execute(
     }
     throw error;
   }
+  const replyLimits = deps.resolvedBudgetForTest
+    ? DEFAULT_COMMERCE_RUNNER_LIMITS
+    : await readRecoveryReplyExecutionLimits();
   const mediaTurnStartedAt = Date.now();
   const signal = AbortSignal.any([
     AbortSignal.timeout(budget.deadlineMs),
@@ -582,30 +588,44 @@ async function execute(
       });
     await available();
     const latestCustomerMessage = currentCustomerMessages.at(-1)?.content ?? "";
-    const requestedLanguage = requestedReplyLanguage(latestCustomerMessage);
     const namedRequest = namedCatalogueRequest(latestCustomerMessage);
     const cheaperAlternatives =
       /\b(?:find|show|recommend|suggest)\b[^.!?]{0,160}\b(?:cheaper|cost less|lower[- ]priced)\b/iu.test(
         latestCustomerMessage,
       );
-    const fallbackLanguageTag =
-      requestedLanguage?.languageTag ??
-      recoveryReplyFallbackLocale(
-        current,
-        context.customer?.phone,
-        recovery.shop.defaultLanguageTag,
-      );
-    const explicitReply = Boolean(
-      requestedLanguage || current.languageSource === "CUSTOMER_EXPLICIT",
+    const establishedLanguageTag = recoveryReplyFallbackLocale(
+      current,
+      context.customer?.phone,
+      recovery.shop.defaultLanguageTag,
     );
-    const language = {
-      tag: fallbackLanguageTag,
-      source: explicitReply
-        ? "customer-explicit"
-        : current.languageTag === fallbackLanguageTag && current.languageSource
-          ? current.languageSource.toLowerCase().replaceAll("_", "-")
+    await assertCurrent();
+    const replyLanguage = await resolveShopperReplyLanguage({
+      message: latestCustomerMessage,
+      fallback: {
+        tag: establishedLanguageTag,
+        source: current.languageSource === "CUSTOMER_EXPLICIT"
+          ? "customer-explicit"
           : "platform-default",
-    };
+      },
+      model: deps.model,
+      maxModelSteps: replyLimits.modelSteps,
+      maxOutputTokens: budget.outputTokens,
+      remainingMs: mediaTurnStartedAt + budget.deadlineMs - Date.now(),
+      signal,
+    });
+    if (replyLanguage.modelStepsUsed) await assertCurrent();
+    const fallbackLanguageTag = replyLanguage.language.tag ?? establishedLanguageTag;
+    const explicitReply = replyLanguage.language.source === "customer-explicit";
+    const language = { tag: fallbackLanguageTag, source: replyLanguage.language.source };
+    if (replyLanguage.modelStepsUsed)
+      logger.info("commerce.reply_language.resolved", {
+        shopId: turn.shopId,
+        conversationId: turn.conversationId,
+        inboundVersion: turn.inboundVersion,
+        languageTag: language.tag,
+        languageSource: language.source,
+        detectedLanguageConfidence: replyLanguage.detection?.confidence ?? null,
+      });
     const modelBridgeIdentifiers = {
       shopId: context.shopId,
       recoveryId: recovery.id,
@@ -673,6 +693,8 @@ async function execute(
         ...RECOVERY_INSTRUCTIONS,
         explicitReply
           ? `Reply entirely in ${fallbackLanguageTag}, the language explicitly selected by the customer. Leave both detection fields null.`
+          : replyLanguage.locked
+            ? resolvedShopperLanguageInstruction(fallbackLanguageTag)
           : `Use ${fallbackLanguageTag} for this reply. If the latest customer message clearly establishes a language and detection confidence is above ${DETECTION_CONFIDENCE_THRESHOLD * 100}%, use that language and report the detection. Otherwise keep ${fallbackLanguageTag} and leave both detection fields null.`,
         ...(namedRequest
           ? [
@@ -717,9 +739,11 @@ async function execute(
       history: context.conversation.history ?? [],
       language,
       budgets: {
-        deadlineMs: budget.deadlineMs,
+        deadlineMs: Math.max(1, mediaTurnStartedAt + budget.deadlineMs - Date.now()),
         outputTokens: budget.outputTokens,
-        remoteCalls: planCommerceVerificationBudget(10).discoveryCalls,
+        modelSteps: replyLimits.modelSteps - replyLanguage.modelStepsUsed,
+        remoteCalls: planCommerceVerificationBudget(replyLimits.remoteCalls)
+          .discoveryCalls,
       },
       dependencies: {
         ...(terminalFinalizer ? { finalizeTerminal: terminalFinalizer } : {}),
@@ -820,7 +844,8 @@ async function execute(
       productContext,
       latestCustomerMessage,
       fallbackLanguageTag,
-      requestedLanguageTag: requestedLanguage?.languageTag,
+      resolvedMessageLanguageTag: replyLanguage.locked ? fallbackLanguageTag : undefined,
+      shopperLanguageDetection: replyLanguage.detection,
       explicitReply,
       currentLanguageTag: language.tag,
       namedRequest,
@@ -830,6 +855,7 @@ async function execute(
       identityReceipt: identityDecisionState.receipt,
       responseContractHash: manifest.responseContractHash,
       deadlineAt: mediaTurnStartedAt + budget.deadlineMs,
+      maxRemoteCalls: replyLimits.remoteCalls,
       cancelled: () => deps.signal?.aborted === true,
     });
   } finally {

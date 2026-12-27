@@ -2,6 +2,7 @@ import { readRecoveryImageTimeoutMs } from "./platform-configuration/delivery-ti
 import {
   buildConversationDeliveryPlan,
   chooseConversationProductImageSource,
+  chooseConversationProductRowSources,
   type ConversationDeliveryPlan,
   type ConversationProductImageBinding,
   type ConversationVerifiedProducts,
@@ -23,6 +24,7 @@ export async function prepareConversationDelivery(
     verifiedProducts?: ConversationVerifiedProducts | undefined;
     deadlineAt: number;
     signal?: AbortSignal | undefined;
+    productRow?: boolean;
   },
   deps = {
     readR2Configuration,
@@ -35,6 +37,7 @@ export async function prepareConversationDelivery(
     ...(input.binding ? { binding: input.binding } : {}),
     shopId: input.shopId,
     displayedPairs: input.displayedPairs,
+    ...(input.productRow ? { productRow: true } : {}),
   };
   const text = {
     ...buildConversationDeliveryPlan(base),
@@ -48,14 +51,22 @@ export async function prepareConversationDelivery(
   )
     return text;
   if (!input.verifiedProducts) return text;
-  const source = chooseConversationProductImageSource({
+  const selection = {
     shopId: input.shopId,
     platform: input.verifiedProducts.platform,
     displayedPairs: input.displayedPairs,
     verifiedProducts: input.verifiedProducts,
-  });
-  if (source.kind === "OMITTED")
-    return { ...text, mediaOmission: source.reason, mediaStage: "SOURCE" };
+  };
+  const row = input.productRow
+    ? chooseConversationProductRowSources(selection)
+    : undefined;
+  const source = row ? row[0] : chooseConversationProductImageSource(selection);
+  if (!source || source.kind === "OMITTED")
+    return {
+      ...text,
+      mediaOmission: source?.reason ?? "NO_PRODUCT_IMAGE",
+      mediaStage: "SOURCE",
+    };
   const maxBudgetMs = await readRecoveryImageTimeoutMs();
   const budget = Math.floor(
     Math.min(maxBudgetMs, input.deadlineAt - Date.now() - 1_000),
@@ -104,6 +115,7 @@ export async function prepareConversationDelivery(
   }
   const result = await deps.prepareConversationProductImage({
     source,
+    ...(row && row.length > 1 ? { additionalSources: row.slice(1) } : {}),
     ...config,
     ...mediaBudget,
     signal,

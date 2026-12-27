@@ -96,9 +96,9 @@ function setup(initial: ConfigurationRow[]) {
 }
 
 describe("ARCH-043 Background typed configuration read boundary", () => {
-  it("recognises 21 exact registry identities, reads thirteen purposes, and denies the other eight", async () => {
-    expect(new Set(REGISTERED_KEYS).size).toBe(21);
-    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(13);
+  it("recognises 23 exact registry identities, reads fifteen purposes, and denies the other eight", async () => {
+    expect(new Set(REGISTERED_KEYS).size).toBe(23);
+    expect(new Set(BACKGROUND_READABLE_KEYS).size).toBe(15);
     const { service, readRows } = setup([]);
     for (const key of REGISTERED_KEYS.filter(
       (key) => !BACKGROUND_READABLE_KEYS.includes(key as never),
@@ -108,6 +108,36 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
       });
     }
     expect(readRows).not.toHaveBeenCalled();
+  });
+
+  it("defaults delivery and Meta template management off in Test", async () => {
+    const { service, update } = setup([]);
+    expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
+      version: 0,
+      value: { enabled: false, manageTemplates: false },
+    });
+    update([row("recovery.whatsappDelivery", { enabled: true })]);
+    expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
+      version: 1,
+      value: { enabled: true, manageTemplates: false },
+    });
+    update([
+      row(
+        "recovery.whatsappDelivery",
+        { enabled: false, manageTemplates: true },
+        2,
+      ),
+    ]);
+    expect(await service.read("recovery.whatsappDelivery")).toMatchObject({
+      version: 2,
+      value: { enabled: false, manageTemplates: true },
+    });
+    update([row("recovery.whatsappDelivery", { enabled: "true" })]);
+    await expect(
+      service.read("recovery.whatsappDelivery"),
+    ).rejects.toMatchObject({
+      code: "INVALID",
+    });
   });
 
   it("exposes omini.moderation as a typed policy with exact Admin defaults and fresh revision", async () => {
@@ -235,7 +265,9 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
         bucketName: "moda-interact-shop-brands",
       },
       "commerce.recoveryExecution": RECOVERY_EXECUTION_DEFAULTS,
+      "commerce.recoveryReply": { modelSteps: 8, remoteCalls: 12 },
       [DELIVERY_CONTINUITY_KEY]: DELIVERY_CONTINUITY_DEFAULTS,
+      "recovery.whatsappDelivery": { enabled: true, manageTemplates: true },
       "ai.providers": {
         openAiApiKey: "openai-generic-secret",
         groqApiKey: "groq-generic-secret",
@@ -251,7 +283,9 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
           "omini.moderation",
           "shopBrand.publicMedia",
           "commerce.recoveryExecution",
+          "commerce.recoveryReply",
           DELIVERY_CONTINUITY_KEY,
+          "recovery.whatsappDelivery",
         ].includes(key)
           ? value
           : seal(key, 1, value),
@@ -261,7 +295,7 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
     for (const key of BACKGROUND_READABLE_KEYS) {
       expect((await context.service.read(key)).value).toEqual(values[key]);
     }
-    expect(context.readRows).toHaveBeenCalledTimes(13);
+    expect(context.readRows).toHaveBeenCalledTimes(15);
   });
 
   it("reads the configured outreach ceiling and defaults legacy rows", async () => {

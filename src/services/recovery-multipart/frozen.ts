@@ -260,9 +260,7 @@ export function readFrozenMultipart(raw: unknown): FrozenMultipart | null {
     )
       return null;
   }
-  // Exact canonical boundary decomposition: no substring/prose heuristics.
-  // Both previously frozen plans and consolidated main replies are readable;
-  // product-only captions contain exactly the trusted footer.
+  // Validate the exact canonical boundaries for both existing and ordered replies.
   if (header.schemaVersion === 2) {
     if (!exactCommonDecomposition(plan, header)) return null;
   } else {
