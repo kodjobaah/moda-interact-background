@@ -154,6 +154,34 @@ function turn(
 }
 export function registerProductContextAcceptanceTests() {
   describe("ARCH066 product-reference acceptance", () => {
+    it("keeps an opening-hours answer intact while providing a verified basket photo", async () => {
+      configure();
+      const item = {
+        ...product(42),
+        imageUrl: "https://fixture.myshopify.com/shirt.jpg",
+      };
+      f.state.checkoutRecovery.lineItems = [
+        { ...pair(42), title: item.title, quantity: 1, price: "99.00" },
+      ];
+      f.toolResults = { commerce_get_product: ok({ product: item }) };
+      const replyText = "We open at 9 am.";
+      const result = await f.run(
+        async () => answer({}, replyText),
+        turn(1, "What are your opening hours?"),
+      );
+      expect(result).toMatchObject({
+        replyText,
+        commercePresentation: {
+          envelope: { replyText, details: {} },
+          productPairs: [pair(42)],
+          verifiedProducts: { products: [item] },
+        },
+      });
+      expect(
+        f.observations.filter((call) => call.method === "tools/call"),
+      ).toHaveLength(1);
+    });
+
     it.each(["How about the Studio Camera?", "How about the Stduio Camra?"])(
       "carries a new named subject after old focus: %s",
       async (message) => {
