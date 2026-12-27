@@ -568,6 +568,7 @@ export async function verifyRecoveryRecommendations({
   });
   return {
     presentation,
+    usedCalls: calls.used,
     shippingVerified: Boolean(shippingPresentation),
     imageProducts: retained.map(({ product }) => product),
     pairs: retained.map(({ proposal }) => ({
