@@ -528,17 +528,27 @@ export class RecoveryTemplatePreparer {
           input.checkoutItems.lineItems.length === 0
         )
           throw new BindingUnavailable("BINDING_VALUE_UNAVAILABLE");
+        const evaluated = input.outreachEvaluation;
+        const basketItems = input.checkoutItems.lineItems;
+        const verifiedByKey = evaluated.basketVerification
+          ? new Map(evaluated.lines.map((line) => [line.lineKey, line]))
+          : null;
+        const bindingsToVerify = basketItems.map((raw, index) => ({
+          raw,
+          verified: verifiedByKey
+            ? verifiedByKey.get(`line-${String(index + 1).padStart(4, "0")}`)
+            : evaluated.lines[index],
+        })).filter(({ verified }) => !verifiedByKey || Boolean(verified));
         if (
-          input.checkoutItems.lineItems.length !==
-            input.outreachEvaluation.lines.length ||
-          input.checkoutItems.lineItems.some((raw, index) => {
+          bindingsToVerify.length !== evaluated.lines.length ||
+          bindingsToVerify.some(({ raw, verified }) => {
             const line =
               raw && typeof raw === "object"
                 ? (raw as Record<string, unknown>)
                 : null;
-            const verified = input.outreachEvaluation!.lines[index]!;
             return (
               !line ||
+              !verified ||
               !Number.isSafeInteger(line.quantity) ||
               Number(line.quantity) <= 0 ||
               line.quantity !== verified.quantity ||
@@ -551,6 +561,18 @@ export class RecoveryTemplatePreparer {
           })
         )
           throw new BindingUnavailable("BINDING_VALUE_UNAVAILABLE");
+        const savedItems = verifiedByKey ? basketItems.flatMap((raw) => {
+          const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
+          if (!item || typeof item.title !== "string" || item.title.length > 160 ||
+              !Number.isSafeInteger(item.quantity) || Number(item.quantity) <= 0) return [];
+          return [{
+            title: item.title,
+            quantity: item.quantity as number,
+            variantTitle: typeof item.variantTitle === "string" && item.variantTitle.length <= 160
+              ? item.variantTitle
+              : null,
+          }];
+        }) : undefined;
         // Preserve host-owned mandatory saved-brand/media validation. Shared's
         // generic shopName cannot supply a missing required semantic binding.
         const bindings = registration.parameterBindingsSnapshot as {
@@ -619,6 +641,7 @@ export class RecoveryTemplatePreparer {
           preparedBrand,
           preparedBrandMedia,
           variables: {
+            ...(savedItems?.length ? { savedItems } : {}),
             shopName: await variables.resolve("shop.name"),
             ...(textKeys.has("shop.websiteUrl")
               ? { shopWebsiteUrl: await variables.resolve("shop.websiteUrl") }

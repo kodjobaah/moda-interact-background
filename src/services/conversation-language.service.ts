@@ -1,8 +1,14 @@
 import {
   canonicaliseLanguageTag,
-  MODA_SUPPORTED_LANGUAGE_TAGS,
   type InternationalContext,
 } from "@modainteract/moda-interact-shared/internationalization";
+
+import {
+  isStableLanguageSignal,
+  requestedReplyLanguage,
+} from "@modainteract/moda-interact-shared/commerce/runner";
+
+export { isStableLanguageSignal, requestedReplyLanguage };
 
 export type InitialConversationLanguageInput = {
   currentLanguageTag: string | null;
@@ -57,62 +63,6 @@ function normalizeLanguageTag(value: string | null | undefined): string | null {
   }
 }
 
-export function isStableLanguageSignal(message: string): boolean {
-  const value = message.trim();
-  if (
-    !value ||
-    /^https?:\/\/\S+$/i.test(value) ||
-    /^[\d\s.,!?+\-()/#%]+$/.test(value)
-  ) {
-    return false;
-  }
-
-  const words = value.match(/[\p{L}]+/gu) ?? [];
-  return words.length >= 2 && words.join("").length >= 8;
-}
-
-// Match an explicit reply request at the start of the newest customer message.
-const requestPrefixes = [
-  /^(?:(?:please\s+)?(?:reply|respond|answer)|(?:can|could|would) you (?:please )?(?:reply|respond|answer)) in /iu,
-  /^(?:(?:por favor,?\s+)?(?:responde|responda)|¿?(?:puedes|puede|podrías) responder) en /iu,
-  /^(?:répondez|réponds|(?:pouvez-vous|peux-tu) répondre) en /iu,
-];
-const replyLanguageNames = ["en", "es", "fr"].map(
-  (locale) => new Intl.DisplayNames(locale, { type: "language" }),
-);
-
-export function requestedReplyLanguage(message: string) {
-  const normalized = message.trim().normalize("NFC").toLowerCase();
-  const prefix = requestPrefixes
-    .map((pattern) => normalized.match(pattern)?.[0])
-    .find(Boolean);
-  if (!prefix) return null;
-  const request = normalized.slice(prefix.length);
-  for (const languageTag of MODA_SUPPORTED_LANGUAGE_TAGS) {
-    for (const names of replyLanguageNames) {
-      const name = names.of(languageTag)?.toLowerCase();
-      if (!name || !request.startsWith(name)) continue;
-      const suffix = request.slice(name.length);
-      if (!/^(?:$|[\s.!?,;:])/u.test(suffix)) continue;
-      return {
-        languageTag,
-        persistent:
-          /^\s+(?:from now on|going forward|a partir de ahora|de ahora en adelante|désormais|à partir de maintenant)\b/u.test(
-            suffix,
-          ),
-      };
-    }
-  }
-  return null;
-}
-
-/**
- * Conversation language policy only.
- *
- * The CommerceAgent turn is the single language detector for ordinary inbound
- * conversation traffic. This service resolves the initial/fallback language and
- * decides whether the model's bounded detection result is safe to persist.
- */
 export class ConversationLanguageService {
   resolveInitialLanguage(
     input: InitialConversationLanguageInput,

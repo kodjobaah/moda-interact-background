@@ -45,7 +45,10 @@ const prepared: PreparedWrapper = {
     },
   ],
 };
-function harness(profile?: (typeof profiles)[number]) {
+function harness(
+  profile?: (typeof profiles)[number],
+  maxDeliveryParts?: number,
+) {
   const sourcePrepared = profile
     ? { ...prepared, ...templateProfile(profile) }
     : prepared;
@@ -135,6 +138,11 @@ function harness(profile?: (typeof profiles)[number]) {
     repository,
     logoResolver,
     mediaDependencies: mediaDependencies as never,
+    readReplyExecutionLimits: async () => ({
+      modelSteps: 12,
+      remoteCalls: 10,
+      ...(maxDeliveryParts !== undefined ? { maxDeliveryParts } : {}),
+    }),
   });
   return {
     slot,
@@ -196,10 +204,67 @@ function presentation(
 }
 describe("one saved common recovery source production composition", () => {
   afterEach(() => vi.unstubAllEnvs());
-  it.each(["false", "true"])("keeps all fallback basket text and sends one product image with composite %s", async (enabled) => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", enabled);
-    const { service, mediaDependencies } = harness(enabled === "true" ? profiles[0] : undefined);
-    const basket = "Saved basket snapshot\n1 × Verified Product\n1 × Beanie\n1 × Album";
+  it.each([1, 2])(
+    "enforces the saved limit of %i parts without preparing product photos",
+    async (limit) => {
+      const { service, mediaDependencies } = harness(undefined, limit);
+      const answer = "Verified Product is available.";
+      const result = await service.renderConversationResponse({
+        conversationId: "conversation",
+        messageIdentity: "message",
+        source: "AI",
+        responseBody: answer,
+        commercePresentation: presentation(answer),
+      });
+      expect(result.kind).toBe("rendered");
+      if (result.kind !== "rendered") throw new Error("reply not rendered");
+      expect(result.multipartPlan?.parts.map(({ role }) => role)).toEqual(
+        limit === 1 ? ["ANSWER"] : ["HEADER", "ANSWER"],
+      );
+      const { boundaries } = result.commonLayout!;
+      expect(result.multipartPlan?.parts.map(({ plan }) => plan.body)).toEqual(
+        limit === 1
+          ? [boundaries.header + boundaries.body + boundaries.footer]
+          : [boundaries.header, boundaries.body + boundaries.footer],
+      );
+      expect(
+        mediaDependencies.prepareConversationProductImage,
+      ).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps the photo and answer when the ordered reply has no branding profile", async () => {
+    const { service } = harness();
+    const answer = "Verified Product is available.";
+    const result = await service.renderConversationResponse({
+      conversationId: "conversation",
+      messageIdentity: "message",
+      source: "AI",
+      responseBody: answer,
+      commercePresentation: presentation(answer),
+    });
+    if (result.kind !== "rendered") throw new Error("reply not rendered");
+    const { boundaries } = result.commonLayout!;
+    expect(result).toMatchObject({
+      kind: "rendered",
+      multipartPlan: {
+        parts: [
+          {
+            role: "HEADER",
+            plan: { kind: "TEXT", body: boundaries.header },
+          },
+          { role: "PRODUCT", plan: { kind: "IMAGE", body: "" } },
+          {
+            role: "ANSWER",
+            plan: { kind: "TEXT", body: boundaries.body + boundaries.footer },
+          },
+        ],
+      },
+    });
+  });
+  it("keeps the complete fallback basket with a separate product image", async () => {
+    const { service, mediaDependencies } = harness(profiles[0]);
+    const basket =
+      "Saved basket snapshot\n1 × Verified Product\n1 × Beanie\n1 × Album";
     const result = await service.renderConversationResponse({
       conversationId: "conversation",
       messageIdentity: "message",
@@ -211,8 +276,14 @@ describe("one saved common recovery source production composition", () => {
     expect(result.kind).toBe("rendered");
     if (result.kind !== "rendered") return;
     expect(result.body).toContain(basket);
-    expect(result.multipartPlan?.parts.filter((part) => part.plan.kind === "IMAGE")).toHaveLength(1);
-    expect(mediaDependencies.prepareConversationProductImage).toHaveBeenCalledOnce();
+    expect(
+      result.multipartPlan?.parts.filter(
+        (part) => part.plan.kind === "IMAGE",
+      ),
+    ).toHaveLength(1);
+    expect(
+      mediaDependencies.prepareConversationProductImage,
+    ).toHaveBeenCalledOnce();
   });
   it("sends AI text with the current approved layout only once", async () => {
     const { service } = harness();
@@ -264,7 +335,7 @@ describe("one saved common recovery source production composition", () => {
   });
 
   it.each(["AI", "HUMAN"] as const)(
-    "uses custom source for %s with exact authored body and footer on every part",
+    "uses the custom source for %s and appends the footer only to the answer",
     async (source) => {
       const f = harness(),
         answer = "  Keep my URL https://other.example/x\nAnd trailing bytes.  ";
@@ -288,8 +359,12 @@ describe("one saved common recovery source production composition", () => {
         "HEADER",
         "ANSWER",
       ]);
-      for (const p of result.multipartPlan!.parts)
-        expect(p.plan.body.endsWith(checkout)).toBe(true);
+      expect(result.multipartPlan!.parts[0]!.plan.body).toBe(
+        result.commonLayout!.boundaries.header,
+      );
+      expect(result.multipartPlan!.parts[1]!.plan.body).toBe(
+        answer + result.commonLayout!.boundaries.footer,
+      );
       if (source === "HUMAN") {
         const service = new HumanWrapperPreparationService(f.service);
         expect(
@@ -316,7 +391,7 @@ describe("one saved common recovery source production composition", () => {
     },
   );
   it.each([false, true])(
-    "keeps verified first product separate; long caption %s uses exact third answer",
+    "keeps the product separate and preserves the complete answer (long: %s)",
     async (long) => {
       const f = harness(),
         answer = long
@@ -332,7 +407,7 @@ describe("one saved common recovery source production composition", () => {
       expect(result.kind).toBe("rendered");
       if (result.kind !== "rendered") throw Error("fixture");
       expect(result.multipartPlan!.parts.map((p) => p.role)).toEqual(
-        long ? ["HEADER", "PRODUCT", "ANSWER"] : ["HEADER", "PRODUCT"],
+        ["HEADER", "PRODUCT", "ANSWER"],
       );
       expect(result.multipartPlan!.parts[1]!.plan).toMatchObject({
         kind: "IMAGE",
@@ -516,230 +591,7 @@ describe("one saved common recovery source production composition", () => {
   });
 });
 
-describe("reader-first consolidated common replies", () => {
-  afterEach(() => vi.unstubAllEnvs());
-  function brand() {
-    return {
-      image: verifiedReadyConversationBrandImage({
-        shopId: "shop",
-        domain: "shop.example",
-        role: "LOGO",
-        publicOrigin: new URL("https://brands.example/"),
-        whatsAppMedia: {
-          schemaVersion: 1,
-          roles: {
-            LOGO: {
-              source: {
-                url: "https://source.example/logo.png",
-                reference: null,
-                generation: 3,
-                fingerprint: `sha256:${"b".repeat(64)}`,
-                observedAt: "2026-11-12T09:00:00Z",
-              },
-              work: {
-                status: "READY",
-                attempts: 1,
-                retryAfter: null,
-                leaseOwner: null,
-                leaseUntil: null,
-                failureCode: null,
-                lastCheckedAt: "2026-11-12T09:02:00Z",
-              },
-              ready: {
-                sourceGeneration: 3,
-                sourceFingerprint: `sha256:${"b".repeat(64)}`,
-                objectKey: `shop-brands/shop.example/logo/sha256-${"a".repeat(64)}.jpg`,
-                contentType: "image/jpeg",
-                width: 1125,
-                height: 600,
-                sizeBytes: 42000,
-                contentSha256: "a".repeat(64),
-                verifiedAt: "2026-11-12T09:02:00Z",
-              },
-            },
-          },
-        },
-      })!,
-      policyRef: {
-        environment: "test",
-        key: "shopBrand.publicMedia",
-        id: "policy",
-        version: 1,
-        publicOrigin: "https://brands.example",
-      },
-    };
-  }
-  async function render(
-    source: "AI" | "HUMAN",
-    answer: string,
-    logo = true,
-    product = false,
-  ) {
-    const f = harness();
-    if (logo) f.logoResolver.mockResolvedValue(brand() as never);
-    const result = await f.service.renderConversationResponse({
-      conversationId: "conversation",
-      messageIdentity: "message",
-      source,
-      responseBody: answer,
-      ...(product ? { commercePresentation: presentation(answer) } : {}),
-    });
-    if (result.kind !== "rendered") throw Error("fixture");
-    return { f, result };
-  }
-  it.each(["AI", "HUMAN"] as const)(
-    "consolidates %s complete branded caption and separate product footer",
-    async (source) => {
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "true");
-      for (const product of source === "AI" ? [false, true] : [false]) {
-        const { result } = await render(
-          source,
-          "Exact authored answer",
-          true,
-          product,
-        );
-        expect(result.multipartPlan!.parts.map((p) => p.role)).toEqual(
-          product ? ["HEADER", "PRODUCT"] : ["HEADER"],
-        );
-        expect(result.multipartPlan!.parts[0]!.plan).toMatchObject({
-          kind: "BRAND_IMAGE",
-          body: result.body,
-        });
-        if (product)
-          expect(result.multipartPlan!.parts[1]!.plan).toMatchObject({
-            kind: "IMAGE",
-            body: result.commonLayout!.boundaries.footer,
-          });
-        const messageId =
-          source === "HUMAN" ? humanMultipartMessageId("command") : "message";
-        vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "false");
-        const frozen = prepareFrozenCommonReply({
-          common: result.commonLayout!,
-          preparation: {
-            plan: result.multipartPlan!,
-            policyRef: result.brandMediaPolicy ?? null,
-            receipt: {
-              sourceKind: source === "HUMAN" ? "HUMAN_COMMAND" : "MESSAGE",
-              sourceId: source === "HUMAN" ? "command" : "message",
-              shopId: "shop",
-              conversationId: "conversation",
-              inboundVersion: 1,
-              controlRevision: 2,
-              firstPair: product
-                ? { productId: "selected", variantId: null }
-                : null,
-            },
-          },
-          messageId,
-          recoveryId: "recovery",
-          recipient: "447400123456",
-          sender: {
-            providerAccountId: "account",
-            providerPhoneNumberId: "phone",
-          },
-          command:
-            source === "HUMAN" ? { id: "command", leaseToken: "lease" } : null,
-          now: new Date(),
-        });
-        expect(requireFrozenMultipart(frozen)).toEqual(frozen);
-        vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "true");
-      }
-    },
-  );
-  it.each([1024, 1025, 4096])(
-    "preserves %i Unicode codepoints without truncation",
-    async (length) => {
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "true");
-      const empty = await render("HUMAN", "A");
-      const overhead = Array.from(empty.result.body).length - 1;
-      const answer = (length === 4096 ? "A" : "😀").repeat(length - overhead);
-      const { result } = await render("HUMAN", answer);
-      expect(Array.from(result.body)).toHaveLength(length);
-      expect(result.commonLayout!.boundaries.body).toBe(answer);
-      expect(result.multipartPlan!.parts).toHaveLength(1);
-      expect(result.multipartPlan!.parts[0]!.plan).toMatchObject({
-        kind: length <= 1024 ? "BRAND_IMAGE" : "TEXT",
-        body: result.body,
-      });
-    },
-  );
-  it.each([undefined, "false", "TRUE", "1", " true "])(
-    "keeps exact legacy plan bytes for flag %s",
-    async (value) => {
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "false");
-      const legacy = (await render("AI", "Same", true, true)).result
-        .multipartPlan;
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", value);
-      expect(
-        (await render("AI", "Same", true, true)).result.multipartPlan,
-      ).toEqual(legacy);
-    },
-  );
-  it("retains complete branded answer when selected product has no verified image", async () => {
-    vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "true");
-    const f = harness();
-    f.logoResolver.mockResolvedValue(brand() as never);
-    const r = await f.service.renderConversationResponse({
-      conversationId: "conversation",
-      messageIdentity: "message",
-      source: "AI",
-      responseBody: "Answer",
-      commercePresentation: presentation("Answer", null),
-    });
-    expect(r).toMatchObject({
-      kind: "rendered",
-      multipartPlan: {
-        parts: [{ role: "HEADER", plan: { kind: "BRAND_IMAGE" } }],
-      },
-    });
-    expect(
-      f.mediaDependencies.prepareConversationProductImage,
-    ).not.toHaveBeenCalled();
-  });
-  it("refuses a foreign logo without substituting the product as brand", async () => {
-    vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "true");
-    const f = harness(),
-      foreign = brand();
-    foreign.image = {
-      ...foreign.image,
-      origin: { ...foreign.image.origin, shopId: "foreign" },
-    };
-    f.logoResolver.mockResolvedValue(foreign as never);
-    const r = await f.service.renderConversationResponse({
-      conversationId: "conversation",
-      messageIdentity: "message",
-      source: "AI",
-      responseBody: "Answer",
-      commercePresentation: presentation("Answer"),
-    });
-    expect(r).toMatchObject({
-      kind: "rendered",
-      multipartPlan: {
-        parts: [
-          { role: "HEADER", plan: { kind: "TEXT" } },
-          { role: "PRODUCT", plan: { kind: "IMAGE" } },
-        ],
-      },
-    });
-  });
-  it.each([false, true])(
-    "uses complete text without a logo, product %s",
-    async (product) => {
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", "true");
-      const { result } = await render("AI", "Complete answer", false, product);
-      expect(result.multipartPlan!.parts.map((p) => p.role)).toEqual(
-        product ? ["HEADER", "PRODUCT"] : ["ANSWER"],
-      );
-      expect(result.multipartPlan!.parts[0]!.plan).toEqual({
-        schemaVersion: 1,
-        kind: "TEXT",
-        body: result.body,
-      });
-    },
-  );
-});
-
-describe("single-bubble composite opt-in", () => {
+describe("published recovery reply with branded header", () => {
   afterEach(() => vi.unstubAllEnvs());
   function fixture() {
     const f = harness(profiles[0]);
@@ -818,6 +670,10 @@ describe("single-bubble composite opt-in", () => {
     const service = new ConversationWrapperService({
       repository: f.repository,
       logoResolver: f.logoResolver,
+      readReplyExecutionLimits: async () => ({
+        modelSteps: 12,
+        remoteCalls: 10,
+      }),
       compositeDependencies: {
         prepare,
         settings: f.mediaDependencies.readShopBrandPublicMediaConfiguration,
@@ -859,10 +715,61 @@ describe("single-bubble composite opt-in", () => {
     if (result.kind !== "rendered") throw Error("fixture");
     return result;
   }
+  it("freezes a logo-and-name header, product photo, then the full AI answer", async () => {
+    const f = fixture();
+    const result = await render(f, "AI", true);
+    const [brand, photo, answer] = result.multipartPlan!.parts;
+    expect(brand).toMatchObject({
+      role: "HEADER",
+      plan: {
+        kind: "COMPOSITE_IMAGE",
+        body: "",
+        image: {
+          provenance: { product: null, displayName: "Saved Shop" },
+        },
+      },
+    });
+    expect(photo).toMatchObject({
+      role: "PRODUCT",
+      plan: { kind: "IMAGE", body: "", image: { productId: "selected" } },
+    });
+    expect(answer).toMatchObject({
+      role: "ANSWER",
+      plan: {
+        kind: "TEXT",
+        body:
+          result.commonLayout!.boundaries.body +
+          result.commonLayout!.boundaries.footer,
+      },
+    });
+    const frozen = prepareFrozenCommonReply({
+      common: result.commonLayout!,
+      preparation: {
+        plan: result.multipartPlan!,
+        compositeReceipt: result.compositeReceipt!,
+        policyRef: result.brandMediaPolicy!,
+        receipt: {
+          sourceKind: "MESSAGE",
+          sourceId: "message",
+          shopId: "shop",
+          conversationId: "conversation",
+          inboundVersion: 1,
+          controlRevision: 2,
+          firstPair: { productId: "selected", variantId: null },
+        },
+      },
+      messageId: "message",
+      recoveryId: "recovery",
+      recipient: "447400123456",
+      sender: { providerAccountId: "account", providerPhoneNumberId: "phone" },
+      command: null,
+      now: new Date(),
+    });
+    expect(requireFrozenMultipart(frozen)).toEqual(frozen);
+  });
   it.each(["AI", "HUMAN"] as const)(
-    "uses saved website-caption frame in %s composite without copying website into bitmap",
+    "keeps the links after the answer for a branded %s reply",
     async (source) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
       const f = fixture();
       const locale = f.slot.definition.locales[0]!,
         saved = { ...prepared, ...templateProfile(profiles[0]) };
@@ -885,9 +792,12 @@ describe("single-bubble composite opt-in", () => {
       locale.localeAst = { schemaVersion: 1, prepared: saved };
       locale.contentHash = digest(stableJson(saved));
       const result = await render(f, source, source === "AI"),
-        part = result.multipartPlan!.parts[0]!.plan;
-      expect(part.kind).toBe("COMPOSITE_IMAGE");
-      expect(result.multipartPlan!.parts).toHaveLength(1);
+        parts = result.multipartPlan!.parts,
+        part = parts.at(-1)!.plan;
+      expect(parts[0]!.plan).toMatchObject({ kind: "COMPOSITE_IMAGE", body: "" });
+      expect(parts.map(({ role }) => role)).toEqual(
+        source === "AI" ? ["HEADER", "PRODUCT", "ANSWER"] : ["HEADER", "ANSWER"],
+      );
       expect(part.body).toBe(
         result.commonLayout!.boundaries.body +
           result.commonLayout!.boundaries.footer,
@@ -944,7 +854,6 @@ describe("single-bubble composite opt-in", () => {
   it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
     "retains a verified %s product below a text merchant header without a logo",
     async (platform) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
       const f = harness(profiles[0]);
       const p = presentation("Verified recommendation");
       const r = await f.service.renderConversationResponse({
@@ -968,7 +877,7 @@ describe("single-bubble composite opt-in", () => {
           plan: {
             schemaVersion: 1,
             kind: "TEXT",
-            body: r.commonLayout.variables["shop.name"],
+            body: r.commonLayout.boundaries.header,
           },
         },
         {
@@ -977,8 +886,15 @@ describe("single-bubble composite opt-in", () => {
             schemaVersion: 1,
             kind: "IMAGE",
             image: f.image,
-            body:
-              r.commonLayout.boundaries.body + r.commonLayout.boundaries.footer,
+            body: "",
+          },
+        },
+        {
+          role: "ANSWER",
+          plan: {
+            schemaVersion: 1,
+            kind: "TEXT",
+            body: r.commonLayout.boundaries.body + r.commonLayout.boundaries.footer,
           },
         },
       ]);
@@ -1019,7 +935,6 @@ describe("single-bubble composite opt-in", () => {
     },
   );
   it("keeps the already-prepared product when composite rendering is omitted", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = fixture();
     f.prepare.mockResolvedValueOnce({
       kind: "OMITTED",
@@ -1032,6 +947,7 @@ describe("single-bubble composite opt-in", () => {
     expect(r.multipartPlan!.parts.map((part) => part.role)).toEqual([
       "HEADER",
       "PRODUCT",
+      "ANSWER",
     ]);
     expect(r.multipartPlan!.parts[1]!.plan.kind).toBe("IMAGE");
     expect(r.body).toBe(
@@ -1042,7 +958,6 @@ describe("single-bubble composite opt-in", () => {
     expect(f.prepare).toHaveBeenCalledOnce();
   });
   it("never uses a prepared image for a different or unverified product", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = harness(profiles[0]);
     f.mediaDependencies.prepareConversationProductImage.mockResolvedValueOnce({
       kind: "READY",
@@ -1059,112 +974,17 @@ describe("single-bubble composite opt-in", () => {
       mediaDeadlineAt: Date.now() + 15000,
     });
     if (r.kind !== "rendered") throw Error("fixture");
-    expect(r.multipartPlan!.parts).toEqual([
-      {
-        role: "ANSWER",
-        plan: { schemaVersion: 1, kind: "TEXT", body: r.body },
-      },
+    expect(r.multipartPlan!.parts.map(({ role }) => role)).toEqual([
+      "HEADER",
+      "ANSWER",
     ]);
-  });
-  it("compacts a sub1024 single reply against the actual saved website and long checkout footer", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-    const f = fixture(),
-      url = "https://shop.example/checkouts/" + "x".repeat(170);
-    f.context.variables["checkout.url"] = url;
-    const saved = {
-      ...prepared,
-      ...templateProfile(profiles[0]),
-      header: [
-        { kind: "text" as const, value: "Shop: " },
-        { kind: "variable" as const, name: "shop.name" as const },
-      ],
-      conditionals: [
-        {
-          when: "checkout.available" as const,
-          tokens: [
-            { kind: "text" as const, value: "Website: " },
-            { kind: "variable" as const, name: "shop.websiteUrl" as const },
-            {
-              kind: "text" as const,
-              value: "\nReply STOP to opt out.\nCheckout:\n",
-            },
-            { kind: "variable" as const, name: "checkout.url" as const },
-          ],
-        },
-      ],
-    };
-    const locale = f.slot.definition.locales[0]!;
-    locale.localeAst = { schemaVersion: 1, prepared: saved };
-    locale.contentHash = digest(stableJson(saved));
-    const reply = "Verified optional longer description. ".repeat(7),
-      p = presentation(reply),
-      product = CommerceProductSchema.parse({
-        ...p.verifiedProducts.products[0],
-        title: "The Videographer Snowboard",
-        unitPrice: "885.95",
-        currency: "USD",
-        description: { status: "AVAILABLE", text: reply },
-        stock: { status: "KNOWN", quantity: 50, scope: "PRODUCT" },
-      });
-    const facts = verifyCommerceProductFacts(
-      [{ productId: product.productId, variantId: product.variantId }],
-      [product],
-    );
-    if (facts.kind !== "verified") throw Error("facts");
-    const full = {
-      ...p,
-      verified: { ...p.verified, productFacts: facts.productFacts },
-      verifiedProducts: { ...p.verifiedProducts, products: [product] },
-    };
-    expect(
-      Array.from(
-        reply +
-          "Website: https://shop.example\nReply STOP to opt out.\nCheckout:\n" +
-          url,
-      ).length,
-    ).toBeGreaterThan(400);
-    expect(Array.from(reply + url).length).toBeLessThan(1024);
-    const result = await f.service.renderConversationResponse({
-      conversationId: "conversation",
-      messageIdentity: "message",
-      source: "AI",
-      responseBody: reply,
-      mediaDeadlineAt: Date.now() + 15000,
-      commercePresentation: full,
-    });
-    if (result.kind !== "rendered") throw Error("render");
-    const caption = result.multipartPlan!.parts[0]!.plan.body;
-    expect(result.multipartPlan!.parts[0]!.plan.kind).toBe("COMPOSITE_IMAGE");
-    expect(Array.from(caption).length).toBeLessThanOrEqual(400);
-    expect(caption).toContain("The Videographer Snowboard —");
-    expect(caption).toContain("Stock: 50");
-    expect(caption).not.toContain("optional longer");
-    expect(caption.endsWith(url)).toBe(true);
-    expect(caption.split(url)).toHaveLength(2);
-    expect(result.commonLayout!.boundaries.footer).toContain(
-      "Reply STOP to opt out.",
-    );
-    expect(result.compositeReceipt!.verifiedProducts!.products).toEqual([
-      product,
-    ]);
-    expect(result.presentedPairs).toEqual([
-      { productId: "selected", variantId: null },
-    ]);
-    expect(result.responseDigest).toBe(
-      digest(
-        stableJson({
-          envelope: full.envelope,
-          verified: full.verified,
-          productPairs: [],
-          verifiedProducts: full.verifiedProducts,
-        }),
-      ),
+    expect(r.multipartPlan!.parts.at(-1)!.plan.body).toBe(
+      r.commonLayout!.boundaries.body + r.commonLayout!.boundaries.footer,
     );
   });
   it.each([null, false])(
     "preserves the complete rich DETAIL shipping answer rather than briefly rewriting it (%s)",
     async (requiresShipping) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
       const f = fixture(),
         reply =
           "Shipping costs could not be verified. Preserve this required qualification. " +
@@ -1199,275 +1019,51 @@ describe("single-bubble composite opt-in", () => {
       ]);
     },
   );
-  it("compacts a fifteen-item AI lead using only retained verified products and freezes replay exactly", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-    const f = fixture();
-    const longLead = Array.from(
-      { length: 15 },
-      (_, i) => `Unverified catalogue item ${i}: ${"model prose ".repeat(6)}`,
-    ).join("\n");
-    const p = presentation(longLead);
-    const first = p.verifiedProducts.products[0]!;
-    const products = [
-      first,
-      ...[1, 2].map((i) => ({
-        ...first,
-        productId: `selected-${i}`,
-        title: `Product ${i} ${"description ".repeat(20)}`,
-      })),
-    ];
-    const pairs = products.map(({ productId, variantId }) => ({
-      productId,
-      variantId,
-    }));
-    const facts = verifyCommerceProductFacts(pairs, products);
-    if (facts.kind !== "verified") throw Error("facts");
-    const full = {
-      ...p,
-      verified: { ...p.verified, productFacts: facts.productFacts },
-      verifiedProducts: { ...p.verifiedProducts, products },
-      envelope: { ...p.envelope, details: { productDetailSelections: pairs } },
-    };
-    const input = {
-      conversationId: "conversation",
-      messageIdentity: "message",
-      source: "AI" as const,
-      responseBody: longLead,
-      mediaDeadlineAt: Date.now() + 15000,
-      commercePresentation: full,
-    };
-    const r = await f.service.renderConversationResponse(input);
-    if (r.kind !== "rendered") throw Error("fixture");
-    expect(r.multipartPlan!.parts).toHaveLength(1);
-    expect(r.multipartPlan!.parts[0]!.plan.kind).toBe("COMPOSITE_IMAGE");
-    expect(r.commonLayout!.boundaries.body).not.toContain(
-      "Unverified catalogue",
-    );
-    expect(
-      Array.from(r.multipartPlan!.parts[0]!.plan.body).length,
-    ).toBeLessThanOrEqual(1024);
-    expect(r.presentedPairs!.length).toBeGreaterThan(0);
-    expect(r.presentedPairs).toEqual(pairs.slice(0, r.presentedPairs!.length));
-    expect(r.compositeReceipt!.verifiedProducts!.products).toEqual(
-      products.slice(0, r.presentedPairs!.length),
-    );
-    expect(r.responseDigest).toBe(
-      digest(
-        stableJson({
-          envelope: full.envelope,
-          verified: full.verified,
-          productPairs: [],
-          verifiedProducts: full.verifiedProducts,
-        }),
-      ),
-    );
-    expect(r.commonLayout!.boundaries.footer).toContain(checkout);
-    const replay = await f.service.renderConversationResponse({
-      ...input,
-      previousApplication: r,
-    });
-    expect(replay).toEqual({ ...r, replayed: true });
-    expect(f.prepare).toHaveBeenCalledTimes(1);
-  });
   it.each(["AI", "HUMAN"] as const)(
-    "%s has one branded bubble with exact caption and canonical logical history",
+    "preserves the full %s answer beyond the image-caption limit",
     async (source) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
       const f = fixture();
-      for (const product of source === "AI" ? [false, true] : [false]) {
-        const result = await render(f, source, product),
-          part = result.multipartPlan!.parts[0]!.plan;
-        expect(result.multipartPlan!.parts).toHaveLength(1);
-        expect(result.multipartPlan!.parts[0]!.role).toBe("HEADER");
-        expect(part).toMatchObject({
-          kind: "COMPOSITE_IMAGE",
-          logicalBody: result.body,
-          body:
-            result.commonLayout!.boundaries.body +
-            result.commonLayout!.boundaries.footer,
-          image: { height: product ? 900 : 300 },
-        });
-        expect(result.compositeReceipt!.logo.origin.role).toBe("LOGO");
-        const sourceId = source === "HUMAN" ? "command" : "message",
-          messageId =
-            source === "HUMAN" ? humanMultipartMessageId(sourceId) : sourceId;
-        const frozen = prepareFrozenCommonReply({
-          common: result.commonLayout!,
-          preparation: {
-            plan: result.multipartPlan!,
-            compositeReceipt: result.compositeReceipt!,
-            policyRef: result.brandMediaPolicy!,
-            receipt: {
-              sourceKind: source === "HUMAN" ? "HUMAN_COMMAND" : "MESSAGE",
-              sourceId,
-              shopId: "shop",
-              conversationId: "conversation",
-              inboundVersion: 1,
-              controlRevision: 2,
-              firstPair: product
-                ? { productId: "selected", variantId: null }
-                : null,
-            },
-          },
-          messageId,
-          recoveryId: "recovery",
-          recipient: "447400123456",
-          sender: {
-            providerAccountId: "account",
-            providerPhoneNumberId: "phone",
-          },
-          command:
-            source === "HUMAN" ? { id: "command", leaseToken: "lease" } : null,
-          now: new Date(),
-        });
-        vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "false");
-        expect(requireFrozenMultipart(frozen)).toEqual(frozen);
-        vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-        for (const mutate of [
-          (v: typeof frozen) => {
-            if (v.recoveryShopHeader.schemaVersion !== 2) throw Error("common");
-            v.recoveryShopHeader.commonRef.prepared.compositeProfile!
-              .fontSize++;
-          },
-          (v: typeof frozen) => {
-            v.plan.parts[0]!.plan.body += "altered";
-          },
-          (v: typeof frozen) => {
-            v.compositeReceipt!.output.contentSha256 = "e".repeat(64);
-          },
-          (v: typeof frozen) => {
-            v.compositeReceipt!.logo.origin.shopId = "foreign";
-          },
-          (v: typeof frozen) => {
-            v.receipt.firstPair = { productId: "foreign", variantId: null };
-            if (!product) v.compositeReceipt!.product = f.image;
-          },
-        ]) {
-          const bad = structuredClone(frozen);
-          mutate(bad);
-          expect(() => requireFrozenMultipart(bad)).toThrow();
-        }
-      }
-    },
-  );
-  it.each([undefined, "false", "TRUE", "1", " true "])(
-    "preserves old exact plan and application bytes while flag %s",
-    async (value) => {
-      const f = fixture();
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "false");
-      const a = await render(f, "AI");
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", value);
-      const b = await render(f, "AI");
-      expect(b.multipartPlan).toEqual(a.multipartPlan);
-      expect(b.applicationKey).toEqual(a.applicationKey);
-      expect(f.prepare).not.toHaveBeenCalled();
-    },
-  );
-  it.each(["AI", "HUMAN"] as const)(
-    "never compacts nonproduct %s prose to force a caption",
-    async (source) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-      const f = fixture(),
-        answer = "😀".repeat(1100);
+      const answer = "😀".repeat(1100);
       const result = await render(f, source, false, answer);
       expect(result.commonLayout!.boundaries.body).toBe(answer);
-      expect(result.multipartPlan!.parts[0]!.plan).toEqual({
-        schemaVersion: 1,
-        kind: "TEXT",
-        body: result.body,
-      });
-      expect(f.prepare).not.toHaveBeenCalled();
+      expect(result.multipartPlan!.parts.map(({ role }) => role)).toEqual([
+        "HEADER",
+        "ANSWER",
+      ]);
+      expect(result.multipartPlan!.parts.at(-1)!.plan.body).toBe(
+        answer + result.commonLayout!.boundaries.footer,
+      );
     },
   );
-  it("uses one fullTEXT with complete footer on overflow, absent logo and expired lease", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-    for (const reason of ["overflow", "logo", "expired"]) {
+  it.each(["overflow", "logo", "expired"])(
+    "keeps the text header and full answer when branding is omitted (%s)",
+    async (reason) => {
       const f = fixture();
       if (reason === "logo") f.logoResolver.mockResolvedValue(null);
-      const r =
-        reason === "expired"
-          ? await f.service.renderConversationResponse({
-              conversationId: "conversation",
-              messageIdentity: "command",
-              source: "HUMAN",
-              responseBody: "Full answer",
-              mediaDeadlineAt: Date.now() - 1,
-            })
-          : await render(
-              f,
-              "HUMAN",
-              false,
-              reason === "overflow" ? "😀".repeat(1030) : "Full answer",
-            );
+      if (reason === "overflow")
+        f.prepare.mockResolvedValueOnce({
+          kind: "OMITTED",
+          reason: "HEADER_OVERFLOW",
+          stage: "TRANSFORM",
+          durationMs: 1,
+        } as never);
+      const r = await f.service.renderConversationResponse({
+        conversationId: "conversation",
+        messageIdentity: "command",
+        source: "HUMAN",
+        responseBody: "Full answer",
+        mediaDeadlineAt: reason === "expired" ? Date.now() - 1 : Date.now() + 15_000,
+      });
       if (r.kind !== "rendered") throw Error("fixture");
+      const { header, body, footer } = r.commonLayout!.boundaries;
       expect(r.multipartPlan!.parts).toEqual([
-        {
-          role: "ANSWER",
-          plan: { schemaVersion: 1, kind: "TEXT", body: r.body },
-        },
+        { role: "HEADER", plan: { schemaVersion: 1, kind: "TEXT", body: header } },
+        { role: "ANSWER", plan: { schemaVersion: 1, kind: "TEXT", body: body + footer } },
       ]);
-      expect(r.commonLayout!.boundaries.body).toBe(
-        reason === "overflow" ? "😀".repeat(1030) : "Full answer",
-      );
-      expect(f.prepare).not.toHaveBeenCalled();
-    }
-  });
-  it("preserves full canonical TEXT when a valid current profile has typed HEADER_OVERFLOW", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-    const f = fixture();
-    f.prepare.mockResolvedValue({
-      kind: "OMITTED",
-      reason: "HEADER_OVERFLOW",
-      stage: "TRANSFORM",
-      durationMs: 1,
-    } as never);
-    const r = await render(f, "HUMAN");
-    expect(r.commonLayout!.commonRef.prepared.compositeProfile).toBeDefined();
-    expect(r.multipartPlan!.parts).toEqual([
-      {
-        role: "ANSWER",
-        plan: { schemaVersion: 1, kind: "TEXT", body: r.body },
-      },
-    ]);
-    expect(r.body).toBe(
-      r.commonLayout!.boundaries.header +
-        r.commonLayout!.boundaries.body +
-        r.commonLayout!.boundaries.footer,
-    );
-    expect(f.prepare).toHaveBeenCalledOnce();
-  });
-  it("uses plain AI text if the shared layout has no composite profile", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-    const f = harness();
-    const result = await f.service.renderConversationResponse({
-      conversationId: "conversation",
-      messageIdentity: "message",
-      source: "AI",
-      responseBody: "Exact answer",
-      mediaDeadlineAt: Date.now() + 15000,
-    });
-    expect(result).toMatchObject({
-      kind: "no-wrapper",
-      body: expect.stringContaining("Exact answer"),
-      recoveryCheckoutUrl: checkout,
-    });
-    expect(f.logoResolver).not.toHaveBeenCalled();
-  });
-  it("refuses new composite composition when the selected saved template has no profile", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
-    const f = harness();
-    const r = await f.service.renderConversationResponse({
-      conversationId: "conversation",
-      messageIdentity: "command",
-      source: "HUMAN",
-      responseBody: "Exact authored answer",
-      mediaDeadlineAt: Date.now() + 15000,
-    });
-    expect(r).toEqual({ kind: "rejected", reason: "PREPARED_INVALID" });
-    expect(f.logoResolver).not.toHaveBeenCalled();
-  });
-  it("reuses immutable preparation after flag/runtime changes without any media work", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
+      expect(f.prepare).toHaveBeenCalledTimes(reason === "overflow" ? 1 : 0);
+    },
+  );
+  it("reuses the ordered reply without repeating media preparation", async () => {
     const f = fixture(),
       p = presentation("Exact authored answer");
     const first = await f.service.renderConversationResponse({
@@ -1479,7 +1075,6 @@ describe("single-bubble composite opt-in", () => {
       commercePresentation: p,
     });
     if (first.kind !== "rendered") throw Error("fixture");
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "false");
     const r = await f.service.renderConversationResponse({
       conversationId: "conversation",
       messageIdentity: "message",
@@ -1492,7 +1087,6 @@ describe("single-bubble composite opt-in", () => {
     expect(f.prepare).toHaveBeenCalledTimes(1);
   });
   it("keeps checkout-footer application policy in Background while Shared binds alternate supplied parts safely", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = fixture(),
       r = await render(f, "HUMAN"),
       part = r.multipartPlan!.parts[0]!.plan;
@@ -1537,7 +1131,6 @@ describe("single-bubble composite opt-in", () => {
     ).toBe(false);
   });
   it("refuses obsolete fixed-composite receipt instead of decoding a second composite format", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = fixture(),
       r = await render(f, "HUMAN");
     const { readCompositeReceipt } =
@@ -1555,7 +1148,6 @@ describe("single-bubble composite opt-in", () => {
     ).toBeNull();
   });
   it("rejects self-consistent HUMAN output+receipt replacement retaining the original immutable application key", async () => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     const f = fixture(),
       r = await render(f, "HUMAN");
     const { readFrozenHumanBody, currentHumanWrapperMatches } =

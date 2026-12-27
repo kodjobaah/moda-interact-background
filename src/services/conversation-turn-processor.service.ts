@@ -1263,6 +1263,12 @@ export class ConversationTurnProcessor<TContext, TResult> {
                   controlRevision ??
                   -1,
                 firstPair: composed.presentedPairs?.[0] ?? null,
+                ...(composed.multipartPlan?.parts.some(
+                  ({ role }) => role === "PRODUCT",
+                ) &&
+                composed.presentedPairs
+                  ? { productPairs: composed.presentedPairs }
+                  : {}),
               },
             }
           : {}),

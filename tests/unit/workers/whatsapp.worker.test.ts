@@ -1059,24 +1059,3 @@ it("loads a recovery turn with multiple active phones and its outreach-pinned re
   ).rejects.toThrow("no outbound ownership (NO_ACTIVE_RECIPIENT_MATCH)");
   expect(mocks.recovery.getAgentContext).not.toHaveBeenCalled();
 });
-
-describe("branded main rollout startup proof", () => {
-  it.each([undefined, "false", "TRUE", "true"])(
-    "emits only safe enabled boolean for %s",
-    (value) => {
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", value);
-      try {
-        vi.clearAllMocks();
-        createWhatsappWorker();
-        expect(mocks.logger.info).toHaveBeenCalledWith(
-          "whatsapp.worker.started",
-          expect.objectContaining({
-            recoveryBrandedMainReplyEnabled: value === "true",
-          }),
-        );
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    },
-  );
-});

@@ -210,6 +210,20 @@ describe("technical-generation failure recovery", () => {
       ),
     ).toBe(false),
   );
+  it.each(["DEADLINE", "UNAVAILABLE", "BUDGET_EXHAUSTED"])(
+    "prepares the saved fallback for a failed verification with %s",
+    (code) => {
+      expect(
+        eligibleGenerationFailure(
+          new CommerceHostError(
+            code,
+            false,
+            hostDiagnostic("presentation.verify", "HOST_PRESENTATION_REJECTED"),
+          ),
+        ),
+      ).toBe(true);
+    },
+  );
   it.each([401, 403])(
     "accepts model-account HTTP %s in the actual nested model diagnostic domain",
     (statusCode) => {
@@ -344,6 +358,42 @@ describe("technical-generation failure recovery", () => {
     ).toBe(true);
     expect(composed.multipartPlan!.parts).toHaveLength(1);
     expect(composed.multipartPlan!.parts[0]!.plan.kind).toBe("TEXT");
+  });
+
+  it("uses saved media and a confirmed reminder code during a store lookup outage", async () => {
+    const f = fixture();
+    const date = new Date("2026-12-27T00:00:00Z");
+    Object.assign(f.row.checkoutRecovery.lineItems[0]!, {
+      productId: "30", variantId: null, imageUrl: "https://shop.example/board.jpg",
+    });
+    Object.assign(f.row.checkoutRecovery, {
+      updatedAt: date,
+      shop: { platform: "WOOCOMMERCE", domain: "shop.example" },
+      outreachAttempts: [{
+        outboundMessage: {
+          id: "message", conversationId: "conversation",
+          direction: "OUTBOUND", senderType: "AUTOMATION", status: "DELIVERED",
+          providerMessageId: "provider-message", sentAt: date, deliveredAt: date,
+          content: JSON.stringify({
+            contract: "moda.whatsapp.automated-template-parameters.v1",
+            recoveryPromise: {
+              kind: "CHECKOUT_DISCOUNT", promotionTarget: "CHECKOUT",
+              offerSet: {
+                schemaVersion: "moda.outreach.checkout-offers.v1",
+                offers: [{ offerId: "offer", providerDiscountId: "123", method: "CODE", code: "BOARD20" }],
+              },
+              replyOffers: [{
+                code: "BOARD20", discount: { kind: "PERCENTAGE", value: 20 },
+                items: ["Saved board"],
+              }],
+            },
+          }),
+        },
+      }],
+    });
+    const result = await f.service.prepare({ ...f.input, mode: "saved-text" });
+    expect(result?.replyText).toContain("Saved board · 20% · BOARD20");
+    expect(result?.basketProduct?.products[0]?.imageUrl).toBe("https://shop.example/board.jpg");
   });
   it.each([
     null,

@@ -2,7 +2,6 @@ import { templateProfile } from "./composite-profile.fixture.js";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   prepareCompositeReply,
-  compositeReplyEnabled,
 } from "../../../../src/services/recovery-multipart/composite.js";
 import type { CommonLayoutReceipt } from "../../../../src/services/recovery-multipart/common-layout.js";
 const { readRecoveryImageTimeoutMs } = vi.hoisted(() => ({
@@ -44,7 +43,7 @@ describe("composite original optional budget", () => {
       const resolve = vi.fn();
       expect(
         await prepareCompositeReply(
-          { common, presentedPairs: [], deadlineAt },
+          { common, bodyParts: [], deadlineAt },
           { logoResolver: resolve, now: () => 1000 },
         ),
       ).toBeNull();
@@ -54,7 +53,7 @@ describe("composite original optional budget", () => {
   it("refuses an invalid host clock before timeout creation", async () => {
     expect(
       await prepareCompositeReply(
-        { common, presentedPairs: [], deadlineAt: 100000 },
+        { common, bodyParts: [], deadlineAt: 100000 },
         { now: () => NaN },
       ),
     ).toBeNull();
@@ -68,7 +67,7 @@ describe("composite original optional budget", () => {
             ...common,
             commonRef: { ...common.commonRef, prepared: {} as never },
           },
-          presentedPairs: [],
+          bodyParts: [],
           deadlineAt: 10000,
         },
         { now: () => 1000, logoResolver },
@@ -88,7 +87,7 @@ describe("composite original optional budget", () => {
       ),
       settings = vi.fn();
     const result = prepareCompositeReply(
-      { common, presentedPairs: [], deadlineAt: 100000 },
+      { common, bodyParts: [], deadlineAt: 100000 },
       { logoResolver, settings },
     );
     await vi.advanceTimersByTimeAsync(5000);
@@ -103,7 +102,7 @@ describe("composite original optional budget", () => {
     readRecoveryImageTimeoutMs.mockResolvedValueOnce(12_000);
     const logoResolver = vi.fn(() => new Promise<null>(() => {}));
     const result = prepareCompositeReply(
-      { common, presentedPairs: [], deadlineAt: 100_000 },
+      { common, bodyParts: [], deadlineAt: 100_000 },
       { logoResolver },
     );
     await vi.advanceTimersByTimeAsync(11_999);
@@ -118,7 +117,7 @@ describe("composite original optional budget", () => {
     vi.setSystemTime(1000);
     const logoResolver = vi.fn(() => new Promise<null>(() => {}));
     const result = prepareCompositeReply(
-      { common, presentedPairs: [], deadlineAt: 3500 },
+      { common, bodyParts: [], deadlineAt: 3500 },
       { logoResolver },
     );
     await vi.advanceTimersByTimeAsync(1499);
@@ -130,11 +129,4 @@ describe("composite original optional budget", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await result).toBeNull();
   });
-  it.each([undefined, "false", "TRUE", "1", " true "])(
-    "does not enable writer for %s",
-    (value) => {
-      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", value);
-      expect(compositeReplyEnabled()).toBe(false);
-    },
-  );
 });

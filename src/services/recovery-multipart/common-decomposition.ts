@@ -12,49 +12,34 @@ export function hasCanonicalCompositeFooter(
       common.boundaries.footer.endsWith("\n" + url))
   );
 }
-/** Exact legacy and consolidated decompositions; independent of writer rollout. */
+/** Match the published header, optional product row, and full closing answer. */
 export function exactCommonDecomposition(
   plan: RecoveryCompositeMultipartDeliveryPlanV2,
   common: CommonLayoutReceipt,
 ): boolean {
-  const { parts } = plan,
-    { boundaries } = common,
-    body = commonLayoutBody(common);
-  if (parts.length === 1) {
-    const p = parts[0]!.plan;
-    return p.kind === "COMPOSITE_IMAGE"
-      ? parts[0]!.role === "HEADER" &&
-          p.image.schemaVersion === 2 &&
-          hasCanonicalCompositeFooter(common) &&
-          p.logicalBody === body &&
-          p.body === boundaries.body + boundaries.footer
-      : p.body === body;
-  }
+  const { parts } = plan;
+  const { boundaries } = common;
+  const body = commonLayoutBody(common);
+  const [header, ...rest] = parts;
+  if (!header) return false;
+  if (!rest.length)
+    return header.role === "ANSWER" && header.plan.body === body;
+  const answer = rest.at(-1);
+  const products = rest.slice(0, -1);
   if (
-    parts[0]!.role === "HEADER" &&
-    parts[0]!.plan.kind === "TEXT" &&
-    parts[0]!.plan.body === common.variables["shop.name"] &&
-    parts[1]?.role === "PRODUCT"
-  ) {
-    const caption = parts[1].plan.body;
-    const continuation = parts[2]?.plan.body;
-    return continuation === undefined
-      ? caption === boundaries.body + boundaries.footer
-      : boundaries.body.startsWith(caption) &&
-          continuation ===
-            boundaries.body.slice(caption.length) + boundaries.footer;
-  }
-  if (
-    parts.length === 2 &&
-    parts[0]!.role === "HEADER" &&
-    parts[1]!.role === "PRODUCT" &&
-    parts[0]!.plan.body === body &&
-    parts[1]!.plan.body === boundaries.footer
+    header.role !== "HEADER" ||
+    answer?.role !== "ANSWER" ||
+    answer.plan.body !== boundaries.body + boundaries.footer ||
+    products.length > 1 ||
+    !products.every(({ role, plan }) => role === "PRODUCT" && plan.body === "")
   )
-    return true;
-  return (
-    parts[0]!.plan.body === boundaries.header + boundaries.footer &&
-    parts.at(-1)!.plan.body === boundaries.body + boundaries.footer &&
-    (parts.length !== 3 || parts[1]!.plan.body === boundaries.footer)
-  );
+    return false;
+  if (header.plan.kind === "COMPOSITE_IMAGE")
+    return (
+      header.plan.image.provenance.product === null &&
+      hasCanonicalCompositeFooter(common) &&
+      header.plan.logicalBody === body &&
+      header.plan.body === ""
+    );
+  return header.plan.kind === "TEXT" && header.plan.body === boundaries.header;
 }

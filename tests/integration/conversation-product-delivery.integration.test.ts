@@ -48,7 +48,6 @@ integration("Conversation product delivery lifecycle", () => {
   let harness: FollowUpWorkerHarness;
   beforeAll(async () => {
     const { databaseUrl, redisUrl } = requireDisposableWorkerUrls();
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", "true");
     db = new PrismaClient({ datasourceUrl: databaseUrl });
     harness = await createFollowUpWorkerHarness(db, redisUrl);
   }, 60_000);
@@ -116,79 +115,46 @@ integration("Conversation product delivery lifecycle", () => {
       for (const url of selected.urls)
         expect(common.boundaries.body).toContain(url);
       const composite = scenario === "with-logo";
-      const expectedKinds = composite
-        ? ["COMPOSITE_IMAGE"]
-        : textOnly(scenario)
-          ? ["TEXT"]
-          : ["TEXT", "IMAGE"];
-      expect(parts.map((p) => p.plan.kind)).toEqual(expectedKinds);
-      expect(media.product).toHaveBeenCalledOnce();
-      expect(
-        media.fetches.filter((url) => url === productSource(1)),
-      ).toHaveLength(0);
-      if (textOnly(scenario)) {
-        expect(media.prepareProduct).not.toHaveBeenCalled();
-        expect(media.prepareComposite).not.toHaveBeenCalled();
-      } else {
+      const hasProducts = !textOnly(scenario);
+      expect(parts.map(({ role }) => role)).toEqual(
+        hasProducts ? ["HEADER", "PRODUCT", "ANSWER"] : ["HEADER", "ANSWER"],
+      );
+      expect(parts[0]!.plan).toMatchObject(
+        composite
+          ? { kind: "COMPOSITE_IMAGE", body: "" }
+          : { kind: "TEXT", body: common.boundaries.header },
+      );
+      expect(parts.at(-1)!.plan).toMatchObject({
+        kind: "TEXT",
+        body: common.boundaries.body + common.boundaries.footer,
+      });
+      expect(parts.filter(({ plan }) => plan.body.includes(f.checkoutUrl))).toHaveLength(1);
+      expect(media.product).toHaveBeenCalledTimes(scenario === "missing-image-evidence" ? 0 : 1);
+      if (hasProducts) {
         expect(media.prepareProduct).toHaveBeenCalledOnce();
-        const output = await media.prepareProduct.mock.results[0]!.value;
-        expect(output.kind).toBe("READY");
-        if (output.kind !== "READY")
-          throw new Error("Product image not prepared");
-        expect(output.image).toMatchObject({
-          shopId: f.shop.id,
-          ...selected.pairs[0],
-        });
         expect(media.fetches).toContain(productSource(0));
-        const imagePart = parts.find(
-          (p) => p.plan.kind === "IMAGE" || p.plan.kind === "COMPOSITE_IMAGE",
-        )!;
-        if (
-          imagePart.plan.kind !== "IMAGE" &&
-          imagePart.plan.kind !== "COMPOSITE_IMAGE"
-        )
-          throw new Error("Expected one image");
-        const image = imagePart.plan.image;
+        if (scenario === "multiple-products")
+          expect(media.fetches).toContain(productSource(1));
+        const part = parts.find(({ role }) => role === "PRODUCT");
+        if (part?.plan.kind !== "IMAGE") throw new Error("Missing product row");
+        const { image, body } = part.plan;
+        expect(body).toBe("");
+        expect(image).toMatchObject({ shopId: f.shop.id, ...selected.pairs[0] });
         expect(image.publicUrl).toBe(`${publicOrigin}/${image.objectKey}`);
         const bytes = media.objects.get(image.objectKey)?.bytes;
         if (!bytes) throw new Error("Image was not persisted by media writer");
-        if (composite) {
-          expect(composed.compositeReceipt?.product).toMatchObject(
-            selected.pairs[0]!,
-          );
-          expect(imagePart.role).toBe("HEADER");
-          if (imagePart.plan.kind !== "COMPOSITE_IMAGE")
-            throw new Error("Expected composite image");
-          const profile = imagePart.plan.image.provenance.profile;
-          const pixel = await sharp(bytes)
-            .extract({
-              left: profile.productLeft + Math.floor(profile.productWidth / 2),
-              top: profile.productTop + Math.floor(profile.productHeight / 2),
-              width: 1,
-              height: 1,
-            })
-            .removeAlpha()
-            .raw()
-            .toBuffer();
-          expect(pixel[1]).toBeGreaterThan(130);
-          expect(pixel[0]).toBeLessThan(80);
-          expect(imagePart.plan.image.provenance.headerText).toBe(
-            common.boundaries.header,
-          );
-        } else {
-          expect(imagePart.role).toBe("PRODUCT");
-          expect(parts[0]).toMatchObject({
-            role: "HEADER",
-            plan: {
-              kind: "TEXT",
-              body: common.variables["shop.name"],
-            },
-          });
-          expect(imagePart.plan.body).toBe(
-            common.boundaries.body + common.boundaries.footer,
-          );
-          expect(composed.compositeReceipt).toBeUndefined();
-        }
+        expect(await sharp(bytes).metadata()).toMatchObject({ width: 1125, height: 600 });
+      } else {
+        expect(media.prepareProduct).not.toHaveBeenCalled();
+      }
+      if (composite) {
+        expect(composed.compositeReceipt?.product).toBeNull();
+        expect(parts[0]!.plan).toMatchObject({
+          kind: "COMPOSITE_IMAGE",
+          image: { provenance: { headerText: common.boundaries.header, product: null } },
+        });
+      } else {
+        expect(composed.compositeReceipt).toBeUndefined();
       }
       if (scenario === "composite-upload-failed") {
         expect(media.prepareComposite).toHaveBeenCalledOnce();
@@ -247,6 +213,7 @@ integration("Conversation product delivery lifecycle", () => {
           controlRevision: turn.current.controlRevision,
           inboundVersion: turn.current.inboundVersion,
           firstPair: selected.pairs[0]!,
+          ...(hasProducts ? { productPairs: selected.pairs } : {}),
         },
       };
       expect(await delivery.sendPreparedConversation(input)).toMatchObject({
@@ -288,7 +255,7 @@ integration("Conversation product delivery lifecycle", () => {
             : {
                 to: recipient,
                 type: "image",
-                image: { link: plan.image.publicUrl, caption: plan.body },
+                image: { link: plan.image.publicUrl },
               },
         );
         const event = {
@@ -333,7 +300,7 @@ integration("Conversation product delivery lifecycle", () => {
       }
       expect((await list()).map((p) => p.state)).toEqual(
         cancelledTail(scenario)
-          ? ["READ", "CANCELLED"]
+          ? ["READ", ...parts.slice(1).map(() => "CANCELLED")]
           : parts.map(() => "READ"),
       );
       expect(await root()).toMatchObject({

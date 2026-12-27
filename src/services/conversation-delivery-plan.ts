@@ -31,6 +31,7 @@ export type ConversationDeliveryReceipt = {
   controlRevision: number;
   shopId: string;
   firstPair: { productId: string; variantId: string | null } | null;
+  productPairs?: readonly { productId: string; variantId: string | null }[];
 };
 export function sameConversationPlan(
   actual: unknown,
@@ -59,8 +60,13 @@ export function validConversationPlan(
     !!receipt &&
     receipt.shopId === shopId &&
     plan.image.shopId === shopId &&
-    receipt.firstPair?.productId === plan.image.productId &&
-    receipt.firstPair.variantId === plan.image.variantId
+    (plan.image.productPairs ?? [plan.image]).every((shown) =>
+      (receipt.productPairs ?? [receipt.firstPair]).some(
+        (verified) =>
+          verified?.productId === shown.productId &&
+          verified.variantId === shown.variantId,
+      ),
+    )
   );
 }
 
@@ -126,6 +132,7 @@ export function readBrandPreparationReceipt(
       "inboundVersion",
       "controlRevision",
       "firstPair",
+      ...(Object.hasOwn(value, "productPairs") ? ["productPairs"] : []),
     ]) ||
     typeof value.sourceKind !== "string" ||
     !["MESSAGE", "HUMAN_COMMAND"].includes(value.sourceKind) ||
@@ -137,12 +144,25 @@ export function readBrandPreparationReceipt(
   )
     return null;
   const pair = value.firstPair;
+  const validPair = (
+    candidate: unknown,
+  ): candidate is NonNullable<BrandPreparationReceipt["firstPair"]> =>
+    record(candidate) &&
+    exact(candidate, ["productId", "variantId"]) &&
+    id(candidate.productId) &&
+    (candidate.variantId === null || id(candidate.variantId));
+  if (pair !== null && !validPair(pair)) return null;
+  const pairs = value.productPairs;
   if (
-    pair !== null &&
-    (!record(pair) ||
-      !exact(pair, ["productId", "variantId"]) ||
-      !id(pair.productId) ||
-      !(pair.variantId === null || id(pair.variantId)))
+    pairs !== undefined &&
+    (!Array.isArray(pairs) ||
+      pairs.length > 3 ||
+      !pairs.every(validPair) ||
+      new Set(
+        pairs.map((entry) =>
+          JSON.stringify([entry.productId, entry.variantId]),
+        ),
+      ).size !== pairs.length)
   )
     return null;
   return {
@@ -153,6 +173,7 @@ export function readBrandPreparationReceipt(
     inboundVersion: value.inboundVersion,
     controlRevision: value.controlRevision,
     firstPair: pair as BrandPreparationReceipt["firstPair"],
+    ...(pairs !== undefined ? { productPairs: pairs } : {}),
   };
 }
 export function readFrozenBrandMedia(

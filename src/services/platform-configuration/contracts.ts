@@ -1,3 +1,8 @@
+import {
+  RECOVERY_REPLY_EXECUTION_KEY,
+  RecoveryReplyExecutionLimitsSchema,
+  type RecoveryReplyExecutionLimits,
+} from "@modainteract/moda-interact-shared/commerce";
 import { PlatformConfigurationFailure } from "./errors.js";
 import {
   DELIVERY_CONTINUITY_KEY,
@@ -6,6 +11,8 @@ import {
   DELIVERY_CONTINUITY_LEGACY_DEFAULTS,
   type DeliveryContinuityPolicy,
 } from "./delivery-continuity-policy.js";
+
+export const RECOVERY_WHATSAPP_DELIVERY_KEY = "recovery.whatsappDelivery";
 
 /** ARCH-043 Admin registry, including the 18 October moderation policy addition.
  * Keep this exact identity list in sync with the architect-approved Admin contract.
@@ -31,7 +38,9 @@ export const REGISTERED_KEYS = [
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  RECOVERY_REPLY_EXECUTION_KEY,
   DELIVERY_CONTINUITY_KEY,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 ] as const;
 export type RegisteredKey = (typeof REGISTERED_KEYS)[number];
 
@@ -48,7 +57,9 @@ export const BACKGROUND_READABLE_KEYS = [
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  RECOVERY_REPLY_EXECUTION_KEY,
   DELIVERY_CONTINUITY_KEY,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 ] as const;
 export type BackgroundReadableKey = (typeof BACKGROUND_READABLE_KEYS)[number];
 const allowed = new Set<string>(BACKGROUND_READABLE_KEYS);
@@ -193,7 +204,12 @@ export type KeyValues = {
   "speech.transcription": SpeechPolicy;
   "woo.couponSync": WooCouponSyncPolicy;
   "commerce.recoveryExecution": RecoveryExecutionPolicy;
+  [RECOVERY_REPLY_EXECUTION_KEY]: RecoveryReplyExecutionLimits;
   [DELIVERY_CONTINUITY_KEY]: DeliveryContinuityPolicy;
+  [RECOVERY_WHATSAPP_DELIVERY_KEY]: {
+    enabled: boolean;
+    manageTemplates: boolean;
+  };
   "omini.moderation": ModerationPolicy;
 };
 export type ConfigurationSnapshot<K extends BackgroundReadableKey> = Readonly<{
@@ -350,6 +366,15 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
   raw: unknown,
 ): KeyValues[K] {
   switch (key) {
+    case RECOVERY_WHATSAPP_DELIVERY_KEY: {
+      const { enabled, manageTemplates } = objectFor(key, raw, [
+        "enabled",
+        "manageTemplates",
+      ]);
+      if (typeof enabled !== "boolean" || typeof manageTemplates !== "boolean")
+        throw new PlatformConfigurationFailure("INVALID", key);
+      return { enabled, manageTemplates } as KeyValues[K];
+    }
     case "shopBrand.publicMedia": {
       const row = objectFor(key, raw, ["publicOrigin", "bucketName"]);
       const origin = safeHttps(key, row.publicOrigin, true);
@@ -396,6 +421,11 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
       }
       return values as KeyValues[K];
     }
+    case RECOVERY_REPLY_EXECUTION_KEY: {
+      const limits = RecoveryReplyExecutionLimitsSchema.safeParse(raw);
+      if (!limits.success) throw new PlatformConfigurationFailure("INVALID", key);
+      return limits.data as KeyValues[K];
+    }
     case "commerce.recoveryExecution": {
       const defaults = RECOVERY_EXECUTION_DEFAULTS;
       const ceilingField = "initialOutreachMaxToolCalls";
@@ -429,7 +459,7 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
         abandonedCheckoutMaxCandidates: [1, 100],
         abandonedCheckoutLookupWindowMs: [60000, 3600000],
         studioPreviewModelSteps: [1, 64],
-        studioPreviewRemoteCalls: [1, 64],
+        studioPreviewRemoteCalls: [1, Number.MAX_SAFE_INTEGER],
         studioPreviewDeadlineMs: [1000, 90000],
         studioPreviewOutputTokens: [1, 32768],
       };
