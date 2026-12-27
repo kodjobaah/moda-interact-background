@@ -15,6 +15,7 @@ import {
   hasPreparedRecoveryShopHeader,
   type RecoveryShopHeaderReceipt,
 } from "./recovery-shop-header.js";
+import { readRecoveryReplyLayouts } from "../platform-configuration/consumers.js";
 import { wrapperApplicationKey } from "./application-key.js";
 import {
   validRecoveryCheckoutFooterUrl,
@@ -352,10 +353,12 @@ export class ConversationWrapperService {
         );
       const slots = plainText ? [] : configuredSlots;
       if (input.commercePresentation) {
+        const recoveryLayouts = await readRecoveryReplyLayouts().catch(() => undefined);
         const compositionInput = {
           responseStyle: "AGENT" as const,
           envelope: input.commercePresentation.envelope,
           presentation: input.commercePresentation.verified,
+          ...(recoveryLayouts ? { recoveryLayouts } : {}),
           ...(context.conversationLanguageTag
             ? { locale: context.conversationLanguageTag }
             : {}),

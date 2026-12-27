@@ -6,7 +6,7 @@ import {
 import {
   buildRecoveryMultipartDeliveryPlan,
   recoveryReplyBodyParts,
-  composeCommerceWhatsAppPreview,
+  composePublishedRecoveryReplyAnswer,
   type RecoveryCompositeMultipartDeliveryPlanV2,
   type WrapperSlot,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
@@ -14,7 +14,7 @@ import {
   DEFAULT_RECOVERY_REPLY_DELIVERY_PARTS,
   MIN_RECOVERY_REPLY_DELIVERY_PARTS,
 } from "@modainteract/moda-interact-shared/commerce";
-import { readRecoveryReplyExecutionLimits } from "../platform-configuration/consumers.js";
+import { readRecoveryReplyExecutionLimits, readRecoveryReplyLayouts } from "../platform-configuration/consumers.js";
 import {
   digest,
   readPreparedWrapper,
@@ -102,6 +102,7 @@ export async function composeCommonReply(
     mediaDependencies?: Parameters<typeof prepareConversationDelivery>[1];
     compositeDependencies?: CompositeDependencies;
     readReplyExecutionLimits?: typeof readRecoveryReplyExecutionLimits;
+    readReplyLayouts?: typeof readRecoveryReplyLayouts;
     onRefusal?: (stage: string, reason: string) => void;
   } = {},
 ): Promise<WrappedResult | null> {
@@ -139,23 +140,13 @@ export async function composeCommonReply(
   let presentedPairs: { productId: string; variantId: string | null }[] = [];
   if (input.commercePresentation) {
     const p = input.commercePresentation;
-    const plain = composeCommerceWhatsAppPreview({
-      responseStyle: "AGENT",
+    const layouts = await (deps.readReplyLayouts ?? readRecoveryReplyLayouts)().catch(() => undefined);
+    const plain = composePublishedRecoveryReplyAnswer({
       envelope: p.envelope,
-      presentation: p.verified,
-      ...(context.conversationLanguageTag
-        ? { locale: context.conversationLanguageTag }
-        : {}),
-      brandName:
-        context.variables["shopBrand.brandName"] ??
-        context.variables["shop.name"] ??
-        null,
-      wrapper: {
-        slots: [],
-        context,
-        digest,
-        platformFallbackLanguageTag: null,
-      },
+      verified: p.verified,
+      context,
+      digest,
+      ...(layouts ? { layouts } : {}),
     });
     if (plain.kind === "refused")
       return refuse("COMMERCE_RESPONSE", plain.reason);

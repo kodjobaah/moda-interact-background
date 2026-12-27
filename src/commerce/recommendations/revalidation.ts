@@ -44,6 +44,7 @@ export function planRecommendationRefreshes(input: {
   proposals: readonly RecommendationRefreshProposal[];
   shippingCallKey?: string | null;
   availableCalls: number;
+  satisfiedCallKeys?: readonly string[];
 }): RecommendationRefreshPlan {
   if (!Number.isSafeInteger(input.availableCalls) || input.availableCalls < 0)
     throw new RangeError("RECOMMENDATION_CALL_BUDGET_INVALID");
@@ -53,7 +54,8 @@ export function planRecommendationRefreshes(input: {
     offerIds: [...new Set(item.offerIds)].slice(0, 3),
   }));
   let shippingCallKey = input.shippingCallKey ?? null;
-  const calls = () => collectCalls(proposals, shippingCallKey);
+  const satisfied = new Set(input.satisfiedCallKeys);
+  const calls = () => collectCalls(proposals, shippingCallKey).filter((key) => !satisfied.has(key));
   while (proposals.length > 1 && calls().length > input.availableCalls)
     proposals.pop();
   while (

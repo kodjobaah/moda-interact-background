@@ -1,4 +1,4 @@
-import { RECOVERY_REPLY_EXECUTION_KEY } from "@modainteract/moda-interact-shared/commerce";
+import { RECOVERY_REPLY_EXECUTION_KEY, RECOVERY_REPLY_LAYOUTS_KEY } from "@modainteract/moda-interact-shared/commerce";
 /** ARCH-043 consumer adapters. Shared source of truth remains BACKGROUND-001. */
 import {
   parseCredentialKeyring,
@@ -29,6 +29,9 @@ export async function readDeliveryContinuityPolicy() {
 
 export async function readRecoveryReplyExecutionLimits() {
   return (await configuration.read(RECOVERY_REPLY_EXECUTION_KEY)).value;
+}
+export async function readRecoveryReplyLayouts() {
+  return (await configuration.read(RECOVERY_REPLY_LAYOUTS_KEY)).value;
 }
 
 export async function readRecoveryExecutionPolicy() {

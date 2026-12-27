@@ -2,6 +2,7 @@ import {
   canonicalJson,
   CommerceToolOutputs,
   mergeConversationProductContext,
+  uniqueCommerceReplyProducts,
   type CommerceConversationProductContext,
   type CommerceProductObservation,
   type CommerceTurnIdentity,
@@ -441,16 +442,26 @@ export async function composeRecoveryResponse({
       observationsLatch ||
       selection?.responseDisposition === "OUT_OF_SCOPE_REDIRECT" ||
       selection?.responseDisposition === "SHIPPING_INFORMATION_UNVERIFIED";
-    if (controlled && !factsPresentation) {
+    if (controlled && (!factsPresentation || selection?.productRecommendations?.length || selection?.shippingInformationSelection)) {
       const verified = await verifyRecoveryRecommendations({
         ...verification,
         replyLocale,
         selection,
         usedCalls,
+        maxRemoteCalls,
+        verifiedFactProducts: imageProducts,
+        hasVerifiedFacts: factsPresentation !== null,
         cheaperAlternatives,
         compositionDiagnostic,
       });
-      commerceVerifiedPresentation = verified.presentation;
+      commerceVerifiedPresentation = {
+        ...verified.presentation,
+        disposition: verified.presentation.disposition === "STANDARD" && factsPresentation
+          ? factsPresentation.disposition
+          : verified.presentation.disposition,
+        productFacts: factsPresentation?.productFacts ?? [],
+        optionFacts: factsPresentation?.optionFacts ?? [],
+      };
       usedCalls = verified.usedCalls;
       presentedRecommendationPairs = verified.pairs;
       imageProducts.push(...verified.imageProducts);
@@ -553,11 +564,11 @@ export async function composeRecoveryResponse({
         }
       : envelope;
   const photoPairs = deliveredEnvelope.answerKind === "ANSWER"
-    ? (commerceVerifiedPresentation.productFacts?.length
-        ? commerceVerifiedPresentation.productFacts
-        : commerceVerifiedPresentation.optionFacts.length
-          ? commerceVerifiedPresentation.optionFacts
-          : presentedRecommendationPairs)
+    ? uniqueCommerceReplyProducts([
+        ...(commerceVerifiedPresentation.productFacts ?? []),
+        ...commerceVerifiedPresentation.optionFacts,
+        ...presentedRecommendationPairs,
+      ])
         .map(({ productId, variantId }) => ({ productId, variantId }))
         .slice(0, 3)
     : [];

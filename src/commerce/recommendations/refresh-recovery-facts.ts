@@ -41,7 +41,7 @@ export type RecoveryVerificationContext = Pick<
   retain: (failure: CommerceHostError) => CommerceHostError;
 };
 
-type VerificationCallBudget = { used: number };
+type VerificationCallBudget = { used: number; limit?: number };
 
 export function createRecoveryProductRefresh(
   {
@@ -57,17 +57,20 @@ export function createRecoveryProductRefresh(
   }: RecoveryVerificationContext,
   initialProductObservations: ReturnType<TurnRecommendationObservations["all"]>,
   calls: VerificationCallBudget,
+  verifiedFactProducts: readonly VerifiedCatalogueProduct[] = [],
 ) {
   const refreshedProducts = new Map<string, VerifiedCatalogueProduct | null>();
   const productKey = (productId: string | null, variantId: string | null) =>
     canonicalJson({ productId, variantId });
+  const factProducts = new Map(verifiedFactProducts.map((product) => [
+    productKey(product.productId, product.variantId), product,
+  ]));
   const refreshProduct = async (
     productId: string,
     variantId: string | null,
     requireInitialObservation: boolean,
   ): Promise<VerifiedCatalogueProduct | null> => {
     const key = productKey(productId, variantId);
-    if (refreshedProducts.has(key)) return refreshedProducts.get(key) ?? null;
     if (
       requireInitialObservation &&
       !initialProductObservations.some((observation) => {
@@ -92,9 +95,19 @@ export function createRecoveryProductRefresh(
     )
       return null;
     await assertCurrent();
+    if (refreshedProducts.has(key)) return refreshedProducts.get(key) ?? null;
+    const verifiedFact = factProducts.get(key);
+    if (verifiedFact) {
+      const safe = verifiedFact.available === true &&
+        productBelongsToDomain(verifiedFact, recovery.shop.domain) &&
+        !/[\u0000-\u001f\u007f]/.test(verifiedFact.title)
+        ? verifiedFact : null;
+      refreshedProducts.set(key, safe);
+      return safe;
+    }
     const invocation = (await available()).get("commerce_get_product");
     if (!invocation) throw toolNotGranted();
-    if (calls.used >= 10) return null;
+    if (calls.used >= (calls.limit ?? 10)) return null;
     calls.used += 1;
     const args = { productId, variantId };
     const fresh = await observeMcp(() => client.call(invocation, args, signal));
@@ -197,7 +210,7 @@ export async function refreshRecoveryDiscountDetails(
           hostDiagnostic("host.authorization", "HOST_TOOL_NOT_GRANTED"),
         ),
       );
-    if (calls.used >= 10) continue;
+    if (calls.used >= (calls.limit ?? 10)) continue;
     calls.used += 1;
     const refreshed = await observeMcp(() =>
       client.call(invocation, { offerId }, signal),
@@ -293,7 +306,7 @@ export async function refreshRecoveryShipping(
         observation: observed.output,
         provider: recommendationContext.provider,
       }) &&
-      calls.used < 10 &&
+      calls.used < (calls.limit ?? 10) &&
       (await available()).get("commerce_get_shipping_information");
     if (shippingInvocation) {
       await assertCurrent();

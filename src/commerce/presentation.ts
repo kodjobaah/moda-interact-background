@@ -1,6 +1,7 @@
 import {
   normalizeCommerceProductSelections,
   commerceProductSelectionConflict,
+  uniqueCommerceReplyProducts,
 } from "@modainteract/moda-interact-shared/commerce";
 import { verifyCommerceAnswerPresentationSelection } from "@modainteract/moda-interact-shared/commerce";
 import type { CommerceFinalResponse } from "@modainteract/moda-interact-shared/commerce";
@@ -61,7 +62,7 @@ export async function prepareProductFactsPresentation(input: {
     throw new PresentationVerificationError("INVALID_SELECTION");
   const options = selection.selection.productOptionSelections ?? [],
     products = selection.selection.productDetailSelections ?? [];
-  const selected = products.length ? products : options;
+  const selected = uniqueCommerceReplyProducts([...products, ...options]);
   if (!selected.length) return null;
   const authorized = new Set(input.authorizedPairs.map(key));
   if (selected.some((pair) => !authorized.has(key(pair))))
@@ -78,11 +79,12 @@ export async function prepareProductFactsPresentation(input: {
         : output,
     );
   }
-  const result = products.length
-    ? verifyCommerceProductFacts(selected, refreshed)
-    : verifyCommerceOptionFacts(selected, refreshed);
-  if (result.kind !== "verified")
-    throw new PresentationVerificationError(result.reason);
+  const productFacts = verifyCommerceProductFacts(products, refreshed);
+  if (productFacts.kind !== "verified")
+    throw new PresentationVerificationError(productFacts.reason);
+  const optionFacts = verifyCommerceOptionFacts(options, refreshed);
+  if (optionFacts.kind !== "verified")
+    throw new PresentationVerificationError(optionFacts.reason);
   const projection = CommerceVerifiedPresentationSchema.safeParse({
     schemaVersion: 1,
     brandName: input.brandName,
@@ -90,8 +92,8 @@ export async function prepareProductFactsPresentation(input: {
     disposition: products.length ? "PRODUCT_DETAILS" : "PRODUCT_OPTIONS",
     storeUrl: input.storeUrl,
     products: [],
-    optionFacts: "optionFacts" in result ? result.optionFacts : [],
-    productFacts: "productFacts" in result ? result.productFacts : [],
+    optionFacts: optionFacts.optionFacts,
+    productFacts: productFacts.productFacts,
     requiresShipping: null,
     policyUrl: null,
     includeNoVerifiedOffer: false,

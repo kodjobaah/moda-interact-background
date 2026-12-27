@@ -40,6 +40,9 @@ export async function verifyRecoveryRecommendations({
   replyLocale,
   selection,
   usedCalls,
+  maxRemoteCalls = 10,
+  verifiedFactProducts = [],
+  hasVerifiedFacts = false,
   cheaperAlternatives,
   compositionDiagnostic,
   ...toolAccess
@@ -47,6 +50,9 @@ export async function verifyRecoveryRecommendations({
   replyLocale: ReturnType<typeof resolveModaConfigurationLocale>;
   selection: RecommendationSelection | null;
   usedCalls: number;
+  maxRemoteCalls?: number;
+  verifiedFactProducts?: readonly NonNullable<ReturnType<typeof CommerceToolOutputs.commerce_get_product.parse>["product"]>[];
+  hasVerifiedFacts?: boolean;
   cheaperAlternatives: boolean;
   compositionDiagnostic: (fields: Record<string, unknown>) => void;
 }) {
@@ -59,7 +65,7 @@ export async function verifyRecoveryRecommendations({
     signal,
     db,
   };
-  const calls = { used: usedCalls };
+  const calls = { used: usedCalls, limit: maxRemoteCalls };
   await assertCurrent();
   await refreshRecommendationPolicy({
     context: recommendationContext,
@@ -316,7 +322,10 @@ export async function verifyRecoveryRecommendations({
           : {}),
       availableCalls: Math.max(
         0,
-        10 - calls.used - Number(cheaperAlternatives),
+        calls.limit - calls.used - Number(cheaperAlternatives),
+      ),
+      satisfiedCallKeys: verifiedFactProducts.map(({ productId, variantId }) =>
+        canonicalJson({ name: "commerce_get_product", arguments: { productId, variantId } }),
       ),
     });
   let refreshPlan = planRefreshes(proposalsToRefresh, null);
@@ -368,6 +377,7 @@ export async function verifyRecoveryRecommendations({
     verification,
     initialProductObservations,
     calls,
+    verifiedFactProducts,
   );
   const comparisonLine =
     cheaperAlternatives && currentBasket?.lines.length === 1
@@ -530,6 +540,7 @@ export async function verifyRecoveryRecommendations({
   });
   if (
     hasObservedProducts &&
+    !hasVerifiedFacts &&
     !cheaperAlternatives &&
     !shippingPresentation &&
     (disposition === "SHIPPING_INFORMATION_UNVERIFIED" ||
@@ -560,6 +571,7 @@ export async function verifyRecoveryRecommendations({
     disposition,
     storeUrl: recommendationContext.storeUrl,
     products: renderedProducts,
+    recommendationPairs: retained.map(({ product }) => ({ productId: product.productId, variantId: product.variantId })),
     optionFacts: [],
     productFacts: [],
     includeNoVerifiedOffer,

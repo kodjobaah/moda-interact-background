@@ -57,7 +57,7 @@ describe("host product facts verification", () => {
     expect(result.kind).toBe("ready");
     if (result.kind !== "ready") return;
     expect(result.body).toBe(
-      "Shirt\nStock is unavailable.\nSize: S, M, L\nProduct information is incomplete.",
+      "Shirt\nStock is unavailable.\nSize: S, M, L\nThe listed options do not confirm which variants are in stock.\nProduct information is incomplete.",
     );
     expect(p).toMatchObject({
       products: [],
@@ -68,10 +68,9 @@ describe("host product facts verification", () => {
   it.each([
     { productDetailSelections: [pair, pair] },
     { productDetailSelections: [{ ...pair, title: "forged" }] },
-    { productDetailSelections: [pair], productOptionSelections: [pair] },
     { productDetailSelections: [{ ...pair, variantId: "invented" }] },
   ])(
-    "rejects invalid, duplicate, mixed or unobserved exact pairs before reads",
+    "rejects invalid, duplicate, or unobserved exact pairs before reads",
     async (details) => {
       const input = setup(details);
       await expect(
@@ -80,6 +79,27 @@ describe("host product facts verification", () => {
       expect(input.readProduct).not.toHaveBeenCalled();
     },
   );
+  it("verifies shared facts and options with one exact read", async () => {
+    const input = setup({
+      productDetailSelections: [pair],
+      productOptionSelections: [pair],
+    });
+    const verified = await prepareProductFactsPresentation(input);
+    expect(input.readProduct).toHaveBeenCalledExactlyOnceWith(pair);
+    expect(input.consumeBudget).toHaveBeenCalledTimes(1);
+    expect(verified).toMatchObject({ productFacts: [pair], optionFacts: [pair] });
+    const reply = composeCommerceWhatsAppPreview({
+      envelope: input.envelope,
+      presentation: verified!,
+      responseStyle: "AGENT",
+      recoveryLayouts: { singleItemHeading: "PLAIN", multipleItemMarkers: "BULLETS" },
+    });
+    expect(reply).toMatchObject({
+      kind: "ready",
+      body: expect.stringMatching(/^Shirt\n[\s\S]*Size: S, M, L/),
+    });
+    if (reply.kind === "ready") expect(reply.body.match(/Shirt/g)).toHaveLength(1);
+  });
   it("does not infer any selection from yes or prose", async () => {
     const input = setup({});
     input.envelope.replyText = "yes, size medium";
