@@ -396,7 +396,7 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
       const conversationId = fixture.conversationId;
       const service = new ConversationService();
       const fresh = new Date();
-      const expired = new Date(fresh.getTime() - 120_001);
+      const expired = new Date(fresh.getTime() - 60_001);
       await prisma.conversation.update({
         where: { id: conversationId },
         data: {
@@ -410,12 +410,13 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
         },
       });
 
-      const previous = await service.claimTurn(conversationId, 1, expired, 3);
-      const current = await service.claimTurn(conversationId, 1, fresh, 3);
+      const previous = await service.claimTurn(conversationId, 1, expired, 3, 60_000);
+      const current = await service.claimTurn(conversationId, 1, fresh, 3, 300_000);
       if (!previous || !current)
         throw new Error("Expected both claims to succeed");
       expect(await service.hasChanged(previous)).toBe(true);
-      expect(await service.hasChanged(current)).toBe(false);
+      expect(await service.hasChanged(current, fresh.getTime() + 120_000)).toBe(false);
+      expect(await service.hasChanged(current, fresh.getTime() + 300_000)).toBe(true);
       expect(await service.releaseTurn(previous)).toBe(false);
       expect(await service.completeTurn(previous, 3)).toBe(false);
       expect(
@@ -449,6 +450,7 @@ describe.sequential("ARCH-007-BACKGROUND-010 live turn scheduling", () => {
       expect(await service.getTurnState(conversationId)).toMatchObject({
         pendingTurnStartedAt: expired,
         processingStartedAt: fresh,
+        processingLeaseExpiresAt: new Date(fresh.getTime() + 300_000),
         lastProcessedVersion: 0,
       });
       expect(await service.completeTurn(current, 3)).toBe(true);

@@ -11,12 +11,14 @@ export type ConversationTurnLease = Readonly<{
 type ProcessingState = {
   processingInboundVersion: number | null;
   processingStartedAt: Date | null;
+  processingLeaseExpiresAt?: Date | null;
 };
 
 export const turnLeaseSelect = {
   inboundVersion: true,
   processingInboundVersion: true,
   processingStartedAt: true,
+  processingLeaseExpiresAt: true,
 } as const;
 
 export function turnLeaseWhere(lease: ConversationTurnLease) {
@@ -45,7 +47,8 @@ export function isCurrentTurnLease(
   return (
     state?.inboundVersion === lease.inboundVersion &&
     ownsTurnLease(state, lease) &&
-    now < lease.claimedAt.getTime() + PROCESSING_LEASE_MS
+    now < (state.processingLeaseExpiresAt?.getTime() ??
+      lease.claimedAt.getTime() + PROCESSING_LEASE_MS)
   );
 }
 
@@ -58,7 +61,8 @@ export async function lockTurnLease(
   const [row] = await tx.$queryRawUnsafe<
     (ProcessingState & { inboundVersion: number })[]
   >(
-    `SELECT "inboundVersion", "processingInboundVersion", "processingStartedAt"
+    `SELECT "inboundVersion", "processingInboundVersion", "processingStartedAt",
+      "processingLeaseExpiresAt"
       FROM "whatsapp"."Conversation" WHERE "id"=$1 FOR UPDATE`,
     lease.conversationId,
   );

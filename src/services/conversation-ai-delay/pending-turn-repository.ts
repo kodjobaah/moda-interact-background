@@ -90,6 +90,7 @@ export async function recordProcessableInbound(
         pendingAiControlRevision: null,
         processingInboundVersion: null,
         processingStartedAt: null,
+        processingLeaseExpiresAt: null,
       },
       select: { inboundVersion: true },
     });

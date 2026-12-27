@@ -1,3 +1,5 @@
+import { resolveLiveBudget } from "../commerce/live-budget.js";
+import { resolveCommerceEnvironment } from "../commerce/model-environment.js";
 import { canProcessConversation } from "../services/recovery-sender-pool/inbound-authority.js";
 import {
   AiFailureFallbackService,
@@ -99,11 +101,21 @@ const conversationTurnProcessor = new ConversationTurnProcessor<
   admission: outboundWhatsAppAdmissionService,
   abuseAdmission: inboundWhatsAppAbuseAdmissionService,
   loadTurn: loadConversationTurn,
-  runAgent: (context, { lease, deadlineAt }) =>
+  resolveAgentBudget: (input) =>
+    resolveLiveBudget({
+      ...input,
+      db: prisma,
+      environment: resolveCommerceEnvironment(),
+    }),
+  runAgent: (context, { lease, deadlineAt, resolvedBudget }) =>
     deadlineAt === undefined
       ? runCommerceAgent(context, { turnLease: lease })
       : withGenerationBudget(deadlineAt, (signal) =>
-          runCommerceAgent(context, { signal, turnLease: lease }),
+          runCommerceAgent(context, {
+            signal,
+            turnLease: lease,
+            ...(resolvedBudget ? { resolvedBudget } : {}),
+          }),
         ),
   prepareFailureFallback: (input) =>
     new AiFailureFallbackService().prepare(input),

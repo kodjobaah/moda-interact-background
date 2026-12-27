@@ -1,3 +1,4 @@
+import type { ResolvedLiveBudget } from "../commerce/live-budget.js";
 import type { ConversationTurnLease } from "../services/conversation-turn-lease.js";
 import {
   createLogger,
@@ -19,6 +20,7 @@ export type CommerceAgentDependencies = {
   model?: CommerceModelInvoker;
   signal?: AbortSignal;
   turnLease?: ConversationTurnLease;
+  resolvedBudget?: ResolvedLiveBudget;
   logger?: StructuredLogger;
   db?: typeof prisma;
   credentialResolver?: OpenRouterCredentialResolver;
@@ -63,6 +65,9 @@ export async function runCommerceAgent(
         model,
         logger,
         ...(modelSelection ? { modelSelection } : {}),
+        ...(dependencies.resolvedBudget
+          ? { resolvedBudget: dependencies.resolvedBudget }
+          : {}),
         ...(dependencies.signal ? { signal: dependencies.signal } : {}),
         ...(dependencies.turnLease
           ? { turnLease: dependencies.turnLease }

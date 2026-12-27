@@ -84,6 +84,7 @@ export class PendingTurnRepairService {
         const remaining = PENDING_TURN_REPAIR_MAX_PER_PASS - result.scanned;
         const page = await this.readPage(
           staleBefore,
+          now,
           Math.min(PENDING_TURN_REPAIR_PAGE_SIZE, remaining),
         );
         if (page.length === 0) {
@@ -210,6 +211,7 @@ export class PendingTurnRepairService {
 
   private async readPage(
     staleBefore: Date,
+    now: Date,
     limit: number,
   ): Promise<Candidate[]> {
     const cursor = this.cursor;
@@ -224,7 +226,9 @@ export class PendingTurnRepairService {
         AND "lastInboundAt" IS NOT NULL
         AND "inboundVersion" > "lastProcessedVersion"
         AND "pendingAiControlRevision" = "controlRevision"
-        AND ("processingInboundVersion" IS NULL OR "processingStartedAt" IS NULL OR "processingStartedAt" < $3)
+        AND ("processingInboundVersion" IS NULL OR "processingStartedAt" IS NULL
+          OR "processingLeaseExpiresAt" <= $5
+          OR ("processingLeaseExpiresAt" IS NULL AND "processingStartedAt" < $3))
         AND ($1::timestamptz IS NULL OR
           ("pendingAiNotBeforeAt", "id") > ($1::timestamptz, $2::text))
       ORDER BY "pendingAiNotBeforeAt", "id"
@@ -233,6 +237,7 @@ export class PendingTurnRepairService {
       cursor?.id ?? null,
       staleBefore,
       limit,
+      now,
     );
   }
 }

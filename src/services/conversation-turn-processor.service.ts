@@ -1,5 +1,9 @@
+import type { ResolvedLiveBudget } from "../commerce/live-budget.js";
 import {
-  AI_FAILURE_DELIVERY_RESERVE_MS,
+  recoveryReplyGenerationDeadlineAt,
+  RECOVERY_REPLY_DELIVERY_RESERVE_MS,
+} from "@modainteract/moda-interact-shared/commerce/runner";
+import {
   AI_FAILURE_MIN_PREPARATION_SEND_MS,
   GenerationBudgetTimeout,
   eligibleGenerationFailure,
@@ -128,6 +132,12 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
     | "hasChanged"
     | "applyDetectedLanguage"
   >;
+  resolveAgentBudget?: (input: {
+    shopId: string;
+    recoveryId: string;
+    conversationId: string;
+    inboundVersion: number;
+  }) => Promise<ResolvedLiveBudget>;
   admission: {
     /** A duplicate reservation alone is not evidence that the response arrived. */
     hasConfirmedAgentTurnReceipt?: (
@@ -205,7 +215,11 @@ export type ConversationTurnProcessorDependencies<TContext, TResult> = {
   ) => Promise<LoadedConversationTurn<TContext>>;
   runAgent: (
     context: TContext,
-    options: Readonly<{ lease: ConversationTurnLease; deadlineAt?: number }>,
+    options: Readonly<{
+      lease: ConversationTurnLease;
+      deadlineAt?: number;
+      resolvedBudget?: ResolvedLiveBudget;
+    }>,
   ) => Promise<TResult>;
   prepareFailureFallback?: (
     input: AiFailureFallbackInput,
@@ -307,10 +321,10 @@ export class ConversationTurnProcessor<TContext, TResult> {
       return;
     }
 
-    const now = this.now();
+    const checkedAt = this.now();
     const delay = settleDelay(
       state,
-      now.getTime(),
+      checkedAt.getTime(),
       currentConversationRuntimeConfig(this.runtimeConfig),
     );
     if (delay > 0) {
@@ -323,11 +337,24 @@ export class ConversationTurnProcessor<TContext, TResult> {
       return;
     }
 
+    const resolvedBudget =
+      state.shopId &&
+      state.checkoutRecoveryId &&
+      state.pendingAiControlRevision != null
+        ? await this.dependencies.resolveAgentBudget?.({
+            shopId: state.shopId,
+            recoveryId: state.checkoutRecoveryId,
+            conversationId,
+            inboundVersion: observedVersion,
+          })
+        : undefined;
+    const now = resolvedBudget ? this.now() : checkedAt;
     const lease = await this.dependencies.conversation.claimTurn(
       conversationId,
       observedVersion,
       now,
       state.pendingAiControlRevision ?? undefined,
+      ...(resolvedBudget ? ([resolvedBudget.deadlineMs] as const) : []),
     );
     if (!lease) {
       const current =
@@ -382,10 +409,13 @@ export class ConversationTurnProcessor<TContext, TResult> {
       return;
     }
 
+    const leaseExpiresAt =
+      now.getTime() + (resolvedBudget?.deadlineMs ?? PROCESSING_LEASE_MS);
     this.logger.debug("whatsapp.turn.claimed", {
       conversationId,
       observedVersion,
       processingStartedAt: now.toISOString(),
+      processingLeaseExpiresAt: new Date(leaseExpiresAt).toISOString(),
     });
 
     // The pending snapshot is the original revision; never recapture ownership
@@ -575,7 +605,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
         const gate = await this.dependencies.moderation.moderatePending(
           conversationId,
           state.pendingTurnStartedAt as Date,
-          new Date(now.getTime() + PROCESSING_LEASE_MS),
+          new Date(leaseExpiresAt),
         );
         if (gate === "retry") {
           if (!(await this.dependencies.conversation.releaseTurn(lease)))
@@ -918,10 +948,12 @@ export class ConversationTurnProcessor<TContext, TResult> {
         to: loaded.to,
         context: loaded.context as TContext,
         runAgent: async (context) => {
-          const deadlineAt =
-            now.getTime() +
-            PROCESSING_LEASE_MS -
-            AI_FAILURE_DELIVERY_RESERVE_MS;
+          const deadlineAt = resolvedBudget
+            ? recoveryReplyGenerationDeadlineAt(
+                now.getTime(),
+                resolvedBudget.deadlineMs,
+              )
+            : leaseExpiresAt - RECOVERY_REPLY_DELIVERY_RESERVE_MS;
           if (
             this.dependencies.prepareFailureFallback &&
             this.now().getTime() >= deadlineAt
@@ -929,9 +961,13 @@ export class ConversationTurnProcessor<TContext, TResult> {
             throw new GenerationBudgetTimeout();
           return {
             kind: "agent",
-            result: await (this.dependencies.prepareFailureFallback
-              ? this.dependencies.runAgent(context, { lease, deadlineAt })
-              : this.dependencies.runAgent(context, { lease })),
+            result: await this.dependencies.runAgent(context, {
+              lease,
+              ...(this.dependencies.prepareFailureFallback || resolvedBudget
+                ? { deadlineAt }
+                : {}),
+              ...(resolvedBudget ? { resolvedBudget } : {}),
+            }),
           };
         },
         recoverGenerationFailure: async (error) => {
@@ -939,7 +975,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
           if (
             !eligibleGenerationFailure(error) ||
             !this.dependencies.prepareFailureFallback ||
-            now.getTime() + PROCESSING_LEASE_MS - this.now().getTime() <
+            leaseExpiresAt - this.now().getTime() <
               AI_FAILURE_MIN_PREPARATION_SEND_MS ||
             !(await checkControl("after-await", loaded.shopId)) ||
             (await this.dependencies.conversation.hasChanged(
@@ -981,7 +1017,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
               shopId: loaded.shopId,
               checkoutRecoveryId: loaded.checkoutRecoveryId,
               inboundVersion: observedVersion,
-              deadlineAt: now.getTime() + PROCESSING_LEASE_MS,
+              deadlineAt: leaseExpiresAt,
               ...(mode ? { mode } : {}),
             });
           } catch (preparationError) {
@@ -996,7 +1032,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
           }
           if (
             !fallback ||
-            now.getTime() + PROCESSING_LEASE_MS - this.now().getTime() <
+            leaseExpiresAt - this.now().getTime() <
               AI_FAILURE_MIN_PREPARATION_SEND_MS
           ) {
             this.logger.warn("whatsapp.turn.fallback_refused", {
@@ -1113,8 +1149,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
           ? { recoveryLanguageFallbackRecipient }
           : {}),
         mediaDeadlineAt: Math.min(
-          now.getTime() +
-            PROCESSING_LEASE_MS -
+          leaseExpiresAt -
             (isFallback ? AI_FAILURE_MIN_PREPARATION_SEND_MS : 0),
           agentResult.commercePresentation?.deadlineAt ?? Infinity,
         ),
@@ -1327,8 +1362,7 @@ export class ConversationTurnProcessor<TContext, TResult> {
     } catch (error) {
       if (error instanceof DelayedError) throw error;
       if (
-        this.now().getTime() >=
-          lease.claimedAt.getTime() + PROCESSING_LEASE_MS ||
+        this.now().getTime() >= leaseExpiresAt ||
         (error instanceof CommerceHostError && error.code === "STALE_TURN")
       ) {
         await stopChangedTurn();

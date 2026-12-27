@@ -104,6 +104,8 @@ export interface ResolvedIncomingMessage {
 }
 
 export interface ConversationTurnState {
+  shopId?: string | null;
+  checkoutRecoveryId?: string | null;
   inboundVersion: number;
   lastProcessedVersion: number;
   lastInboundAt: Date | null;
@@ -115,6 +117,7 @@ export interface ConversationTurnState {
   controlRevision: number;
   processingInboundVersion: number | null;
   processingStartedAt: Date | null;
+  processingLeaseExpiresAt?: Date | null;
 }
 
 export class ConversationService {
@@ -307,6 +310,8 @@ export class ConversationService {
     return prisma.conversation.findUniqueOrThrow({
       where: { id: conversationId },
       select: {
+        shopId: true,
+        checkoutRecoveryId: true,
         inboundVersion: true,
         lastProcessedVersion: true,
         lastInboundAt: true,
@@ -318,6 +323,7 @@ export class ConversationService {
         controlRevision: true,
         processingInboundVersion: true,
         processingStartedAt: true,
+        processingLeaseExpiresAt: true,
       },
     });
   }
@@ -327,8 +333,10 @@ export class ConversationService {
     observedVersion: number,
     now: Date,
     expectedControlRevision?: number,
+    deadlineMs = PROCESSING_LEASE_MS,
   ): Promise<ConversationTurnLease | null> {
     const staleBefore = new Date(now.getTime() - PROCESSING_LEASE_MS);
+    const expiresAt = new Date(now.getTime() + deadlineMs);
     const claimed = await prisma.conversation.updateMany({
       where: {
         id: conversationId,
@@ -345,12 +353,14 @@ export class ConversationService {
         OR: [
           { processingInboundVersion: null },
           { processingStartedAt: null },
-          { processingStartedAt: { lte: staleBefore } },
+          { processingLeaseExpiresAt: { lte: now } },
+          { processingLeaseExpiresAt: null, processingStartedAt: { lte: staleBefore } },
         ],
       },
       data: {
         processingInboundVersion: observedVersion,
         processingStartedAt: now,
+        processingLeaseExpiresAt: expiresAt,
       },
     });
     return claimed.count === 1
@@ -383,6 +393,7 @@ export class ConversationService {
         pendingAiDelayMinutes: null,
         processingInboundVersion: null,
         processingStartedAt: null,
+        processingLeaseExpiresAt: null,
       },
     });
     return completed.count === 1;
@@ -416,6 +427,7 @@ export class ConversationService {
         pendingAiDelayMinutes: null,
         processingInboundVersion: null,
         processingStartedAt: null,
+        processingLeaseExpiresAt: null,
       },
     });
     return suppressed.count === 1;
@@ -427,6 +439,7 @@ export class ConversationService {
       data: {
         processingInboundVersion: null,
         processingStartedAt: null,
+        processingLeaseExpiresAt: null,
       },
     });
     return released.count === 1;
@@ -570,6 +583,7 @@ export class ConversationService {
         languageTag: true,
         languageSource: true,
         checkoutRecoveryId: true,
+        processingLeaseExpiresAt: true,
       },
     });
 
@@ -616,8 +630,8 @@ export class ConversationService {
       return false;
     }
 
-    if (Date.now() >= lease.claimedAt.getTime() + PROCESSING_LEASE_MS)
-      return false;
+    if (Date.now() >= (conversation.processingLeaseExpiresAt?.getTime() ??
+      lease.claimedAt.getTime() + PROCESSING_LEASE_MS)) return false;
     const updated = await prisma.conversation.updateMany({
       where: {
         ...turnLeaseWhere(lease),

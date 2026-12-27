@@ -1,4 +1,3 @@
-import { PROCESSING_LEASE_MS } from "../services/conversation-turn-lease.js";
 import type { PrismaClient } from "@prisma/client";
 import type { CommerceEnvironment } from "@modainteract/moda-interact-shared/commerce/model";
 
@@ -225,20 +224,4 @@ export async function resolveLiveBudget(input: {
     },
     { isolationLevel: "RepeatableRead" },
   );
-}
-
-/** The existing processing lease is 120 s. Reserve 2 s for completion and fencing. */
-export const LIVE_TURN_LEASE_MS = PROCESSING_LEASE_MS;
-export const LIVE_TURN_COMPLETION_RESERVE_MS = 2_000;
-export function assertLiveBudgetFitsLease(
-  budget: ResolvedLiveBudget,
-  processingStartedAt: Date,
-  now = Date.now(),
-): void {
-  const remaining = LIVE_TURN_LEASE_MS - (now - processingStartedAt.getTime());
-  if (
-    !Number.isFinite(remaining) ||
-    budget.deadlineMs > remaining - LIVE_TURN_COMPLETION_RESERVE_MS
-  )
-    throw new LiveBudgetPolicyError("DEADLINE_EXCEEDS_PROCESSING_LEASE");
 }

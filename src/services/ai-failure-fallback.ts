@@ -1,3 +1,4 @@
+import { commerceDeadlineSignal } from "@modainteract/moda-interact-shared/commerce/runner";
 import type { PrismaClient } from "@prisma/client";
 import { resolveModaConfigurationLocale } from "@modainteract/moda-interact-shared/internationalization";
 import prisma from "../lib/db.js";
@@ -21,7 +22,6 @@ import { selectedCommonLayout } from "./recovery-multipart/composition.js";
 
 export { RECOVERY_REPLY_FAILURE_COPY as FAILURE_COPY } from "@modainteract/moda-interact-shared/commerce/presentation";
 
-export const AI_FAILURE_DELIVERY_RESERVE_MS = 15_000;
 export const AI_FAILURE_MIN_PREPARATION_SEND_MS = 10_000;
 export class GenerationBudgetTimeout extends Error {
   constructor(cause?: unknown) {
@@ -29,7 +29,7 @@ export class GenerationBudgetTimeout extends Error {
     this.name = "GenerationBudgetTimeout";
   }
 }
-/** Abort generation at its child deadline; the parent claim is never renewed. */
+/** Reserve the end of the processing lease for reply delivery. */
 export async function withGenerationBudget<T>(
   deadlineAt: number,
   run: (signal: AbortSignal) => Promise<T>,
@@ -38,7 +38,7 @@ export async function withGenerationBudget<T>(
   const remaining = deadlineAt - now();
   if (!Number.isFinite(remaining) || remaining <= 0)
     throw new GenerationBudgetTimeout();
-  const signal = AbortSignal.timeout(Math.ceil(remaining));
+  const signal = commerceDeadlineSignal(Math.ceil(remaining));
   try {
     return await run(signal);
   } catch (error) {

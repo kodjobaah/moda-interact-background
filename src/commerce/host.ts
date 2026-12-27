@@ -1,5 +1,5 @@
 import {
-  PROCESSING_LEASE_MS,
+  isCurrentTurnLease,
   ownsTurnLease,
   type ConversationTurnLease,
 } from "../services/conversation-turn-lease.js";
@@ -36,6 +36,8 @@ import {
   verifyResponseContract,
 } from "@modainteract/moda-interact-shared/commerce";
 import {
+  commerceDeadlineSignal,
+  recoveryReplyGenerationDeadlineAt,
   resolveShopperReplyLanguage,
   resolvedShopperLanguageInstruction,
   runCommerceTurn,
@@ -67,7 +69,6 @@ import { TurnRecommendationObservations } from "./recommendations/observations.j
 import { resolveModaConfigurationLocale } from "@modainteract/moda-interact-shared/internationalization";
 import { resolveCommerceEnvironment } from "./model-environment.js";
 import {
-  assertLiveBudgetFitsLease,
   resolveLiveBudget,
   LiveBudgetPolicyError,
   type ResolvedLiveBudget,
@@ -91,6 +92,7 @@ export type HostDependencies = {
   signal?: AbortSignal;
   turnLease?: ConversationTurnLease;
   extractEvidence?: EvidenceExtractor;
+  resolvedBudget?: ResolvedLiveBudget;
   /** Host test fixture only. Production resolves from the trusted Shop on each invocation. */
   resolvedBudgetForTest?: ResolvedLiveBudget;
 };
@@ -271,7 +273,7 @@ async function execute(
   };
   if (lease.conversationId !== current.id || !ownsTurnLease(current, lease))
     throw processingLeaseReplaced();
-  if (Date.now() - lease.claimedAt.getTime() >= PROCESSING_LEASE_MS)
+  if (!isCurrentTurnLease(current, lease))
     throw new CommerceHostError(
       "STALE_TURN",
       false,
@@ -297,8 +299,9 @@ async function execute(
   // no Redis key or persistent policy snapshot is created.
   let budget: ResolvedLiveBudget;
   try {
-    if (deps.resolvedBudgetForTest) {
-      budget = deps.resolvedBudgetForTest;
+    const resolved = deps.resolvedBudget ?? deps.resolvedBudgetForTest;
+    if (resolved) {
+      budget = resolved;
       if (budget.environment !== resolveCommerceEnvironment())
         throw new LiveBudgetPolicyError("TEST_BUDGET_ENVIRONMENT_MISMATCH");
       if (
@@ -318,7 +321,6 @@ async function execute(
         inboundVersion: current.inboundVersion,
       });
     }
-    assertLiveBudgetFitsLease(budget, lease.claimedAt);
   } catch (error) {
     if (error instanceof LiveBudgetPolicyError) {
       try {
@@ -343,9 +345,11 @@ async function execute(
   const replyLimits = deps.resolvedBudgetForTest
     ? DEFAULT_COMMERCE_RUNNER_LIMITS
     : await readRecoveryReplyExecutionLimits();
-  const mediaTurnStartedAt = Date.now();
+  const generationDeadlineAt = deps.resolvedBudget
+    ? recoveryReplyGenerationDeadlineAt(lease.claimedAt.getTime(), budget.deadlineMs)
+    : Date.now() + budget.deadlineMs;
   const signal = AbortSignal.any([
-    AbortSignal.timeout(budget.deadlineMs),
+    commerceDeadlineSignal(Math.max(0, generationDeadlineAt - Date.now())),
     ...(deps.signal ? [deps.signal] : []),
   ]);
   const turn = CommerceTurnIdentitySchema.parse({
@@ -490,6 +494,7 @@ async function execute(
             inboundVersion: true,
             processingInboundVersion: true,
             processingStartedAt: true,
+            processingLeaseExpiresAt: true,
             controlMode: true,
             controlRevision: true,
             languageTag: true,
@@ -538,7 +543,7 @@ async function execute(
           ),
         );
       if (!ownsTurnLease(state, lease)) throw retain(processingLeaseReplaced());
-      if (Date.now() - lease.claimedAt.getTime() >= PROCESSING_LEASE_MS)
+      if (!isCurrentTurnLease(state, lease))
         throw retain(
           new CommerceHostError(
             "STALE_TURN",
@@ -610,7 +615,7 @@ async function execute(
       model: deps.model,
       maxModelSteps: replyLimits.modelSteps,
       maxOutputTokens: budget.outputTokens,
-      remainingMs: mediaTurnStartedAt + budget.deadlineMs - Date.now(),
+      remainingMs: generationDeadlineAt - Date.now(),
       signal,
     });
     if (replyLanguage.modelStepsUsed) await assertCurrent();
@@ -739,7 +744,7 @@ async function execute(
       history: context.conversation.history ?? [],
       language,
       budgets: {
-        deadlineMs: Math.max(1, mediaTurnStartedAt + budget.deadlineMs - Date.now()),
+        deadlineMs: Math.max(1, generationDeadlineAt - Date.now()),
         outputTokens: budget.outputTokens,
         modelSteps: replyLimits.modelSteps - replyLanguage.modelStepsUsed,
         remoteCalls: planCommerceVerificationBudget(replyLimits.remoteCalls)
@@ -821,7 +826,7 @@ async function execute(
     }
     signal.throwIfAborted();
     await assertCurrent();
-    return await composeRecoveryResponse({
+    const reply = await composeRecoveryResponse({
       result,
       verification: {
         recovery,
@@ -854,10 +859,25 @@ async function execute(
       unsupportedShippingOmitted,
       identityReceipt: identityDecisionState.receipt,
       responseContractHash: manifest.responseContractHash,
-      deadlineAt: mediaTurnStartedAt + budget.deadlineMs,
+      deadlineAt: generationDeadlineAt,
       maxRemoteCalls: replyLimits.remoteCalls,
       cancelled: () => deps.signal?.aborted === true,
     });
+    signal.throwIfAborted();
+    const leaseDeadlineAt = deps.resolvedBudget
+      ? current.processingLeaseExpiresAt?.getTime()
+      : undefined;
+    if (leaseDeadlineAt !== undefined && reply.commercePresentation) {
+      return {
+        ...reply,
+        commercePresentation: {
+          ...reply.commercePresentation,
+          deadlineAt: leaseDeadlineAt,
+          signal: commerceDeadlineSignal(Math.max(0, leaseDeadlineAt - Date.now())),
+        },
+      };
+    }
+    return reply;
   } finally {
     await client.close();
   }

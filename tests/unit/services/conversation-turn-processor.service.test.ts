@@ -161,6 +161,7 @@ function harness(overrides: Partial<any> = {}) {
     abuseAdmission,
     loadTurn,
     runAgent,
+    resolveAgentBudget: overrides.resolveAgentBudget,
     aiWrapper,
     getResult: (result: any) => result,
     now,
@@ -206,6 +207,42 @@ describe("ConversationTurnProcessor", () => {
   registerTerminalFailureCases(facadeContext);
   registerResponseDeferralCases(facadeContext);
 });
+
+it.each([60_000, 300_000])(
+  "claims a recovery turn for exactly the configured %s milliseconds",
+  async (deadlineMs) => {
+    const resolvedBudget = { deadlineMs };
+    const resolveAgentBudget = vi.fn().mockResolvedValue(resolvedBudget);
+    const test = harness({ resolveAgentBudget });
+    test.conversation.getTurnState.mockResolvedValue(state({
+      pendingAiControlRevision: 7,
+      shopId: "shop-1",
+      checkoutRecoveryId: "recovery-1",
+    }));
+    test.loadTurn.mockResolvedValue({
+      ...test.loaded,
+      checkoutRecoveryId: "recovery-1",
+      hasReplyContext: true,
+    });
+    await test.processor.process({ conversationId: "conversation-1", observedVersion: 3 });
+    const claimedAt = new Date(first.getTime() + 20_000);
+    const lease = { conversationId: "conversation-1", inboundVersion: 3, claimedAt };
+    expect(resolveAgentBudget).toHaveBeenCalledWith({
+      shopId: "shop-1",
+      recoveryId: "recovery-1",
+      conversationId: "conversation-1",
+      inboundVersion: 3,
+    });
+    expect(test.conversation.claimTurn).toHaveBeenCalledWith(
+      "conversation-1", 3, claimedAt, 7, deadlineMs,
+    );
+    expect(test.runAgent).toHaveBeenCalledWith(expect.anything(), {
+      lease,
+      deadlineAt: claimedAt.getTime() + deadlineMs - 15_000,
+      resolvedBudget,
+    });
+  },
+);
 
 // Preserve the original standalone regression outside the describe block.
 it("does not persist model language or send when the version/lease is stale", async () => {
