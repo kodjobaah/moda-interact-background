@@ -45,7 +45,10 @@ const prepared: PreparedWrapper = {
     },
   ],
 };
-function harness(profile?: (typeof profiles)[number]) {
+function harness(
+  profile?: (typeof profiles)[number],
+  maxDeliveryParts?: number,
+) {
   const sourcePrepared = profile
     ? { ...prepared, ...templateProfile(profile) }
     : prepared;
@@ -135,6 +138,11 @@ function harness(profile?: (typeof profiles)[number]) {
     repository,
     logoResolver,
     mediaDependencies: mediaDependencies as never,
+    readReplyExecutionLimits: async () => ({
+      modelSteps: 12,
+      remoteCalls: 10,
+      ...(maxDeliveryParts !== undefined ? { maxDeliveryParts } : {}),
+    }),
   });
   return {
     slot,
@@ -196,24 +204,95 @@ function presentation(
 }
 describe("one saved common recovery source production composition", () => {
   afterEach(() => vi.unstubAllEnvs());
-  it.each(["false", "true"])("keeps all fallback basket text and sends one product image with composite %s", async (enabled) => {
-    vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", enabled);
-    const { service, mediaDependencies } = harness(enabled === "true" ? profiles[0] : undefined);
-    const basket = "Saved basket snapshot\n1 × Verified Product\n1 × Beanie\n1 × Album";
+  it.each([1, 2])(
+    "enforces the saved limit of %i parts without preparing product photos",
+    async (limit) => {
+      vi.stubEnv("RECOVERY_REPLY_BODY_PHOTOS_ENABLED", "true");
+      const { service, mediaDependencies } = harness(undefined, limit);
+      const answer = "Verified Product is available.";
+      const result = await service.renderConversationResponse({
+        conversationId: "conversation",
+        messageIdentity: "message",
+        source: "AI",
+        responseBody: answer,
+        commercePresentation: presentation(answer),
+      });
+      expect(result.kind).toBe("rendered");
+      if (result.kind !== "rendered") throw new Error("reply not rendered");
+      expect(result.multipartPlan?.parts.map(({ role }) => role)).toEqual(
+        limit === 1 ? ["ANSWER"] : ["HEADER", "ANSWER"],
+      );
+      const { boundaries } = result.commonLayout!;
+      expect(result.multipartPlan?.parts.map(({ plan }) => plan.body)).toEqual(
+        limit === 1
+          ? [boundaries.header + boundaries.body + boundaries.footer]
+          : [boundaries.header, boundaries.body + boundaries.footer],
+      );
+      expect(
+        mediaDependencies.prepareConversationProductImage,
+      ).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps the photo and answer when the ordered reply has no branding profile", async () => {
+    vi.stubEnv("RECOVERY_REPLY_BODY_PHOTOS_ENABLED", "true");
+    const { service } = harness();
+    const answer = "Verified Product is available.";
     const result = await service.renderConversationResponse({
       conversationId: "conversation",
       messageIdentity: "message",
       source: "AI",
-      responseBody: basket,
-      basketProduct: presentation("Verified Product").verifiedProducts,
-      mediaDeadlineAt: Date.now() + 15000,
+      responseBody: answer,
+      commercePresentation: presentation(answer),
     });
-    expect(result.kind).toBe("rendered");
-    if (result.kind !== "rendered") return;
-    expect(result.body).toContain(basket);
-    expect(result.multipartPlan?.parts.filter((part) => part.plan.kind === "IMAGE")).toHaveLength(1);
-    expect(mediaDependencies.prepareConversationProductImage).toHaveBeenCalledOnce();
+    if (result.kind !== "rendered") throw new Error("reply not rendered");
+    const { boundaries } = result.commonLayout!;
+    expect(result).toMatchObject({
+      kind: "rendered",
+      multipartPlan: {
+        parts: [
+          {
+            role: "HEADER",
+            plan: { kind: "TEXT", body: boundaries.header },
+          },
+          { role: "PRODUCT", plan: { kind: "IMAGE", body: "" } },
+          {
+            role: "ANSWER",
+            plan: { kind: "TEXT", body: boundaries.body + boundaries.footer },
+          },
+        ],
+      },
+    });
   });
+  it.each(["false", "true"])(
+    "keeps all fallback basket text and sends one product image with composite %s",
+    async (enabled) => {
+      vi.stubEnv("RECOVERY_COMPOSITE_REPLY_ENABLED", enabled);
+      const { service, mediaDependencies } = harness(
+        enabled === "true" ? profiles[0] : undefined,
+      );
+      const basket =
+        "Saved basket snapshot\n1 × Verified Product\n1 × Beanie\n1 × Album";
+      const result = await service.renderConversationResponse({
+        conversationId: "conversation",
+        messageIdentity: "message",
+        source: "AI",
+        responseBody: basket,
+        basketProduct: presentation("Verified Product").verifiedProducts,
+        mediaDeadlineAt: Date.now() + 15000,
+      });
+      expect(result.kind).toBe("rendered");
+      if (result.kind !== "rendered") return;
+      expect(result.body).toContain(basket);
+      expect(
+        result.multipartPlan?.parts.filter(
+          (part) => part.plan.kind === "IMAGE",
+        ),
+      ).toHaveLength(1);
+      expect(
+        mediaDependencies.prepareConversationProductImage,
+      ).toHaveBeenCalledOnce();
+    },
+  );
   it("sends AI text with the current approved layout only once", async () => {
     const { service } = harness();
     const input = {
@@ -818,6 +897,10 @@ describe("single-bubble composite opt-in", () => {
     const service = new ConversationWrapperService({
       repository: f.repository,
       logoResolver: f.logoResolver,
+      readReplyExecutionLimits: async () => ({
+        modelSteps: 12,
+        remoteCalls: 10,
+      }),
       compositeDependencies: {
         prepare,
         settings: f.mediaDependencies.readShopBrandPublicMediaConfiguration,
@@ -859,6 +942,59 @@ describe("single-bubble composite opt-in", () => {
     if (result.kind !== "rendered") throw Error("fixture");
     return result;
   }
+  it("freezes a logo-and-name header, product photo, then the full AI answer", async () => {
+    vi.stubEnv("RECOVERY_REPLY_BODY_PHOTOS_ENABLED", "true");
+    const f = fixture();
+    const result = await render(f, "AI", true);
+    const [brand, photo, answer] = result.multipartPlan!.parts;
+    expect(brand).toMatchObject({
+      role: "HEADER",
+      plan: {
+        kind: "COMPOSITE_IMAGE",
+        body: "",
+        image: {
+          provenance: { product: null, displayName: "Saved Shop" },
+        },
+      },
+    });
+    expect(photo).toMatchObject({
+      role: "PRODUCT",
+      plan: { kind: "IMAGE", body: "", image: { productId: "selected" } },
+    });
+    expect(answer).toMatchObject({
+      role: "ANSWER",
+      plan: {
+        kind: "TEXT",
+        body:
+          result.commonLayout!.boundaries.body +
+          result.commonLayout!.boundaries.footer,
+      },
+    });
+    const frozen = prepareFrozenCommonReply({
+      common: result.commonLayout!,
+      preparation: {
+        plan: result.multipartPlan!,
+        compositeReceipt: result.compositeReceipt!,
+        policyRef: result.brandMediaPolicy!,
+        receipt: {
+          sourceKind: "MESSAGE",
+          sourceId: "message",
+          shopId: "shop",
+          conversationId: "conversation",
+          inboundVersion: 1,
+          controlRevision: 2,
+          firstPair: { productId: "selected", variantId: null },
+        },
+      },
+      messageId: "message",
+      recoveryId: "recovery",
+      recipient: "447400123456",
+      sender: { providerAccountId: "account", providerPhoneNumberId: "phone" },
+      command: null,
+      now: new Date(),
+    });
+    expect(requireFrozenMultipart(frozen)).toEqual(frozen);
+  });
   it.each(["AI", "HUMAN"] as const)(
     "uses saved website-caption frame in %s composite without copying website into bitmap",
     async (source) => {

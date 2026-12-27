@@ -5,6 +5,7 @@ import {
 } from "@modainteract/moda-interact-shared/commerce";
 import {
   ConversationProductPairSchema,
+  resolveRecoveryReplyBasketPhoto,
   type ConversationVerifiedProducts,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import { validateRelease, manifestMatchesGrant, readGrant } from "./grants.js";
@@ -15,6 +16,7 @@ export async function readFallbackBasketProduct(
   lines: unknown,
   platform: ConversationVerifiedProducts["platform"],
   signal: AbortSignal,
+  shopDomain: string,
 ): Promise<ConversationVerifiedProducts | undefined> {
   if (!Array.isArray(lines)) return;
   const pairs = lines.flatMap((item: unknown) => {
@@ -55,17 +57,22 @@ export async function readFallbackBasketProduct(
         canonicalJson(listed[0]!.inputSchema) !== canonicalJson(descriptor.inputSchema))
       return;
 
-    for (const pair of pairs) {
-      signal.throwIfAborted();
-      const result = await client.call(capability.key, pair, signal);
-      if (result.status !== "OK") return;
-      const parsed = CommerceToolOutputs.commerce_get_product.safeParse(result.data);
-      if (!parsed.success) return;
-      const product = parsed.data.product;
-      if (product?.productId === pair.productId &&
-          product.variantId === pair.variantId && product.imageUrl?.startsWith("https://"))
-        return { shopId: turn.shopId, platform, products: [product] };
-    }
+    const found = await resolveRecoveryReplyBasketPhoto({
+      basket: pairs,
+      hasPresentedProducts: false,
+      shopId: turn.shopId,
+      shopDomain,
+      platform,
+      readProduct: async (pair) => {
+        if (signal.aborted) return undefined;
+        const result = await client.call(capability.key, pair, signal);
+        const parsed = CommerceToolOutputs.commerce_get_product.safeParse(
+          result.status === "OK" ? result.data : null,
+        );
+        return parsed.success ? parsed.data.product : null;
+      },
+    });
+    return found?.verifiedProducts;
   } finally {
     await client.close();
   }

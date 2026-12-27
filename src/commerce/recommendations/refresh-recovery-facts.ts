@@ -26,6 +26,9 @@ export type RecoveryVerificationContext = Pick<
 > & {
   recovery: {
     id: string;
+    lineItems?: unknown;
+    updatedAt?: Date;
+    outreachAttempts?: Parameters<typeof import("../recovery-reply-offers.js").confirmedRecoveryReplyOffers>[0];
     shop: { domain: string; brand?: { brandName: string | null } | null };
   };
   recommendationContext: RecommendationContext;

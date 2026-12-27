@@ -269,6 +269,68 @@ describe("current outreach offer revalidation", () => {
     expect(readFence).toHaveBeenCalledTimes(2);
   });
 
+  it.each([["10.00", "VALIDATED"], ["20.00", "NO_VERIFIED_OFFER"]])(
+    "checks the %s discount minimum against verified lines only",
+    async (minimumSubtotal, outcome) => {
+      if (proposed.kind !== "CHECKOUT_DISCOUNT") throw Error("Invalid fixture");
+      const proposal = InitialOutreachAgentResultSchema.parse({
+        ...proposed,
+        evaluation: {
+          kind: "ready",
+          schemaVersion: 1,
+          runId: "attempt-1",
+          shopId: "shop-1",
+          basketFingerprint: "a".repeat(64),
+          evaluatedAt: details.facts.observedAt,
+          currentMerchandiseSubtotal: { currency: "GBP", amountDecimal: "15.00" },
+          lines: [{
+            lineKey: "line-0001",
+            productId: "product-1",
+            variantId: "variant-1",
+            quantity: 1,
+            checkoutUnitPrice: "15.00",
+            comparison: "EQUAL",
+            currentProduct: {
+              productId: "product-1",
+              variantId: "variant-1",
+              title: "Boots",
+              url: "https://shop.example/products/boots",
+              available: true,
+              unitPrice: "15.00",
+              currency: "GBP",
+              productType: null,
+              vendor: null,
+              observedAt: details.facts.observedAt,
+            },
+          }],
+          basketVerification: {
+            verifiedProductCount: 1,
+            failedLines: [{ lineKey: "line-0002", reasonCode: "PRODUCT_NOT_FOUND" }],
+            verifiedImages: [],
+          },
+          offerDecision: {
+            kind: proposed.kind,
+            offerSet: proposed.offerSet,
+            members: proposed.members,
+            group: proposed.group,
+            discoveryIncomplete: false,
+          },
+          toolActivity: [],
+        },
+      });
+      const { service } = makeService({
+        toolResult: mcpSuccess({ details: {
+          ...details,
+          facts: { ...details.facts, minimumSubtotal, subtotalRequirementCurrency: "GBP" },
+        } }),
+      });
+      const result = await service.revalidateCurrentOutreachOffer({
+        ...input(proposal), allowCheckoutValidation: true,
+      });
+      expect(result.kind).toBe(outcome);
+    },
+  );
+
   it("rejects all proposed claims when F1 and F2 source digests differ", async () => {
     const { service, selector } = makeService({
       secondFence: {

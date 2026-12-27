@@ -30,6 +30,34 @@ export function exactCommonDecomposition(
           p.body === boundaries.body + boundaries.footer
       : p.body === body;
   }
+  const [first, ...rest] = parts;
+  if (
+    first?.role === "HEADER" &&
+    rest.at(-1)?.role === "ANSWER" &&
+    rest.at(-1)?.plan.body === boundaries.body + boundaries.footer
+  ) {
+    const products = rest.slice(0, -1);
+    const captionlessProducts = products.every(
+      ({ role, plan }) => role === "PRODUCT" && plan.body === "",
+    );
+    const legacyProductCaptions = products.every(
+      ({ role, plan }) => role === "PRODUCT" && plan.body === boundaries.footer,
+    );
+    if (first.plan.kind === "COMPOSITE_IMAGE")
+      return (
+        first.plan.image.provenance.product === null &&
+        hasCanonicalCompositeFooter(common) &&
+        first.plan.logicalBody === body &&
+        ((captionlessProducts && first.plan.body === "") ||
+          (legacyProductCaptions && first.plan.body === boundaries.footer))
+      );
+    if (
+      (captionlessProducts && first.plan.body === boundaries.header) ||
+      (legacyProductCaptions &&
+        first.plan.body === boundaries.header + boundaries.footer)
+    )
+      return true;
+  }
   if (
     parts[0]!.role === "HEADER" &&
     parts[0]!.plan.kind === "TEXT" &&

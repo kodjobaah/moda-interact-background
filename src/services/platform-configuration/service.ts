@@ -1,5 +1,9 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
+import {
+  DEFAULT_COMMERCE_RUNNER_LIMITS,
+  RECOVERY_REPLY_EXECUTION_KEY,
+} from "@modainteract/moda-interact-shared/commerce";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
 import {
   decryptCredential,
@@ -17,6 +21,7 @@ import {
   type KeyValues,
   SHOP_BRAND_PUBLIC_MEDIA_DEFAULTS,
   RECOVERY_EXECUTION_DEFAULTS,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 } from "./contracts.js";
 import type {
   ConfigurationRepository,
@@ -43,7 +48,9 @@ const policies = new Set<string>([
   "omini.moderation",
   "shopBrand.publicMedia",
   "commerce.recoveryExecution",
+  RECOVERY_REPLY_EXECUTION_KEY,
   DELIVERY_CONTINUITY_KEY,
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
 ]);
 
 function strictB64(input: unknown, length?: number): Uint8Array {
@@ -223,6 +230,12 @@ export function createBackgroundPlatformConfigurationService(input: {
         throw new PlatformConfigurationFailure("UNSEAL_FAILED", key);
       }
     }
+    if (key === RECOVERY_WHATSAPP_DELIVERY_KEY && record(plaintext)) {
+      plaintext = {
+        manageTemplates: input.environment !== "test",
+        ...plaintext,
+      };
+    }
     const result = decodeConfiguration(key, plaintext);
     // Historical rows remain decodable; runtime credentials use the deployment key map.
     if (key === "commerce.connectionKeys") {
@@ -299,6 +312,17 @@ export function createBackgroundPlatformConfigurationService(input: {
           });
           continue;
         }
+        if (!row && key === RECOVERY_WHATSAPP_DELIVERY_KEY) {
+          output[key] = Object.freeze({
+            key,
+            version: 0,
+            value: Object.freeze({
+              enabled: input.environment !== "test",
+              manageTemplates: input.environment !== "test",
+            }),
+          });
+          continue;
+        }
         if (!row && key === DELIVERY_CONTINUITY_KEY) {
           output[key] = Object.freeze({
             key,
@@ -309,6 +333,14 @@ export function createBackgroundPlatformConfigurationService(input: {
                 DELIVERY_CONTINUITY_DEFAULTS,
               ),
             ),
+          });
+          continue;
+        }
+        if (!row && key === RECOVERY_REPLY_EXECUTION_KEY) {
+          output[key] = Object.freeze({
+            key,
+            version: 0,
+            value: DEFAULT_COMMERCE_RUNNER_LIMITS,
           });
           continue;
         }
