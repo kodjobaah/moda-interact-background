@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import {
   buildRecoveryMultipartDeliveryPlan,
   digestRecoveryMultipartDeliveryPlan,
@@ -84,13 +84,14 @@ function frame(
 function source(common = frame()): FrozenMultipart {
   const plan = buildRecoveryMultipartDeliveryPlan({
     checkoutUrl: url,
+    checkoutFooter: "FINAL_PART",
     parts: [
       {
         role: "HEADER",
         plan: {
           schemaVersion: 1,
           kind: "TEXT",
-          body: common.boundaries.header + common.boundaries.footer,
+          body: common.boundaries.header,
         },
       },
       {
@@ -188,6 +189,7 @@ describe("ARCH075 published9 common layout v2 reader", () => {
     const common = original.recoveryShopHeader as CommonLayoutReceipt;
     const plan = buildRecoveryMultipartDeliveryPlan({
       checkoutUrl: url,
+      checkoutFooter: "FINAL_PART",
       parts: [
         original.plan.parts[0]!,
         {
@@ -269,12 +271,10 @@ describe("ARCH075 published9 common layout v2 reader", () => {
   });
 });
 
-describe("consolidated readers independent of rollout writer", () => {
-  afterEach(() => vi.unstubAllEnvs());
-  it.each(["false", "true"])(
-    "preserves legacy frozen bytes and reads complete new main with gate %s",
-    (flag) => {
-      vi.stubEnv("RECOVERY_BRANDED_MAIN_REPLY_ENABLED", flag);
+describe("single-part recovery reply", () => {
+  it(
+    "accepts the complete reply and rejects changes to its canonical body",
+    () => {
       const old = source(),
         common = old.recoveryShopHeader as CommonLayoutReceipt;
       expect(

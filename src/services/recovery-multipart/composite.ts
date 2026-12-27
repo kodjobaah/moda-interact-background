@@ -1,5 +1,4 @@
 import { readRecoveryImageTimeoutMs } from "../platform-configuration/delivery-timeouts.js";
-import { buildVerifiedProductFallback } from "./product-fallback.js";
 import {
   createLogger,
   type StructuredLogger,
@@ -43,7 +42,6 @@ import { digest } from "../conversation-wrappers/projection.js";
 import { commonLayoutBody, type CommonLayoutReceipt } from "./common-layout.js";
 import type { BrandPreparationReceipt } from "../conversation-delivery-plan.js";
 import type { SqlTransaction } from "../recovery-conversation/recovery-conversation.sql.js";
-import type { CommercePresentationInput } from "../conversation-wrappers/contracts.js";
 
 /** Host-owned immutable source/output attestation, separate from stored plan provenance. */
 const Receipt = z.strictObject({
@@ -76,8 +74,6 @@ type SourceProof = Pick<
   CompositeReceipt,
   "logo" | "product" | "verifiedProducts" | "factsSha256"
 >;
-export const compositeReplyEnabled = () =>
-  process.env.RECOVERY_COMPOSITE_REPLY_ENABLED === "true";
 export function readCompositeReceipt(raw: unknown): CompositeReceipt | null {
   const p = Receipt.safeParse(raw);
   return p.success ? p.data : null;
@@ -233,11 +229,9 @@ export async function prepareCompositeReply(
     common: CommonLayoutReceipt;
     conversationId?: string;
     messageIdentity?: string;
-    presentedPairs: { productId: string; variantId: string | null }[];
-    presentation?: Pick<CommercePresentationInput, "verifiedProducts">;
-    bodyParts?: Parameters<
+    bodyParts: NonNullable<Parameters<
       typeof buildRecoveryCompositeMultipartDeliveryPlanV2
-    >[0]["bodyParts"];
+    >[0]["bodyParts"]>;
     deadlineAt: number;
     signal?: AbortSignal | undefined;
   },
@@ -249,18 +243,13 @@ export async function prepareCompositeReply(
       receipt: CompositeReceipt;
       policy: BrandMediaPolicyRef;
     }
-  | { kind: "PRODUCT_FALLBACK"; plan: RecoveryCompositeMultipartDeliveryPlanV2 }
   | null
 > {
   const now = deps.now ?? Date.now,
     start = now();
   const logger = deps.logger ?? mediaLogger;
-  const productRequested =
-    !!input.presentation && input.presentedPairs.length > 0;
-  let fallback: RecoveryCompositeMultipartDeliveryPlanV2 | null = null;
   let omissionLogged = false;
   const omit = (stage: string, reason: string) => {
-    const useProduct = fallback !== null && !input.signal?.aborted;
     if (!omissionLogged)
       logger.info("recovery.conversation.composite_omitted", {
         shopId: input.common.shopId,
@@ -268,17 +257,13 @@ export async function prepareCompositeReply(
         messageIdentity: input.messageIdentity,
         stage,
         reason,
-        productRequested,
-        fallback: useProduct ? "PRODUCT_IMAGE" : "TEXT",
         durationMs:
           Number.isFinite(start) && Number.isFinite(now())
             ? Math.max(0, now() - start)
             : 0,
       });
     omissionLogged = true;
-    return useProduct
-      ? { kind: "PRODUCT_FALLBACK" as const, plan: fallback! }
-      : null;
+    return null;
   };
   if (
     !hasCanonicalCompositeFooter(input.common) ||
@@ -294,12 +279,6 @@ export async function prepareCompositeReply(
   const mediaBudget = { maxBudgetMs };
   if (!Number.isFinite(budget) || budget <= 0 || input.signal?.aborted)
     return omit("BUDGET", "MEDIA_DEADLINE");
-  const caption = input.bodyParts
-    ? ""
-    : input.common.boundaries.body + input.common.boundaries.footer;
-  const captionFits = Array.from(caption).length <= 1024;
-  if (!captionFits && !productRequested)
-    return omit("PLAN", "CAPTION_TOO_LONG");
   const signal = input.signal
     ? AbortSignal.any([input.signal, AbortSignal.timeout(budget)])
     : AbortSignal.timeout(budget);
@@ -309,42 +288,6 @@ export async function prepareCompositeReply(
     if (!selected) return omit(stage, "COMPOSITE_PROFILE_UNAVAILABLE");
     if (signal.aborted || now() >= deadlineAt)
       return omit(stage, "MEDIA_DEADLINE");
-    // Product verification is independent of optional merchant branding. Retain
-    // the one prepared product plan before attempting the composite. Neither
-    // a missing logo nor a later render failure may start a second media budget.
-    stage = "PRODUCT";
-    const product = productRequested
-      ? await (deps.product ?? prepareConversationDelivery)({
-          body: input.common.boundaries.footer,
-          binding: {
-            variable: "response.productImage",
-            placement: "BEFORE_BODY",
-            optional: true,
-          },
-          shopId: input.common.shopId,
-          displayedPairs: input.presentedPairs,
-          verifiedProducts: input.presentation?.verifiedProducts,
-          deadlineAt: deadlineAt + 1_000,
-          signal,
-        })
-      : null;
-    if (signal.aborted || now() >= deadlineAt)
-      return omit(stage, "MEDIA_DEADLINE");
-    if (productRequested) {
-      if (product?.plan.kind !== "IMAGE")
-        return omit(
-          product?.mediaStage ?? stage,
-          product?.mediaOmission ?? "PRODUCT_IMAGE_UNAVAILABLE",
-        );
-      fallback = buildVerifiedProductFallback({
-        common: input.common,
-        productPlan: product.plan,
-        presentedPairs: input.presentedPairs,
-        verifiedProducts: input.presentation?.verifiedProducts,
-      });
-      if (!fallback) return omit(stage, "PRODUCT_IMAGE_IDENTITY_MISMATCH");
-    }
-    if (!captionFits) return omit("PLAN", "CAPTION_TOO_LONG");
     stage = "LOGO";
     const resolved = await (deps.logoResolver ?? resolveConversationLogo)(
       input.common.shopId,
@@ -354,24 +297,13 @@ export async function prepareCompositeReply(
       return omit(stage, "MEDIA_DEADLINE");
     if (!resolved || !policy) return omit(stage, "BRAND_LOGO_UNAVAILABLE");
     stage = "SOURCE";
-    const proof =
-      product?.plan.kind === "IMAGE"
-        ? (input.presentation!.verifiedProducts ?? null)
-        : null;
     const sources: SourceProof = {
       logo: resolved.image,
-      product: product?.plan.kind === "IMAGE" ? product.plan.image : null,
-      verifiedProducts: proof,
-      factsSha256: digest(canonicalJson(proof)),
+      product: null,
+      verifiedProducts: null,
+      factsSha256: digest(canonicalJson(null)),
     };
-    if (
-      !trustedSources(
-        sources,
-        input.common,
-        policy,
-        input.presentedPairs[0] ?? null,
-      )
-    )
+    if (!trustedSources(sources, input.common, policy, null))
       return omit(stage, "SOURCE_IDENTITY_INVALID");
     stage = "RENDER_IDENTITY";
     const identity = getRecoveryCompositeRuntimeIdentityV2({
@@ -404,9 +336,7 @@ export async function prepareCompositeReply(
       profileSha256: selected.profileSha256,
       provenance,
       logo: sources.logo,
-      product: sources.product
-        ? { image: sources.product, platform: proof!.platform }
-        : null,
+      product: null,
       publicOrigin: settings.publicOrigin,
       bucketName: settings.bucketName,
       r2: loadShopBrandR2Credentials(credentials),
@@ -422,7 +352,7 @@ export async function prepareCompositeReply(
       schemaVersion: 2,
       ...sources,
       displayName: provenance.displayName,
-      ...(input.bodyParts ? { captionlessHeader: true as const } : {}),
+      captionlessHeader: true,
       templateReferenceHash: digest(canonicalJson(input.common.commonRef)),
       fontResourceSha256: identity.fontResourceSha256,
       runtimeSha256: identity.runtimeSha256,
@@ -439,7 +369,7 @@ export async function prepareCompositeReply(
       receipt,
       input.common,
       policy,
-      input.presentedPairs[0] ?? null,
+      null,
     );
     if (!finalTrusted) return omit(stage, "COMPOSITE_PROVENANCE_INVALID");
     const plan = buildRecoveryCompositeImagePlanV2(
@@ -452,7 +382,7 @@ export async function prepareCompositeReply(
         {
           plan,
           trusted: finalTrusted,
-          ...(input.bodyParts ? { bodyParts: input.bodyParts } : {}),
+          bodyParts: input.bodyParts,
         },
         digest,
       ),

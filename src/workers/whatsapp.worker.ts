@@ -3,8 +3,6 @@ import {
   AiFailureFallbackService,
   withGenerationBudget,
 } from "../services/ai-failure-fallback.js";
-import { brandedMainReplyEnabled } from "../services/recovery-multipart/composition.js";
-import { compositeReplyEnabled } from "../services/recovery-multipart/composite.js";
 import {
   bindMultipartQueue,
   recoveryMultipartEngine,
@@ -228,8 +226,6 @@ export function createWhatsappWorker() {
   logger.info("whatsapp.worker.started", {
     queueName: "whatsapp-events",
     concurrency: worker.concurrency,
-    recoveryBrandedMainReplyEnabled: brandedMainReplyEnabled(),
-    recoveryCompositeReplyEnabled: compositeReplyEnabled(),
   });
   return worker;
 }

@@ -260,7 +260,7 @@ export function readFrozenMultipart(raw: unknown): FrozenMultipart | null {
     )
       return null;
   }
-  // Validate the exact canonical boundaries for both existing and ordered replies.
+  // Validate the exact canonical boundaries of the published reply.
   if (header.schemaVersion === 2) {
     if (!exactCommonDecomposition(plan, header)) return null;
   } else {
