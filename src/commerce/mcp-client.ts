@@ -403,7 +403,7 @@ export class CommerceMcpClient {
     return profile;
   }
   private requestTimeoutMs?: Promise<number>;
-  private timeoutMs() {
+  getRequestTimeoutMs() {
     return (this.requestTimeoutMs ??= readDeliveryTimeout(
       "commerceMcpRequestTimeoutMs",
     ));
@@ -424,7 +424,7 @@ export class CommerceMcpClient {
     private grant?: CommerceConversationGrant,
   ) {}
   private async options(signal = this.signal) {
-    return { signal, timeout: await this.timeoutMs() };
+    return { signal, timeout: await this.getRequestTimeoutMs() };
   }
   /** The SDK may wrap an HTTP error. Retain only the safe transport observation. */
   private async sdkOperation<T>(
@@ -541,7 +541,7 @@ export class CommerceMcpClient {
             redirect: "error",
             signal: AbortSignal.any([
               this.signal,
-              AbortSignal.timeout(await this.timeoutMs()),
+              AbortSignal.timeout(await this.getRequestTimeoutMs()),
               ...(init?.signal ? [init.signal] : []),
             ]),
           });

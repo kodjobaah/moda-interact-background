@@ -750,6 +750,7 @@ async function execute(
       budgets: {
         deadlineMs: Math.max(1, generationDeadlineAt - Date.now()),
         outputTokens: budget.outputTokens,
+        toolExecutionTimeoutMs: await client.getRequestTimeoutMs(),
         modelSteps: replyLimits.modelSteps - replyLanguage.modelStepsUsed,
         remoteCalls: planCommerceVerificationBudget(replyLimits.remoteCalls)
           .discoveryCalls,
