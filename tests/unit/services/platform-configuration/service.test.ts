@@ -319,6 +319,24 @@ describe("ARCH-043 Background typed configuration read boundary", () => {
     expect((await current.service.read(key)).value).toEqual(policy);
   });
 
+  it("reads the current Admin policy without the legacy fields", async () => {
+    const key = "commerce.recoveryExecution";
+    const { initialOutreachToolCalls, offerAiTimeoutMs, ...defaults } =
+      RECOVERY_EXECUTION_DEFAULTS;
+    const policy = {
+      ...defaults,
+      studioPreviewModelSteps: 30,
+      studioPreviewRemoteCalls: 40,
+      initialOutreachMaxToolCalls: 200,
+    };
+    const current = setup([row(key, policy)]);
+    expect((await current.service.read(key)).value).toEqual({
+      ...policy,
+      initialOutreachToolCalls,
+      offerAiTimeoutMs,
+    });
+  });
+
   it("uses delivery continuity defaults only for an absent row and observes new revisions", async () => {
     const context = setup([]);
     expect(await context.service.read(DELIVERY_CONTINUITY_KEY)).toEqual({

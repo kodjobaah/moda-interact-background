@@ -439,12 +439,18 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
     }
     case "commerce.recoveryExecution": {
       const defaults = RECOVERY_EXECUTION_DEFAULTS;
-      const ceilingField = "initialOutreachMaxToolCalls";
+      // The ceiling was added after the original policy. Admin now omits
+      // the legacy tool budget and offer AI timeout from newly saved rows.
+      const optionalFields = [
+        "initialOutreachMaxToolCalls",
+        "initialOutreachToolCalls",
+        "offerAiTimeoutMs",
+      ];
       const row = objectFor(
         key,
         raw,
-        Object.keys(defaults).filter((field) => field !== ceilingField),
-        [ceilingField],
+        Object.keys(defaults).filter((field) => !optionalFields.includes(field)),
+        optionalFields,
       );
       const bounds: Record<
         keyof RecoveryExecutionPolicy,
@@ -479,10 +485,7 @@ export function decodeConfiguration<K extends BackgroundReadableKey>(
         defaults,
       ) as (keyof RecoveryExecutionPolicy)[]) {
         const [min, max] = bounds[field];
-        const value =
-          field === ceilingField && !Object.hasOwn(row, field)
-            ? defaults[field]
-            : row[field];
+        const value = Object.hasOwn(row, field) ? row[field] : defaults[field];
         values[field] = integer(key, value, min, max);
       }
       return values as KeyValues[K];
