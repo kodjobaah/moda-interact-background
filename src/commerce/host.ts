@@ -580,6 +580,7 @@ async function execute(
         recommendationContext,
         recommendationObservations,
         logger,
+        shopDomain: recovery.shop.domain,
         evidence,
         extractEvidence,
         assertCurrent,

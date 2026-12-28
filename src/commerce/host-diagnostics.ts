@@ -147,6 +147,10 @@ const explanations = {
     message: "The MCP SDK failed to list tools.",
     action: "Inspect the Commerce tools/list handler and transport.",
   },
+  MCP_TOOL_BINDINGS_UNAVAILABLE: {
+    message: "The MCP tool list did not match the conversation's published grant.",
+    action: "Compare advertised capability keys and schemas with the pinned grant.",
+  },
   MCP_TOOL_LIST_PAGINATED: {
     message: "The MCP tool list unexpectedly included a pagination cursor.",
     action: "Return the complete bounded tool catalogue in one response.",

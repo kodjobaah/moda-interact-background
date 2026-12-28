@@ -123,6 +123,21 @@ export function mcpReplyFallbackMode(
   if (mcpAvailabilityCode(error)) return "saved-text";
   const diagnostic = error.diagnostic;
   if (
+    (diagnostic?.stage === "mcp.tool_list" &&
+      [
+        "MCP_TOOL_BINDINGS_UNAVAILABLE",
+        "MCP_TOOL_DESCRIPTOR_INVALID",
+        "MCP_TOOL_LIST_PAGINATED",
+        "MCP_TOOL_LIST_TOO_LARGE",
+      ].includes(diagnostic.reasonCode)) ||
+    (diagnostic?.stage === "mcp.tool_result" &&
+      [
+        "MCP_TOOL_ERROR_FLAG_MISMATCH",
+        "MCP_TOOL_RESULT_SCHEMA_INVALID",
+      ].includes(diagnostic.reasonCode))
+  )
+    return "saved-text";
+  if (
     (diagnostic?.stage === "mcp.authorization" && error.code === "DENIED") ||
     diagnostic?.reasonCode === "HOST_MANIFEST_GRANT_MISMATCH"
   )

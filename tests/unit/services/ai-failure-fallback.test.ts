@@ -629,6 +629,33 @@ describe("actual processor generation recovery path", () => {
     ],
     [
       new CommerceHostError(
+        "UNAVAILABLE",
+        false,
+        hostDiagnostic("mcp.tool_list", "MCP_TOOL_BINDINGS_UNAVAILABLE"),
+      ),
+      "saved-text",
+      /Saved board/,
+    ],
+    [
+      new CommerceHostError(
+        "INVALID_INPUT",
+        false,
+        hostDiagnostic("mcp.tool_list", "MCP_TOOL_DESCRIPTOR_INVALID"),
+      ),
+      "saved-text",
+      /Saved board/,
+    ],
+    [
+      new CommerceHostError(
+        "INVALID_INPUT",
+        false,
+        hostDiagnostic("mcp.tool_result", "MCP_TOOL_ERROR_FLAG_MISMATCH"),
+      ),
+      "saved-text",
+      /Saved board/,
+    ],
+    [
+      new CommerceHostError(
         "DENIED",
         false,
         hostDiagnostic("mcp.authorization", "MCP_HTTP_FORBIDDEN"),

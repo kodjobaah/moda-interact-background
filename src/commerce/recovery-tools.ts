@@ -2,8 +2,9 @@ import {
   canonicalJson,
   CommerceToolOutputs,
   isBuiltInTool,
-  isTrustedCommerceBuiltInDescriptor,
   isTrustedCommerceBuiltInGrant,
+  mcpToolCandidatesFromGrant,
+  resolveMcpToolBindings,
   type CommerceConversationGrant,
   type CommerceManifest,
   type CommerceToolResult,
@@ -33,6 +34,7 @@ export function createRecoveryTools({
   recommendationContext,
   recommendationObservations,
   logger,
+  shopDomain,
   evidence,
   extractEvidence,
   assertCurrent,
@@ -48,7 +50,8 @@ export function createRecoveryTools({
   db: typeof prisma;
   recommendationContext: RecommendationContext;
   recommendationObservations: TurnRecommendationObservations;
-  logger: Pick<StructuredLogger, "info">;
+  logger: Pick<StructuredLogger, "info" | "warn">;
+  shopDomain: string;
   evidence: TurnEvidenceRegistry;
   extractEvidence: EvidenceExtractor;
   assertCurrent: () => Promise<unknown>;
@@ -66,108 +69,50 @@ export function createRecoveryTools({
     ).values(),
   ];
   const descriptors = [...publishedDescriptors, ...manifest.builtInTools];
-  // Recovery MCP calls use capability keys; the runner and grant use tool names.
-  const advertisedDescriptors = new Map<string, (typeof descriptors)[number]>([
-    ...manifest.capabilities.map(
-      ({ key, toolDescriptor }) => [key, toolDescriptor] as const,
-    ),
-    ...manifest.builtInTools.map((tool) => [tool.name, tool] as const),
-  ]);
-  const invocationByToolName = new Map<string, string>();
-  for (const [name, descriptor] of advertisedDescriptors) {
-    if (!invocationByToolName.has(descriptor.name)) {
-      invocationByToolName.set(descriptor.name, name);
-    }
-  }
+  const candidates = mcpToolCandidatesFromGrant(manifest, grant);
   const available = async (requestSignal = signal) => {
     await assertCurrent();
     const listed = await observeMcp(() => client.tools(requestSignal));
-    for (const entry of listed) {
-      const descriptor = advertisedDescriptors.get(entry.name);
-      if (!descriptor)
-        throw retain(
-          new CommerceHostError(
-            "DENIED",
-            false,
-            hostDiagnostic("host.authorization", "HOST_TOOL_NOT_GRANTED"),
-          ),
-        );
-      const builtin = "kind" in descriptor ? descriptor : undefined;
-      const expectedGrant = builtin
-        ? grant.grantedTools.find(
-            (candidate) =>
-              isBuiltInTool(candidate) &&
-              candidate.toolName === builtin.name &&
-              candidate.definitionVersion === builtin.definitionVersion &&
-              isTrustedCommerceBuiltInGrant(candidate),
-          )
-        : grant.grantedTools.find(
-            (candidate) =>
-              !isBuiltInTool(candidate) &&
-              "toolId" in descriptor &&
-              candidate.toolId === descriptor.toolId &&
-              candidate.toolRevisionId === descriptor.toolRevisionId &&
-              candidate.toolName === descriptor.name &&
-              candidate.definitionVersion === descriptor.definitionVersion &&
-              candidate.capabilityKeys.includes(entry.name),
-          );
-      if (!expectedGrant)
-        throw retain(
-          new CommerceHostError(
-            "DENIED",
-            false,
-            hostDiagnostic("host.authorization", "HOST_TOOL_GRANT_MISMATCH"),
-          ),
-        );
-      if (builtin && !isTrustedCommerceBuiltInDescriptor(builtin))
-        throw retain(
-          new CommerceHostError(
-            "INCOMPATIBLE_VERSION",
-            false,
-            hostDiagnostic(
-              "host.authorization",
-              "HOST_TOOL_DESCRIPTOR_CHANGED",
-            ),
-          ),
-        );
-      // Published capability descriptions can differ from tool descriptions.
-      // Only the pinned descriptor's description is used by the model.
-      if (
-        canonicalJson(entry.inputSchema) !==
-          canonicalJson(descriptor.inputSchema) ||
-        (builtin && entry.description !== descriptor.description)
-      )
-        throw retain(
-          new CommerceHostError(
-            "DENIED",
-            false,
-            hostDiagnostic(
-              "host.authorization",
-              "HOST_TOOL_DESCRIPTOR_CHANGED",
-            ),
-          ),
-        );
+    const advertised = listed.map(({ name, description, inputSchema }) => ({
+      name,
+      inputSchema,
+      ...(description === undefined ? {} : { description }),
+    }));
+    const { bindings, rejected } = resolveMcpToolBindings(candidates, advertised);
+    const advertisedNames = new Set(advertised.map(({ name }) => name));
+    const missing = candidates
+      .map(({ key }) => key)
+      .filter((key) => !advertisedNames.has(key));
+    if (rejected.length || missing.length) {
+      try {
+        logger.warn("commerce.mcp.tool.discovery.rejected", {
+          shopId: grant.shopId,
+          shopDomain,
+          conversationId: grant.conversationId,
+          inboundVersion: recommendationContext.turn.inboundVersion,
+          releaseId: grant.releaseId,
+          stage: "TOOLS_LIST",
+          rejected,
+          missing,
+        });
+      } catch {
+        /* Diagnostics must not change the fallback decision. */
+      }
+      // A changed catalogue carries no authority to invoke a tool. The
+      // recovery worker can still create a reply from its saved basket.
+      throw retain(
+        new CommerceHostError(
+          "UNAVAILABLE",
+          false,
+          hostDiagnostic("mcp.tool_list", "MCP_TOOL_BINDINGS_UNAVAILABLE"),
+        ),
+      );
     }
-    if (new Set(listed.map((t) => t.name)).size !== listed.length)
-      throw retain(
-        new CommerceHostError(
-          "INVALID_INPUT",
-          false,
-          hostDiagnostic("mcp.tool_list", "HOST_TOOL_LIST_DUPLICATE"),
-        ),
-      );
-    if (
-      listed.length !==
-      manifest.capabilities.length + manifest.builtInTools.length
-    )
-      throw retain(
-        new CommerceHostError(
-          "DENIED",
-          false,
-          hostDiagnostic("host.authorization", "HOST_TOOL_LIST_UNAUTHORIZED"),
-        ),
-      );
-    const invocations = new Map(invocationByToolName);
+    const invocations = new Map(
+      Array.from(bindings.values(), ({ descriptor, invocationName }) =>
+        [descriptor.name, invocationName] as const,
+      ),
+    );
     const names = new Set(invocations.keys());
     if (
       recommendationContext.policy.mode === "NONE" ||
@@ -298,9 +243,13 @@ export function createRecoveryTools({
             toolSignal.throwIfAborted();
             try {
               logger.info("commerce.turn.tool.unavailable", {
+              shopId: grant.shopId,
+              shopDomain,
                 conversationId: recommendationContext.turn.conversationId,
                 inboundVersion: recommendationContext.turn.inboundVersion,
                 toolName: descriptor.name,
+              capabilityKey: invocation,
+              code,
                 reasonCode: (error as CommerceHostError).diagnostic?.reasonCode,
               });
             } catch {
@@ -314,6 +263,23 @@ export function createRecoveryTools({
             } as const;
           }
         });
+        if (result.status === "ERROR") {
+          try {
+            logger.warn("commerce.turn.tool.failed", {
+              shopId: grant.shopId,
+              shopDomain,
+              conversationId: recommendationContext.turn.conversationId,
+              inboundVersion: recommendationContext.turn.inboundVersion,
+              toolName: descriptor.name,
+              capabilityKey: invocation,
+              stage: "TOOL_RESULT",
+              code: result.code,
+              retryable: result.retryable,
+            });
+          } catch {
+            /* Diagnostics must not affect tool execution. */
+          }
+        }
         if (isDiscount)
           await refreshRecommendationPolicy({
             context: recommendationContext,
@@ -406,6 +372,7 @@ export function createRecoveryTools({
           try {
             logger.info("commerce.merchant_knowledge.lookup_result", {
               shopId: recommendationContext.shopId,
+            shopDomain,
               conversationId,
               inboundVersion,
               releaseId: recommendationContext.releaseId,
