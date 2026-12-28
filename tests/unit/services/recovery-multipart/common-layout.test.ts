@@ -144,6 +144,22 @@ describe("ARCH075 published9 common layout v2 reader", () => {
     expect(requireFrozenMultipart(source(common))).toEqual(source(common));
     expect(commonLayoutBody(common)).not.toContain("──────────");
   });
+  it("validates a reply that consists of the trusted checkout link", () => {
+    const common = frame();
+    const boundaries = renderCommonLayoutBoundaries(
+      common.commonRef,
+      common.variables,
+      url,
+      common.shopId,
+      "conversation",
+      { acceptExactAiEnvelope: true },
+    );
+    expect(boundaries).toEqual({ ...common.boundaries, body: "" });
+    if (!boundaries) throw new Error("Missing checkout reply boundaries");
+    const linkOnly = { ...common, boundaries };
+    expect(readCommonLayoutReceipt(linkOnly)).toEqual(linkOnly);
+    expect(commonLayoutBody(linkOnly).split(url)).toHaveLength(2);
+  });
   it("uses explicit saved-domain hostname when name is absent/unsafe and rejects unsafe website", () => {
     expect(
       commonLayoutVariables("shop", "store.example", null, url)?.["shop.name"],

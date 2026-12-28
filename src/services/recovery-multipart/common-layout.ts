@@ -2,9 +2,8 @@ import { failedChecks } from "../recovery-template-integration/final-check-diagn
 import { readRecoveryCommonReference } from "./common-layout-policy.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
-  renderPreparedWrapper,
+  renderPublishedRecoveryReplyBoundaries,
   type CommonRecoveryLayoutReference,
-  type VerifiedWrapperContext,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import {
   digest,
@@ -78,60 +77,15 @@ export function renderCommonLayoutBoundaries(
     onRefusal?: (stage: string, reason: string) => void;
   },
 ): CommonLayoutReceipt["boundaries"] | null {
-  if (readRecoveryCommonReference(reference).kind !== "ok") return null;
-  const context: VerifiedWrapperContext = {
+  return renderPublishedRecoveryReplyBoundaries({
+    reference,
+    variables,
+    body,
     conversationId,
     shopId,
-    conversationLanguageTag: reference.languageTag,
-    merchantLanguageTag: null,
-    checkoutAvailable: true,
-    variables,
-  };
-  const material = canonicalJson([reference.prepared, variables, body]);
-  let marker: string | null = null;
-  for (let i = 0; i < 4; i++) {
-    const candidate = `__MODA_COMMON_BODY_${digest(`${material}:${i}`)}__`;
-    if (!material.includes(candidate)) {
-      marker = candidate;
-      break;
-    }
-  }
-  if (!marker) return null;
-  const probe = renderPreparedWrapper({
-    prepared: reference.prepared,
-    context,
-    responseBody: marker,
+    digest,
+    ...options,
   });
-  if (probe.kind !== "rendered") {
-    options?.onRefusal?.("WRAPPER_PROBE", probe.reason);
-    return null;
-  }
-  const at = probe.body.indexOf(marker);
-  if (at < 0 || probe.body.lastIndexOf(marker) !== at) return null;
-  const header = probe.body.slice(0, at),
-    footer = probe.body.slice(at + marker.length);
-  const actual = renderPreparedWrapper({
-    prepared: reference.prepared,
-    context,
-    responseBody: body,
-  });
-  if (actual.kind !== "rendered") {
-    if (options?.acceptExactAiEnvelope && actual.reason === "ALREADY_WRAPPED") {
-      const answer = body.slice(header.length, body.length - footer.length);
-      const verified = renderPreparedWrapper({
-        prepared: reference.prepared,
-        context,
-        responseBody: answer,
-      });
-      if (verified.kind === "rendered" && verified.body === body)
-        return { header, body: answer, footer };
-    }
-    options?.onRefusal?.("WRAPPER_BODY", actual.reason);
-    return null;
-  }
-  return actual.body === header + body + footer
-    ? { header, body, footer }
-    : null;
 }
 export function readCommonLayoutReceipt(
   raw: unknown,
@@ -182,16 +136,17 @@ export function readCommonLayoutReceipt(
         typeof boundaries[k] === "string" &&
         String(boundaries[k]).length <= 4096,
     ) ||
-    typeof boundaries.body !== "string" ||
-    !boundaries.body.trim()
+    typeof boundaries.body !== "string"
   )
     return null;
+  const linkOnly = boundaries.body === "";
   const rendered = renderCommonLayoutBoundaries(
     ref.reference,
     normalized,
-    boundaries.body,
+    linkOnly ? normalized["checkout.url"] : boundaries.body,
     raw.shopId,
     conversationId,
+    { acceptExactAiEnvelope: linkOnly },
   );
   if (
     !rendered ||
