@@ -21,7 +21,6 @@ import { readRecoveryReplyExecutionLimits } from "../services/platform-configura
 import { composeRecoveryResponse } from "./recovery-response.js";
 import { recoveryReplyOfferAttempts } from "./recovery-reply-offers.js";
 import { DETECTION_CONFIDENCE_THRESHOLD } from "../services/conversation-language.service.js";
-import { namedCatalogueRequest } from "./named-catalogue-request.js";
 import { recoveryReplyFallbackLocale } from "../services/recovery-template-integration/customer-outreach-locale.js";
 import {
   createLogger,
@@ -593,7 +592,6 @@ async function execute(
       });
     await available();
     const latestCustomerMessage = currentCustomerMessages.at(-1)?.content ?? "";
-    const namedRequest = namedCatalogueRequest(latestCustomerMessage);
     const cheaperAlternatives =
       /\b(?:find|show|recommend|suggest)\b[^.!?]{0,160}\b(?:cheaper|cost less|lower[- ]priced)\b/iu.test(
         latestCustomerMessage,
@@ -617,6 +615,7 @@ async function execute(
       maxOutputTokens: budget.outputTokens,
       remainingMs: generationDeadlineAt - Date.now(),
       signal,
+      classifyRecoveryObjective: true,
     });
     if (replyLanguage.modelStepsUsed) await assertCurrent();
     const fallbackLanguageTag = replyLanguage.language.tag ?? establishedLanguageTag;
@@ -630,6 +629,7 @@ async function execute(
         languageTag: language.tag,
         languageSource: language.source,
         detectedLanguageConfidence: replyLanguage.detection?.confidence ?? null,
+        objective: replyLanguage.objective?.kind ?? "UNCLASSIFIED",
       });
     const modelBridgeIdentifiers = {
       shopId: context.shopId,
@@ -691,6 +691,10 @@ async function execute(
       turn,
       productContext,
       platform: recommendationContext.provider,
+      recoveryReply: {
+        objective: replyLanguage.objective ?? null,
+        completedCheckout: recovery.status === "COMPLETED",
+      },
       grant,
       manifest,
       signal,
@@ -701,11 +705,6 @@ async function execute(
           : replyLanguage.locked
             ? resolvedShopperLanguageInstruction(fallbackLanguageTag)
           : `Use ${fallbackLanguageTag} for this reply. If the latest customer message clearly establishes a language and detection confidence is above ${DETECTION_CONFIDENCE_THRESHOLD * 100}%, use that language and report the detection. Otherwise keep ${fallbackLanguageTag} and leave both detection fields null.`,
-        ...(namedRequest
-          ? [
-              "The latest customer turn names a catalogue item. Search for that specific item in this turn. Select only matching results from that search. If no match can be verified, refer to the store without proposing a previous product or a substitute.",
-            ]
-          : []),
         "When asked about stock for other options, distinguish verified variant availability from option names alone. For cheaper alternatives, verify currency and price against the selected item and include the verified product-page URL when available.",
         "Only include shipping selections or a shipping disposition when the latest request asks about shipping and the current shipping tool result supports the selection. Use product details for stock questions and select current exact variants, including the customer-selected variant when verified.",
         ...finalizationInstructions,
@@ -733,6 +732,12 @@ async function execute(
         },
         conversationType: current.type,
         resolvedConversationLanguage: language.tag,
+        ...(replyLanguage.objective?.productQuery
+          ? { catalogueRequest: {
+              subject: replyLanguage.objective.productSubject,
+              query: replyLanguage.objective.productQuery,
+            } }
+          : {}),
         verifiedStoreDomain: recovery.shop.domain,
         commerceProvider: recommendationContext.provider,
         recoveryOfferMode: recommendationContext.policy.mode,
@@ -853,7 +858,6 @@ async function execute(
       shopperLanguageDetection: replyLanguage.detection,
       explicitReply,
       currentLanguageTag: language.tag,
-      namedRequest,
       cheaperAlternatives,
       currentDiscoveryAttempted,
       unsupportedShippingOmitted,

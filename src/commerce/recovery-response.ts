@@ -39,7 +39,6 @@ import {
   type RecoveryIdentityDecisionReceipt,
 } from "./identity-terminal-presentation.js";
 import { CommerceHostError } from "./mcp-client.js";
-import { namedCatalogueMatches } from "./named-catalogue-request.js";
 import {
   prepareProductFactsPresentation,
   PresentationVerificationError,
@@ -65,7 +64,6 @@ export async function composeRecoveryResponse({
   shopperLanguageDetection,
   explicitReply,
   currentLanguageTag,
-  namedRequest,
   cheaperAlternatives,
   currentDiscoveryAttempted,
   unsupportedShippingOmitted,
@@ -88,7 +86,6 @@ export async function composeRecoveryResponse({
   shopperLanguageDetection: { languageTag: string; confidence: number } | undefined;
   explicitReply: boolean;
   currentLanguageTag: string;
-  namedRequest: string | null;
   cheaperAlternatives: boolean;
   currentDiscoveryAttempted: boolean;
   unsupportedShippingOmitted: boolean;
@@ -111,6 +108,7 @@ export async function composeRecoveryResponse({
     observeMcp,
   } = verification;
   let envelope = result.result;
+  const controlledReply = result.recoveryAuthority?.controlledReply === true;
   if (containsInternalReplyContent(envelope.replyText)) {
     throw new CommerceHostError(
       "INVALID_FINAL",
@@ -230,44 +228,8 @@ export async function composeRecoveryResponse({
   const imageProducts: NonNullable<
     ReturnType<typeof CommerceToolOutputs.commerce_get_product.parse>["product"]
   >[] = [];
-  if (namedRequest && envelope.answerKind === "ANSWER") {
-    const matches = namedCatalogueMatches(
-      namedRequest,
-      recommendationObservations,
-    );
-    const keys = new Set(
-      matches.map((product) =>
-        JSON.stringify([product.productId, product.variantId]),
-      ),
-    );
-    const selections = [
-      envelope.details.productRecommendations,
-      envelope.details.productDetailSelections,
-      envelope.details.productOptionSelections,
-    ].flatMap((items) => (Array.isArray(items) ? items : []));
-    if (
-      selections.length === 0 ||
-      selections.some(
-        (product) =>
-          !keys.has(JSON.stringify([product?.productId, product?.variantId])),
-      )
-    ) {
-      logger.info("commerce.response.named_search_unverified", {
-        shopId: turn.shopId,
-        recoveryId: recovery.id,
-        conversationId: turn.conversationId,
-        inboundVersion: turn.inboundVersion,
-      });
-      envelope = {
-        ...envelope,
-        answerKind: "REFER_TO_STORE",
-        referralReason: "UNVERIFIABLE_FACTS",
-        evidenceIds: [],
-        details: {},
-      };
-    }
-  }
   if (
+    !controlledReply &&
     cheaperAlternatives &&
     envelope.answerKind === "ANSWER" &&
     !readRecommendationSelection(envelope.details)?.productRecommendations
@@ -290,7 +252,7 @@ export async function composeRecoveryResponse({
     variantId: string | null;
   }[] = [];
   let factsPresentation: CommerceVerifiedPresentation | null = null;
-  if (envelope.answerKind === "ANSWER") {
+  if (!controlledReply && envelope.answerKind === "ANSWER") {
     factsPresentation = await prepareProductFactsPresentation({
       envelope,
       authorizedPairs,
@@ -385,7 +347,7 @@ export async function composeRecoveryResponse({
       /* Diagnostics must never affect delivery. */
     }
   };
-  if (envelope.answerKind === "ANSWER") {
+  if (!controlledReply && envelope.answerKind === "ANSWER") {
     const details =
       envelope.details &&
       typeof envelope.details === "object" &&
@@ -477,7 +439,7 @@ export async function composeRecoveryResponse({
       }
     }
   }
-  if (identityReceipt && envelope.answerKind === "ANSWER") {
+  if (!controlledReply && identityReceipt && envelope.answerKind === "ANSWER") {
     try {
       envelope = {
         ...envelope,
@@ -500,6 +462,7 @@ export async function composeRecoveryResponse({
     }
   }
   if (
+    !controlledReply &&
     shouldReferAfterUngroundedDiscovery({
       attempted: currentDiscoveryAttempted,
       answerKind: envelope.answerKind,
@@ -515,7 +478,7 @@ export async function composeRecoveryResponse({
       details: {},
     };
   }
-  if (unsupportedShippingOmitted && envelope.answerKind === "ANSWER") {
+  if (!controlledReply && unsupportedShippingOmitted && envelope.answerKind === "ANSWER") {
     // Discard model prose that may repeat the unsupported shipping claim.
     const catalogueReply = composeCommerceWhatsAppPreview({
       envelope,
@@ -558,7 +521,8 @@ export async function composeRecoveryResponse({
             recovery.shop.domain,
             replyLanguageTag,
             Boolean(
-              namedRequest && envelope.referralReason === "UNVERIFIABLE_FACTS",
+              result.recoveryAuthority?.objective === "NAMED_CATALOGUE_PRODUCT" &&
+                envelope.referralReason === "UNVERIFIABLE_FACTS",
             ),
           ),
         }
@@ -616,7 +580,7 @@ export async function composeRecoveryResponse({
     },
   });
   if (basketPhoto) await assertCurrent();
-  const deliveredProductObservations = productObservations();
+  const deliveredProductObservations = controlledReply ? [] : productObservations();
   if (basketPhoto)
     deliveredProductObservations.push({
       toolName: "commerce_get_product",
