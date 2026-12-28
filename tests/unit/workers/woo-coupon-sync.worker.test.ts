@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mock = vi.hoisted(() => ({
   run: vi.fn(),
+  findShop: vi.fn(),
   worker: null as null | {
     queueName: string;
     options: Record<string, unknown>;
@@ -32,7 +33,9 @@ vi.mock("@modainteract/moda-interact-shared/logging", () => ({
   createLogger: () => ({ info: mock.info, warn: mock.warn, error: mock.error }),
 }));
 vi.mock("../../../src/lib/redis.js", () => ({ connectionRedis: {} }));
-vi.mock("../../../src/lib/db.js", () => ({ default: {} }));
+vi.mock("../../../src/lib/db.js", () => ({
+  default: { shop: { findUnique: mock.findShop } },
+}));
 vi.mock("../../../src/runtime/deployment-environment.js", () => ({
   resolveDeploymentEnvironmentName: () => "test",
 }));
@@ -49,6 +52,7 @@ import {
 import { WooCouponReadError } from "../../../src/providers/woo-coupon-transport.js";
 
 const requestedAt = "2026-10-13T12:00:00.000Z";
+const shopDomain = "https://woo-shop.example";
 const job = (shopId = "woo-shop-one") => ({
   id: createWooCouponJobId(shopId, requestedAt),
   name: WOO_COUPON_SYNC_JOB_NAME,
@@ -64,6 +68,7 @@ async function process(input: Record<string, unknown>): Promise<unknown> {
 describe("ARCH-036 Woo coupon BullMQ consumer", () => {
   beforeEach(() => {
     mock.run.mockReset();
+    mock.findShop.mockReset().mockResolvedValue({ domain: shopDomain });
     mock.info.mockReset();
     mock.warn.mockReset();
     mock.error.mockReset();
@@ -76,14 +81,35 @@ describe("ARCH-036 Woo coupon BullMQ consumer", () => {
     expect(mock.worker?.queueName).toBe(WOO_COUPON_SYNC_QUEUE_NAME);
     expect(mock.worker?.options).toMatchObject({ concurrency: 4 });
     mock.run.mockResolvedValueOnce("current");
-    expect(await process(job())).toBe("current");
+    const input = { ...job(), attemptsMade: 2 };
+    expect(await process(input)).toBe("current");
     expect(mock.run).toHaveBeenCalledWith(
       "woo-shop-one",
       new Date(requestedAt),
     );
+    expect(mock.findShop).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "woo-shop-one" },
+      select: { domain: true },
+    });
+    expect(mock.info).toHaveBeenCalledWith("woo.coupon_sync.received", {
+      shopId: "woo-shop-one",
+      shopDomain,
+      jobId: input.id,
+      attempt: 3,
+    });
     expect(mock.info).toHaveBeenCalledWith(
       "woo.coupon_sync.completed",
-      expect.objectContaining({ outcome: "current" }),
+      expect.objectContaining({ shopDomain, outcome: "current" }),
+    );
+  });
+
+  it("keeps syncing when the shop domain lookup fails", async () => {
+    mock.findShop.mockRejectedValueOnce(new Error("domain lookup failed"));
+    mock.run.mockResolvedValueOnce("current");
+    await expect(process(job())).resolves.toBe("current");
+    expect(mock.info).toHaveBeenCalledWith(
+      "woo.coupon_sync.received",
+      expect.objectContaining({ shopDomain: null }),
     );
   });
 
@@ -113,6 +139,7 @@ describe("ARCH-036 Woo coupon BullMQ consumer", () => {
     ];
     for (const invalid of cases)
       await expect(process(invalid)).rejects.toThrow("Invalid Woo coupon");
+    expect(mock.findShop).not.toHaveBeenCalled();
     expect(mock.run).not.toHaveBeenCalled();
   });
 
@@ -123,11 +150,11 @@ describe("ARCH-036 Woo coupon BullMQ consumer", () => {
     }
     expect(mock.warn).toHaveBeenCalledWith(
       "woo.coupon_sync.unavailable",
-      expect.objectContaining({ outcome: "unavailable" }),
+      expect.objectContaining({ shopDomain, outcome: "unavailable" }),
     );
     expect(mock.info).toHaveBeenCalledWith(
       "woo.coupon_sync.skipped",
-      expect.objectContaining({ outcome: "already-running" }),
+      expect.objectContaining({ shopDomain, outcome: "already-running" }),
     );
   });
 
@@ -141,6 +168,7 @@ describe("ARCH-036 Woo coupon BullMQ consumer", () => {
       "woo.coupon_sync.failed",
       expect.objectContaining({
         shopId: "woo-shop-one",
+        shopDomain,
         errorCode: "woo_coupon_sync_error",
         errorName: "Error",
         errorMessage:

@@ -1,6 +1,7 @@
 import { Worker, type Job } from "bullmq";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 
+import prisma from "../lib/db.js";
 import { connectionRedis } from "../lib/redis.js";
 import { resolveDeploymentEnvironmentName } from "../runtime/deployment-environment.js";
 import { WooCouponCatalogueService } from "../services/woo-coupon-catalogue.service.js";
@@ -167,8 +168,14 @@ export function createWooCouponSyncWorker(
     WOO_COUPON_SYNC_QUEUE_NAME,
     async (job) => {
       const { shopId, requestedAt } = parseWooCouponSyncJob(job);
+      // Log enrichment must never trigger a sync retry.
+      const shop = await prisma.shop.findUnique({
+        where: { id: shopId },
+        select: { domain: true },
+      }).catch(() => null);
       const fields = {
         shopId,
+        shopDomain: shop?.domain ?? null,
         jobId: typeof job.id === "string" ? job.id.slice(0, 100) : null,
         attempt: job.attemptsMade + 1,
       };
