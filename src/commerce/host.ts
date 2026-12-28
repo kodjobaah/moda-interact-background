@@ -693,7 +693,6 @@ async function execute(
       platform: recommendationContext.provider,
       recoveryReply: {
         objective: replyLanguage.objective ?? null,
-        completedCheckout: recovery.status === "COMPLETED",
       },
       grant,
       manifest,
