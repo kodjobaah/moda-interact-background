@@ -400,7 +400,9 @@ describe("one saved common recovery source production composition", () => {
         conversationId: "conversation",
         messageIdentity: "message",
         source: "AI",
-        responseBody: answer,
+        responseBody: long
+          ? `${answer}\n\n**Shop:** https://shop.example  \n**Return to your checkout:** ${checkout}`
+          : answer,
         basketProduct: presentation(answer).verifiedProducts,
         mediaDeadlineAt: Date.now() + 15_000,
       });
@@ -410,12 +412,30 @@ describe("one saved common recovery source production composition", () => {
         long
           ? [
               { role: "PRODUCT", plan: { kind: "IMAGE", image: f.image, body: "" } },
-              { role: "ANSWER", plan: { kind: "TEXT", body: `${answer}\n\nhttps://shop.example\n${checkout}` } },
+              { role: "ANSWER", plan: { kind: "TEXT", body: `${answer}\n\nShop: https://shop.example\nReturn to your checkout:\n${checkout}` } },
             ]
           : [
               { role: "ANSWER", plan: { kind: "CTA_URL", image: f.image, body: answer, footer: "https://shop.example", checkoutUrl: checkout } },
             ],
       );
+      if (long) {
+        const { exactCommonDecomposition } = await import(
+          "../../../../src/services/recovery-multipart/common-decomposition.js"
+        );
+        const [photo, reply] = result.multipartPlan!.parts;
+        if (!photo || !reply || reply.plan.kind !== "TEXT" || !result.commonLayout)
+          throw Error("expected photo and text");
+        const savedAnswer = `${answer}\n\nhttps://shop.example\n${checkout}`;
+        const savedPlan: typeof result.multipartPlan = {
+          ...result.multipartPlan!,
+          parts: [photo, { role: "ANSWER", plan: { ...reply.plan, body: savedAnswer } }],
+        };
+        expect(exactCommonDecomposition(savedPlan, result.commonLayout)).toBe(true);
+        expect(exactCommonDecomposition({
+          ...savedPlan,
+          parts: [photo, { role: "ANSWER", plan: { ...reply.plan, body: savedAnswer.replace(checkout, "https://other.example/checkout") } }],
+        }, result.commonLayout)).toBe(false);
+      }
       expect(
         f.mediaDependencies.prepareConversationProductImage,
       ).toHaveBeenCalledOnce();
