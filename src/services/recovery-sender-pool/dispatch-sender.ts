@@ -56,6 +56,8 @@ export async function checkDispatchSender(
     recipient: string;
     recovery: boolean;
     expectedSender?: WhatsAppSenderIdentity | undefined;
+    /** Only supplied after the final fence verifies a resumed Woo customer turn. */
+    allowReleasedReply?: true;
   },
 ): Promise<WhatsAppSenderIdentity | null> {
   const hasAssignment =
@@ -101,9 +103,12 @@ export async function checkDispatchSender(
       FROM whatsapp."RecoverySenderAssignment" a JOIN whatsapp."RecoverySenderRoute" r ON r.id=a."routeId"
       JOIN whatsapp."RecoverySenderThread" t ON t.id=r."threadId"
       JOIN whatsapp."WhatsAppPoolSender" s ON s."providerPhoneNumberId"=r."providerPhoneNumberId"
-      WHERE a."conversationId"=$1 AND a."releasedAt" IS NULL AND r."closedAt" IS NULL AND t."closedAt" IS NULL
+      WHERE a."conversationId"=$1
+        AND ((a."releasedAt" IS NULL AND r."closedAt" IS NULL AND t."closedAt" IS NULL)
+          OR $2::boolean)
         AND s."verifiedAt"<=statement_timestamp() FOR SHARE OF a,r,t,s`,
       input.conversationId,
+      input.allowReleasedReply === true,
     );
     if (
       !assignment ||

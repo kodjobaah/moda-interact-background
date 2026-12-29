@@ -12,6 +12,11 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { beforeAll, afterAll, describe, it, expect, vi } from "vitest";
 import { RecoverySenderPoolService } from "../../src/services/recovery-sender-pool/sender-pool.service.js";
+import { checkDispatchSender } from "../../src/services/recovery-sender-pool/dispatch-sender.js";
+import {
+  checkDispatchWindow,
+  lockEligibleRecoveryContext,
+} from "../../src/services/recovery-conversation/outbound-send-fence/eligibility.js";
 import {
   resolveSenderInbound,
   quotedOwner,
@@ -177,6 +182,118 @@ suite("ARCH076 exact incoming sender generations", () => {
     if (r.kind !== "owned") throw Error("owner");
     return r;
   }
+  it("answers the original Woo reminder after checkout resumes until a new reminder is sent", async () => {
+    const f = await fixture("447700909068", undefined, "WOOCOMMERCE");
+    const recipient = f.sender.canonicalRecipient;
+    await db.checkoutRecovery.update({
+      where: { id: f.r.id },
+      data: { status: "CANCELLED", messageSentAt: past },
+    });
+    await db.checkoutRecoveryStatusHistory.create({
+      data: {
+        checkoutRecoveryId: f.r.id,
+        fromStatus: "MESSAGE_SENT",
+        toStatus: "CANCELLED",
+        reason: "CHECKOUT_RESUMED",
+        source: "woocommerce.checkout",
+      },
+    });
+    await f.pool.release(f.c.id);
+    const newer = await db.checkoutRecovery.create({
+      data: {
+        shopId: f.shop.id,
+        checkoutToken: f.r.checkoutToken,
+        generation: f.r.generation + 1,
+        status: "DETECTED",
+        lastExternalActivityAt: past,
+      },
+    });
+
+    const question = event(recipient);
+    const routed = await owner(question);
+    expect(routed).toMatchObject({
+      mode: "active",
+      evidence: { conversationId: f.c.id, routeId: f.sender.routeId },
+    });
+    expect(await owner(event(recipient, f.m.providerMessageId))).toMatchObject({
+      mode: "active",
+      evidence: { conversationId: f.c.id },
+    });
+    const saved = await persistVerifiedInbound(
+      db,
+      question,
+      routed.evidence,
+      "active",
+    );
+    expect(saved.message.processableAt).not.toBeNull();
+    expect(await canProcessConversation(db, f.c.id)).toBe(true);
+    expect(
+      await db.checkoutRecovery.findUniqueOrThrow({ where: { id: f.r.id } }),
+    ).toMatchObject({ status: "CANCELLED", lastExternalActivityAt: past });
+
+    const now = () => new Date();
+    const reply = {
+      senderType: "AGENT",
+      deliveryKind: "TEXT",
+      conversationId: f.c.id,
+      shopId: f.shop.id,
+      recoveryId: f.r.id,
+      recipient,
+      expectedControlRevision: 0,
+      expectedInboundVersion: saved.version,
+      turnLease: {
+        conversationId: f.c.id,
+        inboundVersion: saved.version,
+        claimedAt: now(),
+      },
+      now: now(),
+    } as const;
+    await db.$transaction(async (tx) => {
+      const eligible = await lockEligibleRecoveryContext(tx, reply, now);
+      expect(eligible).toMatchObject({ kind: "ready", resumedWooReply: true });
+      if (eligible.kind !== "ready") throw Error("reply eligibility");
+      expect(await checkDispatchWindow(tx, reply, eligible.context, null, now))
+        .toMatchObject({ kind: "ready" });
+      const senderInput = {
+        snapshot: {
+          rowId: senderConfiguration.id,
+          version: senderConfiguration.version,
+          environment: "test",
+          providerAccountId: account,
+          providerPhoneNumberId: phone,
+        },
+        conversationId: f.c.id,
+        recipient,
+        recovery: true,
+      };
+      expect(await checkDispatchSender(tx, senderInput)).toBeNull();
+      expect(
+        await checkDispatchSender(tx, {
+          ...senderInput,
+          allowReleasedReply: true,
+        }),
+      ).toEqual({ providerAccountId: account, providerPhoneNumberId: phone });
+      expect(
+        await lockEligibleRecoveryContext(
+          tx,
+          { ...reply, senderType: "AUTOMATION", deliveryKind: "TEMPLATE" },
+          now,
+        ),
+      ).toMatchObject({ kind: "suppressed", reason: "terminal-recovery" });
+    });
+
+    await db.checkoutRecovery.update({
+      where: { id: newer.id },
+      data: { status: "MESSAGE_SENT", messageSentAt: new Date() },
+    });
+    expect(await resolveSenderInbound(db, event(recipient))).toMatchObject({
+      kind: "invalid",
+    });
+    expect(await owner(event(recipient, f.m.providerMessageId))).toMatchObject({
+      mode: "historical",
+    });
+    expect(await canProcessConversation(db, f.c.id)).toBe(false);
+  });
   it("drained sender remains exact owner, unrelated WABA/recipient/phone refuse", async () => {
     const f = await fixture("447700900001");
     await db.whatsAppPoolSender.update({

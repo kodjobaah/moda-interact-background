@@ -14,6 +14,7 @@ import {
   sha256,
 } from "../recovery-multipart/frozen.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
+import { canReplyToResumedWooCheckout } from "./woo-resumed-reply.js";
 type Reader = Pick<Prisma.TransactionClient, "$queryRawUnsafe">;
 export type InboundOwnerEvidence = WhatsAppSenderIdentity & {
   canonicalRecipient: string;
@@ -168,6 +169,12 @@ async function active(
       }
     }
   }
+  if (row.status === "CANCELLED")
+    return (
+      row.initialAccepted &&
+      (row.contacted || directContact) &&
+      (await canReplyToResumedWooCheckout(db, row.checkoutRecoveryId, now))
+    );
   const [policy] = await db.$queryRawUnsafe<
     Array<{
       checkoutRecoveryLifetimeDays: number;
@@ -212,6 +219,32 @@ function evidence(row: OwnedRow): InboundOwnerEvidence {
     providerAccountId: row.providerAccountId,
     providerPhoneNumberId: row.providerPhoneNumberId,
   };
+}
+async function archivedWooReplyOwner(
+  db: Reader,
+  sender: WhatsAppSenderIdentity,
+  canonicalRecipient: string,
+  now: Date,
+): Promise<OwnedRow | undefined> {
+  // An unquoted reply can use a released assignment only when this exact
+  // sender and recipient have a single eligible, previously contacted basket.
+  const archived = await db.$queryRawUnsafe<OwnedRow[]>(
+    ownerSql +
+      `
+ AND p."canonicalRecipient"=$1 AND p."providerPhoneNumberId"=$2
+ AND s."providerAccountId"=$3 AND a."releasedAt" IS NOT NULL
+ AND r.status='CANCELLED' AND r."messageSentAt" IS NOT NULL`,
+    canonicalRecipient,
+    sender.providerPhoneNumberId,
+    sender.providerAccountId,
+  );
+  let soleOwner: OwnedRow | undefined;
+  for (const row of archived) {
+    if (!row.contacted || !(await active(db, row, now))) continue;
+    if (soleOwner) return undefined;
+    soleOwner = row;
+  }
+  return soleOwner;
 }
 /** Exact confirmed historical source. Presentation geometry is not ownership. */
 export async function quotedOwner(
@@ -458,7 +491,12 @@ export async function resolveSenderInbound(
     canonicalRecipient,
     event.providerPhoneNumberId,
   );
-  if (!thread) return { kind: "invalid" };
+  if (!thread) {
+    const soleOwner = await archivedWooReplyOwner(db, sender, canonicalRecipient, now);
+    return soleOwner
+      ? { kind: "owned", evidence: evidence(soleOwner), mode: "active" }
+      : { kind: "invalid" };
+  }
   const prompts = await db.$queryRawUnsafe<
     Array<{
       routeId: string | null;
@@ -497,6 +535,10 @@ export async function resolveSenderInbound(
   );
   const candidates = [];
   for (const row of rows) if (await active(db, row, now)) candidates.push(row);
+  if (!candidates.length) {
+    const archived = await archivedWooReplyOwner(db, sender, canonicalRecipient, now);
+    if (archived) candidates.push(archived);
+  }
   if (candidates.length === 1)
     return {
       kind: "owned",
@@ -570,7 +612,7 @@ export async function verifyInboundOwner(
       message.dispatchProviderPhoneNumberId !== e.providerPhoneNumberId)
   )
     throw new Error("INBOUND_REPLAY_OWNER_CHANGED");
-  if (requireActive)
+  if (requireActive && row.status !== "CANCELLED")
     await tx.$executeRawUnsafe(
       `UPDATE commerce."CheckoutRecovery" SET "lastExternalActivityAt"=GREATEST("lastExternalActivityAt",$2)
  WHERE id=$1`,
