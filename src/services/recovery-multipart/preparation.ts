@@ -8,6 +8,7 @@ import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
   parseRecoveryCompositeMultipartDeliveryPlanV2,
   digestRecoveryCompositeMultipartDeliveryPlanV2,
+  recoveryCheckoutButtonImagePlan,
   type RecoveryCompositeMultipartDeliveryPlanV2,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import {
@@ -93,7 +94,7 @@ export function readCommonMultipartPreparation(
     if (
       p.plan.kind === "COMPOSITE_IMAGE"
         ? !trustedV2
-        : !validConversationPlan(p.plan, p.plan.body, receipt.shopId, {
+        : !validConversationPlan(p.plan.kind === "CTA_URL" ? recoveryCheckoutButtonImagePlan(p.plan) : p.plan, p.plan.body, receipt.shopId, {
             ...receipt,
             messageId: receipt.sourceId,
           })

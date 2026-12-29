@@ -8,7 +8,6 @@ import {
   type RecoveryIdentityDecisionReceipt,
 } from "./identity-terminal-presentation.js";
 import { createRecoveryModel } from "./recovery-model.js";
-import { makeRecoveryTerminalFinalizer } from "./recovery-terminal-finalizer.js";
 import { structuredFinalizationInstructions } from "./structured-finalization-instructions.js";
 import { createProductContextRepository } from "./product-context-repository.js";
 import { PresentationVerificationError } from "./presentation.js";
@@ -36,6 +35,7 @@ import {
 } from "@modainteract/moda-interact-shared/commerce";
 import {
   commerceDeadlineSignal,
+  makeRecoveryTerminalFinalizer,
   recoveryReplyGenerationDeadlineAt,
   resolveShopperReplyLanguage,
   resolvedShopperLanguageInstruction,
@@ -648,16 +648,12 @@ async function execute(
     const identityDecisionState: {
       receipt: RecoveryIdentityDecisionReceipt | null;
     } = { receipt: null };
-    let unsupportedShippingOmitted = false;
     const rawTerminalFinalizer = makeRecoveryTerminalFinalizer({
       responseContract: manifest.responseContract,
       responseContractHash: manifest.responseContractHash,
       digest,
       platform: recommendationContext.provider,
       locale: resolveModaConfigurationLocale(language.tag),
-      onUnsupportedShippingOmitted: () => {
-        unsupportedShippingOmitted = true;
-      },
       onRejected: (reason, field, modelStep) => {
         logger.warn("commerce.response.terminal_rejected", {
           ...modelBridgeIdentifiers,
@@ -675,7 +671,6 @@ async function execute(
           project: (
             input: Parameters<typeof rawTerminalFinalizer.project>[0],
           ) => {
-            unsupportedShippingOmitted = false;
             const decision = rawTerminalFinalizer.project(input);
             identityDecisionState.receipt = captureRecoveryIdentityDecision(
               input,
@@ -861,7 +856,6 @@ async function execute(
       currentLanguageTag: language.tag,
       cheaperAlternatives,
       currentDiscoveryAttempted,
-      unsupportedShippingOmitted,
       identityReceipt: identityDecisionState.receipt,
       responseContractHash: manifest.responseContractHash,
       deadlineAt: generationDeadlineAt,

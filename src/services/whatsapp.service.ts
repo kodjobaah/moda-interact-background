@@ -1,3 +1,7 @@
+import {
+  buildRecoveryCheckoutButtonPayload,
+  type RecoveryCheckoutButtonPlan,
+} from "@modainteract/moda-interact-shared/commerce/presentation";
 import { DELIVERY_CONTINUITY_DEFAULTS } from "./platform-configuration/delivery-continuity-policy.js";
 import { readDeliveryTimeout } from "./platform-configuration/delivery-timeouts.js";
 import {
@@ -284,14 +288,38 @@ export class WhatsAppService {
   }
 
   async sendWhatsAppImage(
-    {
-      to,
-      link,
-      caption,
-      replyToProviderMessageId,
-      expectedSender,
-      credentialDiagnosticContext,
-    }: SendImageInput,
+    { link, caption, ...destination }: SendImageInput,
+    signal?: AbortSignal,
+  ): Promise<SendMessageResult> {
+    return this.sendWhatsAppMedia(
+      destination,
+      "sendWhatsAppImage",
+      { type: "image", image: { link, ...(caption ? { caption } : {}) } },
+      [link, caption ?? ""],
+      signal,
+    );
+  }
+
+  async sendWhatsAppCheckoutButton(
+    { plan, ...destination }: Omit<SendImageInput, "link" | "caption"> & { plan: RecoveryCheckoutButtonPlan },
+    signal?: AbortSignal,
+  ): Promise<SendMessageResult> {
+    const { type, interactive } = buildRecoveryCheckoutButtonPayload(plan);
+    return this.sendWhatsAppMedia(
+      destination,
+      "sendWhatsAppCheckoutButton",
+      { type, interactive },
+      [plan.image.publicUrl, plan.body, plan.footer ?? "", plan.checkoutUrl],
+      signal,
+    );
+  }
+
+  private async sendWhatsAppMedia(
+    { to, replyToProviderMessageId, expectedSender, credentialDiagnosticContext }: Omit<SendImageInput, "link" | "caption">,
+    operation: "sendWhatsAppImage" | "sendWhatsAppCheckoutButton",
+    message: { type: "image"; image: { link: string; caption?: string } } |
+      Pick<ReturnType<typeof buildRecoveryCheckoutButtonPayload>, "type" | "interactive">,
+    sensitive: string[],
     signal?: AbortSignal,
   ): Promise<SendMessageResult> {
     const {
@@ -324,7 +352,7 @@ export class WhatsAppService {
     let response: Response;
     try {
       emitCredentialDiagnostic({
-        operation: "sendWhatsAppImage",
+        operation,
         credentialSource: "messaging.sender",
         configurationVersion: version,
         configurationRowId: rowId,
@@ -354,12 +382,11 @@ export class WhatsAppService {
 
             to,
 
-            type: "image",
+            ...message,
 
             ...(replyToProviderMessageId
               ? { context: { message_id: replyToProviderMessageId } }
               : {}),
-            image: { link, ...(caption ? { caption } : {}) },
           }),
           signal: signal
             ? AbortSignal.any([signal, timeoutSignal])
@@ -367,30 +394,20 @@ export class WhatsAppService {
         },
       );
     } catch (error) {
-      this.logSdkFailure("sendWhatsAppImage", error, [
-        accessToken,
-        to,
-        link,
-        caption ?? "",
-      ]);
+      this.logSdkFailure(operation, error, [accessToken, to, ...sensitive]);
       throw error;
     }
 
     // A definitive HTTP rejection remains definitive even if Meta's body is not JSON.
     // A successful response with invalid JSON remains an uncertain send result.
     const body = await this.readProviderResponse(
-      "sendWhatsAppImage",
+      operation,
       response,
-      [accessToken, to, link, caption ?? ""],
+      [accessToken, to, ...sensitive],
     );
 
     if (!response.ok) {
-      this.logProviderFailure("sendWhatsAppImage", response, body, [
-        accessToken,
-        to,
-        link,
-        caption ?? "",
-      ]);
+      this.logProviderFailure(operation, response, body, [accessToken, to, ...sensitive]);
       throw new WhatsAppServiceError(
         "provider-rejected",
         "WhatsApp provider rejected the message",

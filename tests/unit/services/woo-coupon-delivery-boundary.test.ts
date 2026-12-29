@@ -10,13 +10,17 @@ vi.mock("../../../src/lib/db.js", () => ({ default: {} }));
 // Server-only test policy replacing the production PostgreSQL sender lookup.
 vi.mock("../../../src/services/platform-configuration/consumers.js", () => ({
   platformConsumerConfiguration: {
-    read: vi.fn(async () => ({
-      value: {
-        accessToken: "test-only-not-a-real-token",
-        businessAccountId: "business-test",
-        phoneNumberId: "phone-test",
-      },
-    })),
+    read: vi.fn(async (key: string) =>
+      key === "recovery.whatsappDelivery"
+        ? { value: { enabled: true } }
+        : {
+            value: {
+              accessToken: "test-only-not-a-real-token",
+              businessAccountId: "business-test",
+              phoneNumberId: "phone-test",
+            },
+          },
+    ),
   },
 }));
 

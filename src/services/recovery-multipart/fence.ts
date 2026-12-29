@@ -238,7 +238,7 @@ export async function admitMultipartPart(
           source.receipt.firstPair,
           { usePreparedLogo: source.actor === "AGENT" },
         ))
-      : await currentBrandPlanMatches(
+      : plan.kind === "CTA_URL" || await currentBrandPlanMatches(
           tx,
           plan,
           context.shopId,

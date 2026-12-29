@@ -3,7 +3,12 @@ import { WhatsAppService } from "../../../src/services/whatsapp.service.js";
 
 const { read } = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("../../../src/services/platform-configuration/consumers.js", () => ({
-  platformConsumerConfiguration: { read },
+  platformConsumerConfiguration: {
+    read: async (key: string) =>
+      key === "recovery.whatsappDelivery"
+        ? { value: { enabled: true } }
+        : read(key),
+  },
 }));
 const sender = {
   providerAccountId: "account-a",

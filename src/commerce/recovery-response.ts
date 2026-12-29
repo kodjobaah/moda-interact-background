@@ -8,10 +8,11 @@ import {
   type CommerceTurnIdentity,
 } from "@modainteract/moda-interact-shared/commerce";
 import {
-  composeCommerceWhatsAppPreview,
   CommerceVerifiedPresentationSchema,
   chooseConversationProductRowSources,
   prepareRecoveryReplyFallback,
+  recoveryReplyTextOnlyEnvelope,
+  isRecoverableRecoveryFactVerificationFailure,
   resolveRecoveryReplyBasketPhoto,
   shouldUseRecoveryReplyFallback,
   type CommerceVerifiedPresentation,
@@ -66,7 +67,6 @@ export async function composeRecoveryResponse({
   currentLanguageTag,
   cheaperAlternatives,
   currentDiscoveryAttempted,
-  unsupportedShippingOmitted,
   identityReceipt,
   responseContractHash,
   deadlineAt,
@@ -88,7 +88,6 @@ export async function composeRecoveryResponse({
   currentLanguageTag: string;
   cheaperAlternatives: boolean;
   currentDiscoveryAttempted: boolean;
-  unsupportedShippingOmitted: boolean;
   identityReceipt: RecoveryIdentityDecisionReceipt | null;
   responseContractHash: string;
   deadlineAt: number;
@@ -108,9 +107,10 @@ export async function composeRecoveryResponse({
     observeMcp,
   } = verification;
   let envelope = result.result;
-  const textOnlyReply =
+  let textOnlyReply =
     result.recoveryAuthority?.controlledReply === true ||
     result.retainedSelectionDraft === true;
+  if (textOnlyReply) envelope = recoveryReplyTextOnlyEnvelope(envelope);
   if (containsInternalReplyContent(envelope.replyText)) {
     throw new CommerceHostError(
       "INVALID_FINAL",
@@ -141,14 +141,10 @@ export async function composeRecoveryResponse({
     await assertCurrent();
     if (refresh.kind === "suppress")
       throw new CommerceHostError(refresh.reason);
-    if (refresh.kind === "refer")
-      envelope = {
-        ...envelope,
-        answerKind: "REFER_TO_STORE",
-        referralReason: "UNVERIFIABLE_FACTS",
-        evidenceIds: [],
-        details: {},
-      };
+    if (refresh.kind === "refer") {
+      envelope = recoveryReplyTextOnlyEnvelope(envelope);
+      textOnlyReply = true;
+    }
   }
   const languageEvaluation =
     conversationLanguageService.evaluateDetectedLanguage({
@@ -191,7 +187,7 @@ export async function composeRecoveryResponse({
     }
   }
   let currentShippingPresentationVerified = false;
-  let commerceVerifiedPresentation: CommerceVerifiedPresentation =
+  const textOnlyPresentation =
     CommerceVerifiedPresentationSchema.parse({
       schemaVersion: 1,
       brandName: recovery.shop.brand?.brandName ?? null,
@@ -205,6 +201,12 @@ export async function composeRecoveryResponse({
       policyUrl: null,
       includeNoVerifiedOffer: false,
     });
+  let commerceVerifiedPresentation: CommerceVerifiedPresentation = textOnlyPresentation;
+  const retainTextOnlyReply = () => {
+    envelope = recoveryReplyTextOnlyEnvelope(envelope);
+    commerceVerifiedPresentation = textOnlyPresentation;
+    textOnlyReply = true;
+  };
   const productObservations = (): CommerceProductObservation[] =>
     [
       ...recommendationObservations.all("commerce_search_products"),
@@ -237,13 +239,7 @@ export async function composeRecoveryResponse({
     !readRecommendationSelection(envelope.details)?.productRecommendations
       ?.length
   ) {
-    envelope = {
-      ...envelope,
-      answerKind: "REFER_TO_STORE",
-      referralReason: "UNVERIFIABLE_FACTS",
-      evidenceIds: [],
-      details: {},
-    };
+    retainTextOnlyReply();
   }
   const authorizedPairs = [
     ...(productContext?.references ?? []),
@@ -332,6 +328,16 @@ export async function composeRecoveryResponse({
         }
         return parsed.data;
       },
+    }).catch((error: unknown) => {
+      if (
+        (error instanceof PresentationVerificationError ||
+          (error instanceof CommerceHostError && error.diagnostic?.stage === "presentation.verify")) &&
+        isRecoverableRecoveryFactVerificationFailure(error.code)
+      ) {
+        retainTextOnlyReply();
+        return null;
+      }
+      throw error;
     });
     if (factsPresentation) commerceVerifiedPresentation = factsPresentation;
   }
@@ -430,14 +436,9 @@ export async function composeRecoveryResponse({
       presentedRecommendationPairs = verified.pairs;
       imageProducts.push(...verified.imageProducts);
       currentShippingPresentationVerified = verified.shippingVerified;
-      if (verified.cheaperAlternativesUnverified) {
-        envelope = {
-          ...envelope,
-          answerKind: "REFER_TO_STORE",
-          referralReason: "UNVERIFIABLE_FACTS",
-          evidenceIds: [],
-          details: {},
-        };
+      if (verified.cheaperAlternativesUnverified || verified.productSelectionUnverified ||
+          (selection?.shippingInformationSelection && !verified.shippingVerified)) {
+        retainTextOnlyReply();
       }
     }
   }
@@ -472,34 +473,7 @@ export async function composeRecoveryResponse({
       shippingVerified: currentShippingPresentationVerified,
     })
   ) {
-    envelope = {
-      ...envelope,
-      answerKind: "REFER_TO_STORE",
-      referralReason: "UNVERIFIABLE_FACTS",
-      evidenceIds: [],
-      details: {},
-    };
-  }
-  if (!textOnlyReply && unsupportedShippingOmitted && envelope.answerKind === "ANSWER") {
-    // Discard model prose that may repeat the unsupported shipping claim.
-    const catalogueReply = composeCommerceWhatsAppPreview({
-      envelope,
-      presentation: commerceVerifiedPresentation,
-      responseStyle: "LEGACY",
-    });
-    envelope =
-      catalogueReply.kind === "ready" &&
-      (commerceVerifiedPresentation.products.length ||
-        commerceVerifiedPresentation.productFacts?.length ||
-        commerceVerifiedPresentation.optionFacts.length)
-        ? { ...envelope, replyText: catalogueReply.body }
-        : {
-            ...envelope,
-            answerKind: "REFER_TO_STORE",
-            referralReason: "UNVERIFIABLE_FACTS",
-            evidenceIds: [],
-            details: {},
-          };
+    retainTextOnlyReply();
   }
   compositionDiagnostic({
     stage: "VERIFIED_PROJECTION",
@@ -529,7 +503,7 @@ export async function composeRecoveryResponse({
           ),
         }
       : envelope;
-  const photoPairs = deliveredEnvelope.answerKind === "ANSWER"
+  const photoPairs = !textOnlyReply && deliveredEnvelope.answerKind === "ANSWER"
     ? uniqueCommerceReplyProducts([
         ...(commerceVerifiedPresentation.productFacts ?? []),
         ...commerceVerifiedPresentation.optionFacts,
@@ -541,7 +515,7 @@ export async function composeRecoveryResponse({
   const verifiedProducts = {
     shopId: turn.shopId,
     platform: recommendationContext.provider,
-    products: [...new Map(imageProducts.map((product) => [
+    products: textOnlyReply ? [] : [...new Map(imageProducts.map((product) => [
       JSON.stringify([product.productId, product.variantId]), product,
     ])).values()].slice(0, 3),
   };
