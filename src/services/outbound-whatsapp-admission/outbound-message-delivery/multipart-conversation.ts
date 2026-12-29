@@ -141,7 +141,11 @@ export async function sendMultipartConversation(
     messageId,
     recoveryId: owner.recoveryId,
     recipient: to,
-    sender: await readRecoveryDispatchSender(conversationId, to),
+    sender: await readRecoveryDispatchSender(
+      conversationId,
+      to,
+      turnLease ? owner.recoveryId : undefined,
+    ),
     command: null,
     now: new Date(),
     ...(productContextUpdate ? { productContextUpdate } : {}),

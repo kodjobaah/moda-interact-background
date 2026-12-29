@@ -2,6 +2,8 @@ import { platformConsumerConfiguration } from "../platform-configuration/consume
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
 import prisma from "../../lib/db.js";
 import type { WhatsAppSenderIdentity } from "../../integration/whatsapp/types.js";
+import { readAssignedOwner } from "./inbound-authority.js";
+import { canReplyToResumedWooCheckout } from "./woo-resumed-reply.js";
 import {
   first,
   type SqlTransaction,
@@ -34,7 +36,8 @@ export async function readDispatchSenderSnapshot(): Promise<DispatchSenderSnapsh
 }
 export async function readRecoveryDispatchSender(
   conversationId: string,
-  _recipient?: string,
+  recipient?: string,
+  resumedWooRecoveryId?: string,
 ): Promise<WhatsAppSenderIdentity> {
   const rows = await prisma.$queryRawUnsafe<WhatsAppSenderIdentity[]>(
     `SELECT s."providerAccountId",r."providerPhoneNumberId"
@@ -43,9 +46,25 @@ export async function readRecoveryDispatchSender(
     WHERE a."conversationId"=$1 AND a."releasedAt" IS NULL AND r."closedAt" IS NULL`,
     conversationId,
   );
-  if (rows.length !== 1)
-    throw new Error("RECOVERY_DISPATCH_ASSIGNMENT_UNAVAILABLE");
-  return rows[0]!;
+  if (rows.length === 1) return rows[0]!;
+  if (!rows.length && recipient && resumedWooRecoveryId) {
+    const owner = await readAssignedOwner(prisma, conversationId);
+    if (
+      owner?.checkoutRecoveryId === resumedWooRecoveryId &&
+      owner.canonicalRecipient === canonicalDispatchRecipient(recipient) &&
+      (await canReplyToResumedWooCheckout(
+        prisma,
+        resumedWooRecoveryId,
+        new Date(),
+      ))
+    ) {
+      return {
+        providerAccountId: owner.providerAccountId,
+        providerPhoneNumberId: owner.providerPhoneNumberId,
+      };
+    }
+  }
+  throw new Error("RECOVERY_DISPATCH_ASSIGNMENT_UNAVAILABLE");
 }
 /** SQL-only final authority; caller already holds the actual owner locks. */
 export async function checkDispatchSender(

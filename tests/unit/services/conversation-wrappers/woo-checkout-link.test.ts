@@ -13,11 +13,13 @@ describe("Woo recovery URL template binding", () => {
     checkoutUrl: string,
     lastExternalActivityAt = new Date(now.getTime() - 60_000),
     lifetimeDays: unknown = 21,
+    resumed?: { eligible: boolean },
   ) {
     const shop = {
       id: "shop-1",
       domain: "https://shop.example.com",
       status: "ACTIVE",
+      platform: "WOOCOMMERCE",
       defaultLanguageTag: "en-GB",
       brand: null,
     };
@@ -27,13 +29,17 @@ describe("Woo recovery URL template binding", () => {
       shopId: shop.id,
       customerId: customer.id,
       checkoutUrl,
-      status: "DETECTED",
+      status: resumed ? "CANCELLED" : "DETECTED",
       expiredAt: null,
       lastExternalActivityAt,
       shop,
       customer,
     };
     const db = {
+      $queryRawUnsafe: async () =>
+        resumed?.eligible
+          ? [{ lastExternalActivityAt, checkoutRecoveryLifetimeDays: lifetimeDays }]
+          : [],
       conversation: {
         findUnique: async () => ({
           id: "conversation-1",
@@ -79,6 +85,36 @@ describe("Woo recovery URL template binding", () => {
       "https://other.example.com/?moda_interact_resume=1&r=r&t=opaque",
     ).loadContext("conversation-1");
     expect(context).toMatchObject({ checkoutAvailable: false, variables: {} });
+  });
+
+  it("binds the original Woo restore link for an eligible assistant reply after resumption", async () => {
+    const plan = prepareWooRecoveryLink(
+      "https://shop.example.com/store",
+      "shop.example.com",
+    );
+    if (plan.kind !== "ready") throw new Error("expected verified merchant URL");
+    const url = buildWooRecoveryUrl(plan, "recovery-1", generateWooRecoveryToken());
+    const original = repository(url, undefined, 21, { eligible: true });
+    expect(await original.loadContext("conversation-1", true)).toMatchObject({
+      checkoutAvailable: true,
+      variables: { "checkout.url": url },
+    });
+    expect(await original.loadContext("conversation-1")).toMatchObject({
+      checkoutAvailable: false,
+    });
+    const newerReminderSent = repository(url, undefined, 21, { eligible: false });
+    expect(
+      await newerReminderSent.loadContext("conversation-1", true),
+    ).toMatchObject({ checkoutAvailable: false });
+    const otherBasketUrl = buildWooRecoveryUrl(
+      plan,
+      "recovery-2",
+      generateWooRecoveryToken(),
+    );
+    const wrongBasket = repository(otherBasketUrl, undefined, 21, { eligible: true });
+    expect(await wrongBasket.loadContext("conversation-1", true)).toMatchObject({
+      checkoutAvailable: false,
+    });
   });
 
   it.each([6 * 60_000, 8 * 24 * 60 * 60_000])(

@@ -269,6 +269,7 @@ export class ConversationWrapperService {
 
       const storedContext = await this.repository.loadContext(
         input.conversationId,
+        input.source === "AI",
       );
       if (storedContext === "TENANT_MISMATCH")
         return this.refuse("rejected", "TENANT_MISMATCH", input);

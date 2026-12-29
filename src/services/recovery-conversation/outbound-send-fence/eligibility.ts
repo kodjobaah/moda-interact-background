@@ -128,8 +128,10 @@ export async function lockEligibleRecoveryContext(
     context.recoveryStatus === "CANCELLED" &&
     input.senderType === "AGENT" &&
     input.expectedInboundVersion !== undefined &&
-    !!input.turnLease &&
-    !input.multipartPartId &&
+    (!!input.turnLease ||
+      (!!input.multipartPartId &&
+        !!input.expectedSender &&
+        !!input.expectedContent)) &&
     input.deliveryKind !== "TEMPLATE" &&
     !input.proactive &&
     !input.initialOutreach &&

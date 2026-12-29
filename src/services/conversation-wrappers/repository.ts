@@ -1,5 +1,6 @@
 import { verifiedRecoveryShopHeader } from "./recovery-shop-header.js";
 import { recoveryContactFirstName } from "../checkout-recovery/recovery-contact.js";
+import { canReplyToResumedWooCheckout } from "../recovery-sender-pool/woo-resumed-reply.js";
 import type { PrismaClient } from "@prisma/client";
 import {
   createLogger,
@@ -22,6 +23,7 @@ import type {
 
 export type WrapperReadDatabase = Pick<
   PrismaClient,
+  | "$queryRawUnsafe"
   | "conversation"
   | "whatsAppConversationWrapperActiveSlot"
   | "backgroundRuntimeConfig"
@@ -95,6 +97,7 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
 
   async loadContext(
     conversationId: string,
+    includeResumedWooCheckout = false,
   ): Promise<VerifiedWrapperContext | "TENANT_MISMATCH" | null> {
     const shopFields = {
       id: true,
@@ -230,9 +233,29 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
         checkoutRecoveryLifetimeDays,
       }),
     );
-    const checkoutUrl = checkoutActive
-      ? trustedHttpsUrl(recovery?.checkoutUrl, shop.domain)
-      : null;
+    const storedCheckoutUrl = trustedHttpsUrl(
+      recovery?.checkoutUrl,
+      shop.domain,
+    );
+    let checkoutUrl = checkoutActive ? storedCheckoutUrl : null;
+    if (
+      includeResumedWooCheckout &&
+      shop.platform === "WOOCOMMERCE" &&
+      recovery?.status === "CANCELLED" &&
+      (!conversation.customerId ||
+        conversation.customerId === recovery.customerId) &&
+      storedCheckoutUrl
+    ) {
+      const restore = new URL(storedCheckoutUrl).searchParams;
+      if (
+        restore.get("moda_interact_resume") === "1" &&
+        restore.get("r") === recovery.id &&
+        restore.get("t") &&
+        (await canReplyToResumedWooCheckout(this.db, recovery.id, current))
+      ) {
+        checkoutUrl = storedCheckoutUrl;
+      }
+    }
     if (checkoutUrl) variables["checkout.url"] = checkoutUrl;
     const recoveryShopHeader = recovery
       ? verifiedRecoveryShopHeader(shop.id, shop.domain, brand?.brandName)

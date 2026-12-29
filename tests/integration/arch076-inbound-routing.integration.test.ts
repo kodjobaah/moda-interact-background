@@ -248,12 +248,27 @@ suite("ARCH076 exact incoming sender generations", () => {
       },
       now: now(),
     } as const;
+    const { turnLease: _turnLease, ...replyIdentity } = reply;
+    const multipartContinuation = {
+      ...replyIdentity,
+      multipartPartId: "prepared-reply-part",
+      expectedSender: {
+        providerAccountId: account,
+        providerPhoneNumberId: phone,
+      },
+      expectedContent: "The Album costs £15.",
+    };
     await db.$transaction(async (tx) => {
       const eligible = await lockEligibleRecoveryContext(tx, reply, now);
       expect(eligible).toMatchObject({ kind: "ready", resumedWooReply: true });
       if (eligible.kind !== "ready") throw Error("reply eligibility");
       expect(await checkDispatchWindow(tx, reply, eligible.context, null, now))
         .toMatchObject({ kind: "ready" });
+      expect(
+        await lockEligibleRecoveryContext(tx, multipartContinuation, now),
+      ).toMatchObject({ kind: "ready", resumedWooReply: true });
+      expect(await lockEligibleRecoveryContext(tx, replyIdentity, now))
+        .toMatchObject({ kind: "suppressed", reason: "terminal-recovery" });
       const senderInput = {
         snapshot: {
           rowId: senderConfiguration.id,
@@ -285,6 +300,13 @@ suite("ARCH076 exact incoming sender generations", () => {
     await db.checkoutRecovery.update({
       where: { id: newer.id },
       data: { status: "MESSAGE_SENT", messageSentAt: new Date() },
+    });
+    const blocked = await db.$transaction((tx) =>
+      lockEligibleRecoveryContext(tx, multipartContinuation, now),
+    );
+    expect(blocked).toMatchObject({
+      kind: "suppressed",
+      reason: "terminal-recovery",
     });
     expect(await resolveSenderInbound(db, event(recipient))).toMatchObject({
       kind: "invalid",
