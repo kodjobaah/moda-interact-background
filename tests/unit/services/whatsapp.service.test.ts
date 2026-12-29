@@ -105,6 +105,46 @@ describe("WhatsAppService API base URL", () => {
     },
   );
 
+  it("sends one interactive request with the complete reply and exact recovery destination", async () => {
+    const transport = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ messages: [{ id: "checkout-receipt" }] })),
+    );
+    const checkoutUrl = "https://shop.example/checkouts/saved?token=synthetic&locale=en";
+    const imageUrl = "https://media.example/brand-and-tree.jpg";
+    await expect(new WhatsAppService(transport).sendWhatsAppCheckoutButton({
+      to: input.to,
+      replyToProviderMessageId: "inbound-1",
+      plan: {
+        schemaVersion: 1,
+        kind: "CTA_URL",
+        body: "It ships in three days.",
+        footer: "https://shop.example",
+        checkoutUrl,
+        buttonLabel: "Return to checkout",
+        image: {
+          schemaVersion: 1, shopId: "shop", productId: "1", variantId: null,
+          publicUrl: imageUrl,
+          objectKey: `conversation-products/v1/${"a".repeat(64)}/${"b".repeat(64)}/${"c".repeat(64)}.jpg`,
+          contentSha256: "c".repeat(64),
+          contentType: "image/jpeg", byteLength: 1000, width: 1125, height: 600,
+        },
+      },
+    })).resolves.toEqual({ providerMessageId: "checkout-receipt" });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(JSON.parse(transport.mock.calls[0]![1]!.body as string)).toMatchObject({
+      to: input.to,
+      context: { message_id: "inbound-1" },
+      type: "interactive",
+      interactive: {
+        type: "cta_url",
+        header: { type: "image", image: { link: imageUrl } },
+        body: { text: "It ships in three days." },
+        footer: { text: "https://shop.example" },
+        action: { name: "cta_url", parameters: { display_text: "Return to checkout", url: checkoutUrl } },
+      },
+    });
+  });
+
   it("sends one image request with the entire caption and reply context", async () => {
     const transport = vi.fn<typeof fetch>(
       async () =>

@@ -1,12 +1,9 @@
 import {
   canonicalJson,
   CommerceToolOutputs,
-  isCommerceShippingObservationForSelection,
 } from "@modainteract/moda-interact-shared/commerce";
-import { CommerceVerifiedPresentationSchema } from "@modainteract/moda-interact-shared/commerce/presentation";
+import { CommerceVerifiedPresentationSchema, resolveRecoveryShippingEvidence } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { resolveModaConfigurationLocale } from "@modainteract/moda-interact-shared/internationalization";
-import { CommerceHostError } from "../mcp-client.js";
-import { hostDiagnostic } from "../host-diagnostics.js";
 import {
   refreshRecommendationContext,
   refreshRecommendationPolicy,
@@ -251,34 +248,16 @@ export async function verifyRecoveryRecommendations({
         availableOptions.set(offer.offerId, offer);
     }
   }
-  const genericPolicySelection = { productId: null, variantId: null };
-  const observedGenericPolicy = recommendationObservations.latest(
-    "commerce_get_shipping_information",
-    genericPolicySelection,
-  );
-  const shippingSelection =
-    selection?.shippingInformationSelection ??
-    (selection?.responseDisposition === "SHIPPING_INFORMATION_UNVERIFIED" &&
-    observedGenericPolicy &&
-    isCommerceShippingObservationForSelection({
-      selection: genericPolicySelection,
-      observation: observedGenericPolicy.output,
-      provider: recommendationContext.provider,
-    })
-      ? genericPolicySelection
-      : undefined);
-  const shippingArgs = shippingSelection
-    ? {
-        productId: shippingSelection.productId,
-        variantId: shippingSelection.variantId,
-      }
-    : null;
-  const shippingObserved =
-    shippingArgs &&
-    recommendationObservations.latest(
-      "commerce_get_shipping_information",
-      shippingArgs,
-    );
+  const shippingEvidence = resolveRecoveryShippingEvidence({
+    ...(selection?.shippingInformationSelection
+      ? { selection: selection.shippingInformationSelection }
+      : {}),
+    ...(selection?.responseDisposition
+      ? { disposition: selection.responseDisposition }
+      : {}),
+    provider: recommendationContext.provider,
+    observations: recommendationObservations.all("commerce_get_shipping_information"),
+  });
   const planRefreshes = (
     proposals: readonly ProductProposal[],
     shippingCallKey: string | null,
@@ -312,11 +291,11 @@ export async function verifyRecoveryRecommendations({
       })),
       ...(shippingCallKey
         ? { shippingCallKey }
-        : shippingObserved && shippingArgs
+        : shippingEvidence
           ? {
               shippingCallKey: canonicalJson({
                 name: "commerce_get_shipping_information",
-                arguments: shippingArgs,
+                arguments: shippingEvidence.selection,
               }),
             }
           : {}),
@@ -510,8 +489,7 @@ export async function verifyRecoveryRecommendations({
   });
   const shippingPresentation = await refreshRecoveryShipping(
     verification,
-    shippingSelection,
-    shippingArgs,
+    shippingEvidence,
     shippingPlanned,
     calls,
   );
@@ -528,7 +506,7 @@ export async function verifyRecoveryRecommendations({
   );
   compositionDiagnostic({
     stage: "SHIPPING_SELECTION_EVIDENCE",
-    selected: Boolean(shippingSelection),
+    selected: Boolean(shippingEvidence || selection?.shippingInformationSelection),
     verified: Boolean(shippingPresentation),
   });
   const hasObservedProducts = initialProductObservations.some((observation) => {
@@ -538,24 +516,19 @@ export async function verifyRecoveryRecommendations({
     };
     return Boolean(output.product) || Boolean(output.products?.length);
   });
-  if (
+  const productSelectionUnverified =
     hasObservedProducts &&
     !hasVerifiedFacts &&
     !cheaperAlternatives &&
     !shippingPresentation &&
     (disposition === "SHIPPING_INFORMATION_UNVERIFIED" ||
-      (disposition === "STANDARD" && renderedProducts.length === 0))
-  ) {
+      (disposition === "STANDARD" && renderedProducts.length === 0));
+  if (productSelectionUnverified) {
     compositionDiagnostic({
       stage: "RESULT",
-      outcome: "REFUSED",
+      outcome: "RETAINED_REPLY",
       reason: "MISSING_VERIFIED_PRODUCT_SELECTION",
     });
-    throw new CommerceHostError(
-      "INVALID_FINAL",
-      false,
-      hostDiagnostic("host.runner_result", "HOST_RUNNER_FAILURE"),
-    );
   }
   const includeNoVerifiedOffer =
     inspection === "SATISFIED" &&
@@ -582,6 +555,7 @@ export async function verifyRecoveryRecommendations({
     presentation,
     usedCalls: calls.used,
     shippingVerified: Boolean(shippingPresentation),
+    productSelectionUnverified,
     imageProducts: retained.map(({ product }) => product),
     pairs: retained.map(({ proposal }) => ({
       productId: proposal.productId,

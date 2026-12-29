@@ -15,6 +15,7 @@ import {
   type StoredRecoveryConsentReader,
 } from "../recovery-conversation/recovery-stored-consent.service.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
+import type { RecoveryCheckoutButtonPlan } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { NormalizedWhatsAppStatus } from "@modainteract/moda-interact-shared/billing";
 import { createLogger } from "@modainteract/moda-interact-shared/logging";
 import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-environment.js";
@@ -88,7 +89,7 @@ export class RecoveryMultipartDeliveryEngine {
     private readonly sender: Pick<
       WhatsAppService,
       "sendWhatsAppText" | "sendWhatsAppImage"
-    > = whatsAppService,
+    > & Partial<Pick<WhatsAppService, "sendWhatsAppCheckoutButton">> = whatsAppService,
     private readonly fence = new OutboundSendFenceService(
       database,
       recoveryRuntimeEligibility,
@@ -101,6 +102,16 @@ export class RecoveryMultipartDeliveryEngine {
       "assessText"
     > = moderationAssessmentService,
   ) {}
+
+  private sendCheckoutButton(source: FrozenMultipart, plan: RecoveryCheckoutButtonPlan) {
+    if (!this.sender.sendWhatsAppCheckoutButton)
+      throw new WhatsAppServiceError("configuration-missing", "WhatsApp checkout button sender is unavailable");
+    return this.sender.sendWhatsAppCheckoutButton({
+      plan,
+      to: source.recipient,
+      expectedSender: source.sender,
+    });
+  }
 
   /** Trusted producer API only. Existing frozen roots can replay exact bytes,
    * but may never be upgraded from a legacy plan or rewritten to new media. */
@@ -383,7 +394,9 @@ export class RecoveryMultipartDeliveryEngine {
     let providerMessageId: string;
     try {
       const result =
-        plan.kind === "TEXT"
+        plan.kind === "CTA_URL"
+          ? await this.sendCheckoutButton(source, plan)
+          : plan.kind === "TEXT"
           ? await this.sender.sendWhatsAppText({
               to: source.recipient,
               text: plan.body,

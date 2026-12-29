@@ -1,11 +1,6 @@
 import { readRecoveryCommonReference } from "./common-layout-policy.js";
+import { prepareRecoveryReplyDelivery, type ReplyDeliveryDependencies } from "./reply-delivery.js";
 import {
-  prepareCompositeReply,
-  type CompositeDependencies,
-} from "./composite.js";
-import {
-  buildRecoveryMultipartDeliveryPlan,
-  recoveryReplyBodyParts,
   composePublishedRecoveryReplyAnswer,
   type RecoveryCompositeMultipartDeliveryPlanV2,
   type WrapperSlot,
@@ -29,11 +24,7 @@ import type {
   VerifiedWrapperContext,
   WrappedResult,
 } from "../conversation-wrappers/contracts.js";
-import { prepareConversationDelivery } from "../conversation-product-media.js";
-import {
-  type ConversationLogoResolver,
-  type BrandMediaPolicyRef,
-} from "../conversation-brand-media.js";
+import type { BrandMediaPolicyRef } from "../conversation-brand-media.js";
 import {
   commonLayoutVariables,
   renderCommonLayoutBoundaries,
@@ -96,11 +87,7 @@ export async function composeCommonReply(
   input: RenderConversationResponseInput,
   context: VerifiedWrapperContext,
   selected: NonNullable<ReturnType<typeof selectedCommonLayout>>,
-  deps: {
-    logoResolver?: ConversationLogoResolver;
-    logger?: import("@modainteract/moda-interact-shared/logging").StructuredLogger;
-    mediaDependencies?: Parameters<typeof prepareConversationDelivery>[1];
-    compositeDependencies?: CompositeDependencies;
+  deps: ReplyDeliveryDependencies & {
     readReplyExecutionLimits?: typeof readRecoveryReplyExecutionLimits;
     readReplyLayouts?: typeof readRecoveryReplyLayouts;
     onRefusal?: (stage: string, reason: string) => void;
@@ -208,68 +195,20 @@ export async function composeCommonReply(
   const body = commonLayoutBody(commonLayout);
   if (Array.from(body).length > 4096)
     return refuse("WRAPPER_BODY", "OUTPUT_TOO_LONG");
-  const deadlineAt =
-    input.mediaDeadlineAt ?? input.commercePresentation?.deadlineAt ?? 0;
-  const signal = input.mediaSignal ?? input.commercePresentation?.signal;
-  const prepareMedia =
-    deps.compositeDependencies?.product ??
-    ((mediaInput) =>
-      prepareConversationDelivery(mediaInput, deps.mediaDependencies));
-  const row =
-    maxDeliveryParts >= 3 && mediaPresentation?.verifiedProducts
-      ? await prepareMedia({
-          body: commonLayout.variables["shop.name"],
-          binding: {
-            variable: "response.productImage",
-            placement: "BEFORE_BODY",
-            optional: true,
-          },
-          shopId: context.shopId,
-          displayedPairs: presentedPairs,
-          verifiedProducts: mediaPresentation.verifiedProducts,
-          deadlineAt,
-          signal,
-          productRow: true,
-        }).catch(() => undefined)
-      : undefined;
-  const bodyParts = recoveryReplyBodyParts(boundaries, row?.plan, maxDeliveryParts);
-  const includeHeader = maxDeliveryParts > MIN_RECOVERY_REPLY_DELIVERY_PARTS;
-  const prepared = includeHeader
-    ? await prepareCompositeReply(
-        {
-          common: commonLayout,
-          conversationId: input.conversationId,
-          messageIdentity: input.messageIdentity,
-          bodyParts,
-          deadlineAt,
-          ...(signal ? { signal } : {}),
-        },
-        {
-          ...deps.compositeDependencies,
-          ...(deps.logger ? { logger: deps.logger } : {}),
-          ...(deps.logoResolver ? { logoResolver: deps.logoResolver } : {}),
-        },
-      )
-    : null;
-  const compositeReceipt = prepared?.receipt;
-  const brandMediaPolicy = prepared?.policy;
-  const multipartPlan = prepared?.plan ?? buildRecoveryMultipartDeliveryPlan({
-    parts: includeHeader
-      ? [
-          {
-            role: "HEADER",
-            plan: {
-              schemaVersion: 1,
-              kind: "TEXT",
-              body: boundaries.header,
-            },
-          },
-          ...bodyParts,
-        ]
-      : bodyParts,
-    checkoutUrl: checkout,
-    checkoutFooter: "FINAL_PART",
-  });
+  const { multipartPlan, compositeReceipt, brandMediaPolicy } = await prepareRecoveryReplyDelivery(
+    {
+      common: commonLayout,
+      source: input.source,
+      conversationId: input.conversationId,
+      messageIdentity: input.messageIdentity,
+      verifiedProducts: mediaPresentation?.verifiedProducts,
+      displayedPairs: presentedPairs,
+      maxDeliveryParts,
+      deadlineAt: input.mediaDeadlineAt ?? input.commercePresentation?.deadlineAt ?? 0,
+      signal: input.mediaSignal ?? input.commercePresentation?.signal,
+    },
+    deps,
+  );
   const responseDigest = input.commercePresentation
     ? digest(
         stableJson({

@@ -22,6 +22,9 @@ import {
 } from "../../../../src/services/recovery-multipart/frozen.js";
 import { prepareFrozenCommonReply } from "../../../../src/services/recovery-multipart/preparation.js";
 import { verifiedReadyConversationBrandImage } from "../../../../src/services/shop-brand-media-runtime/resolver.js";
+type CompositeProductPreparer = NonNullable<
+  NonNullable<NonNullable<ConstructorParameters<typeof ConversationWrapperService>[0]>["compositeDependencies"]>["product"]
+>;
 const checkout = "https://shop.example/checkouts/current";
 const prepared: PreparedWrapper = {
   schemaVersion: 1,
@@ -205,7 +208,7 @@ function presentation(
 describe("one saved common recovery source production composition", () => {
   afterEach(() => vi.unstubAllEnvs());
   it.each([1, 2])(
-    "enforces the saved limit of %i parts without preparing product photos",
+    "keeps the basket photo when it fits the saved limit of %i parts",
     async (limit) => {
       const { service, mediaDependencies } = harness(undefined, limit);
       const answer = "Verified Product is available.";
@@ -214,22 +217,26 @@ describe("one saved common recovery source production composition", () => {
         messageIdentity: "message",
         source: "AI",
         responseBody: answer,
-        commercePresentation: presentation(answer),
+        basketProduct: presentation(answer).verifiedProducts,
+        mediaDeadlineAt: Date.now() + 15_000,
       });
       expect(result.kind).toBe("rendered");
       if (result.kind !== "rendered") throw new Error("reply not rendered");
-      expect(result.multipartPlan?.parts.map(({ role }) => role)).toEqual(
-        limit === 1 ? ["ANSWER"] : ["HEADER", "ANSWER"],
-      );
-      const { boundaries } = result.commonLayout!;
-      expect(result.multipartPlan?.parts.map(({ plan }) => plan.body)).toEqual(
-        limit === 1
-          ? [boundaries.header + boundaries.body + boundaries.footer]
-          : [boundaries.header, boundaries.body + boundaries.footer],
-      );
-      expect(
-        mediaDependencies.prepareConversationProductImage,
-      ).not.toHaveBeenCalled();
+      expect(result.multipartPlan?.parts).toEqual([
+        {
+          role: "ANSWER",
+          plan: {
+            schemaVersion: 1,
+            kind: "CTA_URL",
+            image: expect.objectContaining({ shopId: "shop" }),
+            body: answer,
+            footer: "https://shop.example",
+            checkoutUrl: checkout,
+            buttonLabel: "Return to checkout",
+          },
+        },
+      ]);
+      expect(mediaDependencies.prepareConversationProductImage).toHaveBeenCalledOnce();
     },
   );
   it("keeps the photo and answer when the ordered reply has no branding profile", async () => {
@@ -243,25 +250,14 @@ describe("one saved common recovery source production composition", () => {
       commercePresentation: presentation(answer),
     });
     if (result.kind !== "rendered") throw new Error("reply not rendered");
-    const { boundaries } = result.commonLayout!;
-    expect(result).toMatchObject({
-      kind: "rendered",
-      multipartPlan: {
-        parts: [
-          {
-            role: "HEADER",
-            plan: { kind: "TEXT", body: boundaries.header },
-          },
-          { role: "PRODUCT", plan: { kind: "IMAGE", body: "" } },
-          {
-            role: "ANSWER",
-            plan: { kind: "TEXT", body: boundaries.body + boundaries.footer },
-          },
-        ],
+    expect(result.multipartPlan?.parts).toMatchObject([
+      {
+        role: "ANSWER",
+        plan: { kind: "CTA_URL", body: result.commonLayout!.boundaries.body, footer: "https://shop.example", checkoutUrl: checkout },
       },
-    });
+    ]);
   });
-  it("keeps the complete fallback basket with a separate product image", async () => {
+  it("keeps the complete fallback basket with a basket photo", async () => {
     const { service, mediaDependencies } = harness(profiles[0]);
     const basket =
       "Saved basket snapshot\n1 × Verified Product\n1 × Beanie\n1 × Album";
@@ -278,7 +274,7 @@ describe("one saved common recovery source production composition", () => {
     expect(result.body).toContain(basket);
     expect(
       result.multipartPlan?.parts.filter(
-        (part) => part.plan.kind === "IMAGE",
+        (part) => part.plan.kind === "CTA_URL",
       ),
     ).toHaveLength(1);
     expect(
@@ -324,7 +320,12 @@ describe("one saved common recovery source production composition", () => {
         ...input,
         responseBody: header + prepared.body + footer,
       }),
-    ).resolves.toMatchObject({ kind: "rejected", reason: "PREPARED_INVALID" });
+    ).resolves.toMatchObject({
+      kind: "rendered",
+      body: prepared.body,
+      commonLayout: prepared.commonLayout,
+      multipartPlan: prepared.multipartPlan,
+    });
     await expect(
       service.renderConversationResponse({
         ...input,
@@ -355,17 +356,15 @@ describe("one saved common recovery source production composition", () => {
       );
       expect(result.body).toContain("Custom hello Saved Shop");
       expect(result.body).not.toContain("──────────");
-      expect(result.multipartPlan?.parts.map((p) => p.role)).toEqual([
-        "HEADER",
-        "ANSWER",
-      ]);
-      expect(result.multipartPlan!.parts[0]!.plan.body).toBe(
-        result.commonLayout!.boundaries.header,
-      );
-      expect(result.multipartPlan!.parts[1]!.plan.body).toBe(
-        answer + result.commonLayout!.boundaries.footer,
-      );
-      if (source === "HUMAN") {
+      if (source === "AI") {
+        expect(result.multipartPlan?.parts).toMatchObject([
+          { role: "ANSWER", plan: { kind: "TEXT", body: `Saved Shop\n\n${answer}\n\nhttps://shop.example\n${checkout}` } },
+        ]);
+      } else {
+        expect(result.multipartPlan?.parts).toMatchObject([
+          { role: "HEADER", plan: { body: result.commonLayout!.boundaries.header } },
+          { role: "ANSWER", plan: { body: answer + result.commonLayout!.boundaries.footer } },
+        ]);
         const service = new HumanWrapperPreparationService(f.service);
         expect(
           await service.prepare({
@@ -391,31 +390,31 @@ describe("one saved common recovery source production composition", () => {
     },
   );
   it.each([false, true])(
-    "keeps the product separate and preserves the complete answer (long: %s)",
+    "keeps the photo and complete answer within the message limits (long: %s)",
     async (long) => {
       const f = harness(),
         answer = long
-          ? "A complete answer. ".repeat(80)
+          ? "A complete answer. ".repeat(80).trimEnd()
           : "Grounded product answer.";
       const result = await f.service.renderConversationResponse({
         conversationId: "conversation",
         messageIdentity: "message",
         source: "AI",
         responseBody: answer,
-        commercePresentation: presentation(answer),
+        basketProduct: presentation(answer).verifiedProducts,
+        mediaDeadlineAt: Date.now() + 15_000,
       });
       expect(result.kind).toBe("rendered");
       if (result.kind !== "rendered") throw Error("fixture");
-      expect(result.multipartPlan!.parts.map((p) => p.role)).toEqual(
-        ["HEADER", "PRODUCT", "ANSWER"],
-      );
-      expect(result.multipartPlan!.parts[1]!.plan).toMatchObject({
-        kind: "IMAGE",
-        image: f.image,
-      });
-      expect(result.multipartPlan!.parts.at(-1)!.plan.body).toBe(
-        result.commonLayout!.boundaries.body +
-          result.commonLayout!.boundaries.footer,
+      expect(result.multipartPlan!.parts).toMatchObject(
+        long
+          ? [
+              { role: "PRODUCT", plan: { kind: "IMAGE", image: f.image, body: "" } },
+              { role: "ANSWER", plan: { kind: "TEXT", body: `${answer}\n\nhttps://shop.example\n${checkout}` } },
+            ]
+          : [
+              { role: "ANSWER", plan: { kind: "CTA_URL", image: f.image, body: answer, footer: "https://shop.example", checkoutUrl: checkout } },
+            ],
       );
       expect(
         f.mediaDependencies.prepareConversationProductImage,
@@ -435,7 +434,6 @@ describe("one saved common recovery source production composition", () => {
       kind: "rendered",
       multipartPlan: {
         parts: [
-          { role: "HEADER", plan: { kind: "TEXT" } },
           { role: "ANSWER", plan: { kind: "TEXT" } },
         ],
       },
@@ -504,10 +502,7 @@ describe("one saved common recovery source production composition", () => {
       repository: f.repository,
       logger: { warn } as never,
     });
-    const header =
-      "Custom hello Saved Shop\nCustom site https://shop.example\n";
-    const footer = `\n\nCustom basket footer\n${checkout}`;
-    const responseBody = header + header + "Exact answer" + footer + footer;
+    const responseBody = "Confidential reply\u0000invalid";
     expect(
       await service.renderConversationResponse({
         conversationId: "conversation",
@@ -525,7 +520,7 @@ describe("one saved common recovery source production composition", () => {
         definitionId: "definition",
         localeId: "locale",
         stage: "WRAPPER_BODY",
-        reason: "ALREADY_WRAPPED",
+        reason: "INVALID_INPUT",
       },
     );
   });
@@ -667,18 +662,7 @@ describe("published recovery reply with branded header", () => {
         };
       },
     );
-    const service = new ConversationWrapperService({
-      repository: f.repository,
-      logoResolver: f.logoResolver,
-      readReplyExecutionLimits: async () => ({
-        modelSteps: 12,
-        remoteCalls: 10,
-      }),
-      compositeDependencies: {
-        prepare,
-        settings: f.mediaDependencies.readShopBrandPublicMediaConfiguration,
-        credentials: f.mediaDependencies.readR2Configuration,
-        product: async (input) => {
+    const prepareProduct = vi.fn<CompositeProductPreparer>(async (input) => {
           const image = {
             ...f.image,
             publicUrl: `https://media.example/${f.image.objectKey}`,
@@ -693,10 +677,22 @@ describe("published recovery reply with branded header", () => {
             mediaStage: "READY",
             durationMs: 1,
           };
-        },
+    });
+    const service = new ConversationWrapperService({
+      repository: f.repository,
+      logoResolver: f.logoResolver,
+      readReplyExecutionLimits: async () => ({
+        modelSteps: 12,
+        remoteCalls: 10,
+      }),
+      compositeDependencies: {
+        prepare,
+        settings: f.mediaDependencies.readShopBrandPublicMediaConfiguration,
+        credentials: f.mediaDependencies.readR2Configuration,
+        product: prepareProduct,
       },
     });
-    return { ...f, service, prepare };
+    return { ...f, service, prepare, prepareProduct };
   }
   async function render(
     f: ReturnType<typeof fixture>,
@@ -715,39 +711,29 @@ describe("published recovery reply with branded header", () => {
     if (result.kind !== "rendered") throw Error("fixture");
     return result;
   }
-  it("freezes a logo-and-name header, product photo, then the full AI answer", async () => {
+  it("freezes the branded product photo, complete answer and checkout button together", async () => {
     const f = fixture();
     const result = await render(f, "AI", true);
-    const [brand, photo, answer] = result.multipartPlan!.parts;
-    expect(brand).toMatchObject({
-      role: "HEADER",
-      plan: {
-        kind: "COMPOSITE_IMAGE",
-        body: "",
-        image: {
-          provenance: { product: null, displayName: "Saved Shop" },
+    expect(result.multipartPlan!.parts).toMatchObject([
+      {
+        role: "ANSWER",
+        plan: {
+          kind: "CTA_URL",
+          image: { productId: "selected" },
+          body: result.commonLayout!.boundaries.body,
+          footer: "https://shop.example",
+          checkoutUrl: checkout,
         },
       },
-    });
-    expect(photo).toMatchObject({
-      role: "PRODUCT",
-      plan: { kind: "IMAGE", body: "", image: { productId: "selected" } },
-    });
-    expect(answer).toMatchObject({
-      role: "ANSWER",
-      plan: {
-        kind: "TEXT",
-        body:
-          result.commonLayout!.boundaries.body +
-          result.commonLayout!.boundaries.footer,
-      },
-    });
+    ]);
+    expect(f.prepareProduct).toHaveBeenCalledWith(expect.objectContaining({
+      branding: { shopName: "Saved Shop", logo: expect.any(Object) },
+    }));
     const frozen = prepareFrozenCommonReply({
       common: result.commonLayout!,
       preparation: {
         plan: result.multipartPlan!,
-        compositeReceipt: result.compositeReceipt!,
-        policyRef: result.brandMediaPolicy!,
+        policyRef: null,
         receipt: {
           sourceKind: "MESSAGE",
           sourceId: "message",
@@ -794,35 +780,42 @@ describe("published recovery reply with branded header", () => {
       const result = await render(f, source, source === "AI"),
         parts = result.multipartPlan!.parts,
         part = parts.at(-1)!.plan;
-      expect(parts[0]!.plan).toMatchObject({ kind: "COMPOSITE_IMAGE", body: "" });
-      expect(parts.map(({ role }) => role)).toEqual(
-        source === "AI" ? ["HEADER", "PRODUCT", "ANSWER"] : ["HEADER", "ANSWER"],
-      );
-      expect(part.body).toBe(
-        result.commonLayout!.boundaries.body +
-          result.commonLayout!.boundaries.footer,
-      );
-      expect(part.body.split("https://shop.example").length - 1).toBe(2); // website and distinct checkout URL, never rewritten
-      expect(part.body).toContain(
-        "Website: https://shop.example\nCheckout:\n" + checkout,
-      );
-      expect(part.body.endsWith(checkout)).toBe(true);
-      expect(f.prepare.mock.calls[0]![0].provenance.headerText).toBe(
-        "Shop: Saved Shop\n──────────\n",
-      );
-      expect(f.prepare.mock.calls[0]![0].provenance.displayName).toBe(
-        "Saved Shop",
-      );
-      expect(f.prepare.mock.calls[0]![0].provenance.headerText).not.toContain(
-        "https://",
-      );
+      if (source === "AI") {
+        expect(parts).toMatchObject([{
+          role: "ANSWER",
+          plan: { kind: "CTA_URL", body: result.commonLayout!.boundaries.body, footer: "https://shop.example", checkoutUrl: checkout },
+        }]);
+      } else {
+        expect(parts[0]!.plan).toMatchObject({ kind: "COMPOSITE_IMAGE", body: "" });
+        expect(parts.map(({ role }) => role)).toEqual(
+          ["HEADER", "ANSWER"],
+        );
+        expect(part.body).toBe(
+          result.commonLayout!.boundaries.body +
+            result.commonLayout!.boundaries.footer,
+        );
+        expect(part.body.split("https://shop.example").length - 1).toBe(2); // website and distinct checkout URL, never rewritten
+        expect(part.body).toContain(
+          "Website: https://shop.example\nCheckout:\n" + checkout,
+        );
+        expect(part.body.endsWith(checkout)).toBe(true);
+        expect(f.prepare.mock.calls[0]![0].provenance.headerText).toBe(
+          "Shop: Saved Shop\n──────────\n",
+        );
+        expect(f.prepare.mock.calls[0]![0].provenance.displayName).toBe(
+          "Saved Shop",
+        );
+        expect(f.prepare.mock.calls[0]![0].provenance.headerText).not.toContain(
+          "https://",
+        );
+      }
       const sourceId = source === "HUMAN" ? "command" : "message";
       const frozen = prepareFrozenCommonReply({
         common: result.commonLayout!,
         preparation: {
           plan: result.multipartPlan!,
-          compositeReceipt: result.compositeReceipt!,
-          policyRef: result.brandMediaPolicy!,
+          ...(result.compositeReceipt ? { compositeReceipt: result.compositeReceipt } : {}),
+          policyRef: result.brandMediaPolicy ?? null,
           receipt: {
             sourceKind: source === "HUMAN" ? "HUMAN_COMMAND" : "MESSAGE",
             sourceId,
@@ -852,7 +845,7 @@ describe("published recovery reply with branded header", () => {
     },
   );
   it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
-    "retains a verified %s product below a text merchant header without a logo",
+    "retains a verified %s product under the shop name when the logo is unavailable",
     async (platform) => {
       const f = harness(profiles[0]);
       const p = presentation("Verified recommendation");
@@ -871,33 +864,15 @@ describe("published recovery reply with branded header", () => {
         throw Error("fixture");
       expect(r.compositeReceipt).toBeUndefined();
       expect(r.brandMediaPolicy).toBeUndefined();
-      expect(r.multipartPlan.parts).toEqual([
-        {
-          role: "HEADER",
-          plan: {
-            schemaVersion: 1,
-            kind: "TEXT",
-            body: r.commonLayout.boundaries.header,
-          },
-        },
-        {
-          role: "PRODUCT",
-          plan: {
-            schemaVersion: 1,
-            kind: "IMAGE",
-            image: f.image,
-            body: "",
-          },
-        },
+      expect(r.multipartPlan.parts).toMatchObject([
         {
           role: "ANSWER",
-          plan: {
-            schemaVersion: 1,
-            kind: "TEXT",
-            body: r.commonLayout.boundaries.body + r.commonLayout.boundaries.footer,
-          },
+          plan: { kind: "CTA_URL", image: f.image, body: r.commonLayout.boundaries.body, footer: "https://shop.example", checkoutUrl: checkout },
         },
       ]);
+      expect(f.mediaDependencies.prepareConversationProductImage).toHaveBeenCalledWith(
+        expect.objectContaining({ branding: { shopName: "Saved Shop", logo: null } }),
+      );
       expect(
         f.mediaDependencies.prepareConversationProductImage,
       ).toHaveBeenCalledOnce();
@@ -927,35 +902,16 @@ describe("published recovery reply with branded header", () => {
         now: new Date(),
       });
       expect(requireFrozenMultipart(source)).toEqual(source);
-      expect(
-        r.multipartPlan.parts.filter((part) =>
-          part.plan.body.includes(checkout),
-        ),
-      ).toHaveLength(1);
     },
   );
-  it("keeps the already-prepared product when composite rendering is omitted", async () => {
+  it("uses a name-only branded photo when the logo cannot be resolved", async () => {
     const f = fixture();
-    f.prepare.mockResolvedValueOnce({
-      kind: "OMITTED",
-      reason: "HEADER_OVERFLOW",
-      stage: "TRANSFORM",
-      durationMs: 1,
-    } as never);
-    const r = await render(f, "AI", true);
-    expect(r.compositeReceipt).toBeUndefined();
-    expect(r.multipartPlan!.parts.map((part) => part.role)).toEqual([
-      "HEADER",
-      "PRODUCT",
-      "ANSWER",
-    ]);
-    expect(r.multipartPlan!.parts[1]!.plan.kind).toBe("IMAGE");
-    expect(r.body).toBe(
-      r.commonLayout!.boundaries.header +
-        r.commonLayout!.boundaries.body +
-        r.commonLayout!.boundaries.footer,
-    );
-    expect(f.prepare).toHaveBeenCalledOnce();
+    f.logoResolver.mockRejectedValueOnce(new Error("Logo unavailable"));
+    const result = await render(f, "AI", true);
+    expect(result.multipartPlan!.parts[0]!.plan.kind).toBe("CTA_URL");
+    expect(f.prepareProduct).toHaveBeenCalledWith(expect.objectContaining({
+      branding: { shopName: "Saved Shop", logo: null },
+    }));
   });
   it("never uses a prepared image for a different or unverified product", async () => {
     const f = harness(profiles[0]);
@@ -974,13 +930,12 @@ describe("published recovery reply with branded header", () => {
       mediaDeadlineAt: Date.now() + 15000,
     });
     if (r.kind !== "rendered") throw Error("fixture");
-    expect(r.multipartPlan!.parts.map(({ role }) => role)).toEqual([
-      "HEADER",
-      "ANSWER",
+    expect(r.multipartPlan!.parts).toMatchObject([
+      {
+        role: "ANSWER",
+        plan: { kind: "TEXT", body: `Saved Shop\n\n${r.commonLayout!.boundaries.body}\n\nhttps://shop.example\n${checkout}` },
+      },
     ]);
-    expect(r.multipartPlan!.parts.at(-1)!.plan.body).toBe(
-      r.commonLayout!.boundaries.body + r.commonLayout!.boundaries.footer,
-    );
   });
   it.each([null, false])(
     "preserves the complete rich DETAIL shipping answer rather than briefly rewriting it (%s)",
@@ -1026,12 +981,13 @@ describe("published recovery reply with branded header", () => {
       const answer = "😀".repeat(1100);
       const result = await render(f, source, false, answer);
       expect(result.commonLayout!.boundaries.body).toBe(answer);
-      expect(result.multipartPlan!.parts.map(({ role }) => role)).toEqual([
-        "HEADER",
-        "ANSWER",
-      ]);
+      expect(result.multipartPlan!.parts.map(({ role }) => role)).toEqual(
+        source === "AI" ? ["ANSWER"] : ["HEADER", "ANSWER"],
+      );
       expect(result.multipartPlan!.parts.at(-1)!.plan.body).toBe(
-        answer + result.commonLayout!.boundaries.footer,
+        source === "AI"
+          ? `Saved Shop\n\n${answer}\n\nhttps://shop.example\n${checkout}`
+          : answer + result.commonLayout!.boundaries.footer,
       );
     },
   );
@@ -1084,7 +1040,7 @@ describe("published recovery reply with branded header", () => {
       previousApplication: first,
     });
     expect(r).toEqual({ ...first, replayed: true });
-    expect(f.prepare).toHaveBeenCalledTimes(1);
+    expect(f.prepareProduct).toHaveBeenCalledOnce();
   });
   it("keeps checkout-footer application policy in Background while Shared binds alternate supplied parts safely", async () => {
     const f = fixture(),

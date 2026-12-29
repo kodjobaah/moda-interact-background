@@ -12,7 +12,7 @@ import {
   type CommerceResponseContract,
 } from "@modainteract/moda-interact-shared/commerce";
 import type { TerminalDecisionInput } from "@modainteract/moda-interact-shared/commerce/runner";
-import { makeRecoveryTerminalFinalizer } from "../../../src/commerce/recovery-terminal-finalizer.js";
+import { makeRecoveryTerminalFinalizer } from "@modainteract/moda-interact-shared/commerce/runner";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 const pair = { productId: "product-1", variantId: null };
 const observedProduct = {
@@ -273,14 +273,16 @@ describe("application flat terminal finalization", () => {
       [{ productId: 3, variantId: null }],
       [pair, pair, pair, pair],
     ].map((selections) => [selections]),
-  )("refuses invalid selected identity arrays", (selections) => {
+  )("keeps the model reply when a selected identity array is invalid", (selections) => {
     const { project, common } = setup();
-    expect(
-      project("recovery_complete_details_with_context", {
-        ...common,
-        productDetailSelections: selections,
-      }).kind,
-    ).toBe("invalid");
+    expect(project("recovery_complete_details_with_context", {
+      ...common,
+      productDetailSelections: selections,
+    })).toMatchObject({
+      kind: "decision",
+      retainedSelectionDraft: true,
+      value: { replyText: common.replyText, details: {}, evidenceIds: [] },
+    });
   });
   it("unions every explicit same-mode identity in first-occurrence order without changing the raw batch", () => {
     const { project, port } = setup();
@@ -369,35 +371,37 @@ describe("application flat terminal finalization", () => {
       "invalid",
     );
   });
-  it("refuses extra fields, missing fields, invalid language pair and recommendation version", () => {
+  it("preserves the reply when supporting fields are missing, unexpected or invalid", () => {
     const { project, common } = setup();
-    expect(
-      project("recovery_complete_answer", {
-        ...common,
-        productId: "not-selected",
-      }).kind,
-    ).toBe("invalid");
-    expect(
-      project("recovery_complete_answer", {
-        replyText: "missing language/evidence",
-      }).kind,
-    ).toBe("invalid");
-    expect(
-      project("recovery_complete_answer", {
+    for (const [name, args] of [
+      ["recovery_complete_answer", { ...common, productId: "not-selected" }],
+      ["recovery_complete_answer", { replyText: common.replyText }],
+      ["recovery_complete_answer", {
         ...common,
         detectedLanguageTag: "en",
         detectedLanguageConfidence: null,
-      }).kind,
-    ).toBe("invalid");
-    expect(
-      project("recovery_complete_recommendations", {
+      }],
+      ["recovery_complete_recommendations", {
         ...common,
         productRecommendationVersion: "2",
         productRecommendations: [pair],
-      }).kind,
-    ).toBe("invalid");
+      }],
+    ] as const) {
+      expect(project(name, args)).toMatchObject({
+        kind: "decision",
+        retainedSelectionDraft: true,
+        value: {
+          replyText: common.replyText,
+          detectedLanguageTag: null,
+          detectedLanguageConfidence: null,
+          evidenceIds: [],
+          details: {},
+        },
+      });
+    }
+    expect(project("recovery_complete_answer", { evidenceIds: [] }).kind).toBe("invalid");
   });
-  it("keeps a verified product selection when its shipping adjunct has no evidence", () => {
+  it("keeps the original reply when a shipping adjunct cannot be verified", () => {
     const { project, common } = setup();
     const productOnly = observations.slice(0, 1);
     const args = {
@@ -405,37 +409,14 @@ describe("application flat terminal finalization", () => {
       shippingInformationSelection: pair,
       responseDisposition: "SHIPPING_INFORMATION_UNVERIFIED",
     };
-    expect(
-      project(
-        "recovery_complete_details_with_context",
-        { ...args, productDetailSelections: [pair] },
-        null,
-        productOnly,
-      ),
-    ).toMatchObject({
+    expect(project("recovery_complete_details_with_context", {
+      ...args,
+      productDetailSelections: [pair],
+    }, null, productOnly)).toMatchObject({
       kind: "decision",
-      value: { details: { productDetailSelections: [pair] } },
+      retainedSelectionDraft: true,
+      value: { answerKind: "ANSWER", replyText: common.replyText, details: {}, evidenceIds: [] },
     });
-    const result = project(
-      "recovery_complete_recommendations",
-      {
-        ...args,
-        productRecommendationVersion: "1",
-        productRecommendations: [pair],
-      },
-      null,
-      productOnly,
-    );
-    expect(result.kind).toBe("decision");
-    if (result.kind !== "decision")
-      throw new Error("Expected catalogue decision");
-    expect(result.value.details).toEqual({
-      productRecommendationVersion: "1",
-      productRecommendations: [pair],
-    });
-    expect(
-      project("recovery_complete_shipping", args, null, productOnly).kind,
-    ).toBe("invalid");
   });
   it("preserves explicitly selected shipping adjuncts on each sole product family", () => {
     const { project, common } = setup();
@@ -521,76 +502,40 @@ describe("application flat terminal finalization", () => {
       "recovery_complete_referral",
     ]);
   });
-  it("reports an unverified variant without logging its identity and accepts the verified subset", () => {
-    const rejections: unknown[][] = [];
-    const { project, common } = setup(undefined, (...args) =>
-      rejections.push(args),
-    );
+  it("retains model prose when a catalogue selection contains an unobserved variant", () => {
+    const { project, common } = setup();
     const name = "recovery_complete_details_with_context";
-    const rejected = project(name, {
+    expect(project(name, {
       ...common,
       productDetailSelections: [pair, { ...pair, variantId: "unverified" }],
+    })).toMatchObject({
+      kind: "decision",
+      retainedSelectionDraft: true,
+      value: { replyText: common.replyText, details: {}, evidenceIds: [] },
     });
-    expect(rejected).toMatchObject({
-      kind: "invalid",
-      repairReason: "UNVERIFIED_PRODUCT_SELECTION",
+    expect(project(name, { ...common, productDetailSelections: [pair] })).toMatchObject({
+      kind: "decision",
+      value: { details: { productDetailSelections: [pair] } },
     });
-    expect(rejections).toEqual([
-      ["PRODUCT_PAIR_NOT_VERIFIED", "productDetailSelections", 3],
-    ]);
-    expect(
-      project(name, { ...common, productDetailSelections: [pair] }).kind,
-    ).toBe("decision");
   });
-  it("refuses unobserved or foreign product/shipping identities without filling them", () => {
+  it("retains the shipping answer without an unobserved or foreign shipping reference", () => {
     const { project, common } = setup();
-    expect(
-      project(
-        "recovery_complete_details_with_context",
-        { ...common, productDetailSelections: [pair] },
-        null,
-        [],
-      ).kind,
-    ).toBe("invalid");
-    expect(
-      project("recovery_complete_details_with_context", {
-        ...common,
-        productDetailSelections: [{ ...pair, productId: "foreign" }],
-      }).kind,
-    ).toBe("invalid");
-    expect(
-      project(
-        "recovery_complete_shipping",
-        {
-          ...common,
-          shippingInformationSelection: pair,
-          responseDisposition: "STANDARD",
-        },
-        null,
-        [],
-      ).kind,
-    ).toBe("invalid");
-    expect(
-      project("recovery_complete_shipping_unverified", common, null, []).kind,
-    ).toBe("invalid");
-    const foreign = [
-      toolResult("commerce_get_shipping_information", {
-        ...shippingData(false),
-        provider: "WOOCOMMERCE",
-      }),
-    ];
-    expect(
-      project(
-        "recovery_complete_shipping",
-        {
-          ...common,
-          shippingInformationSelection: pair,
-          responseDisposition: "STANDARD",
-        },
-        null,
-        foreign,
-      ).kind,
-    ).toBe("invalid");
+    const args = {
+      ...common,
+      shippingInformationSelection: { ...pair, variantId: "unobserved" },
+      responseDisposition: "SHIPPING_INFORMATION_UNVERIFIED",
+    };
+    const foreign = [toolResult("commerce_get_shipping_information", {
+      ...shippingData(false),
+      provider: "WOOCOMMERCE",
+    })];
+    for (const evidence of [observations, [], foreign]) {
+      expect(project("recovery_complete_shipping", args, null, evidence)).toMatchObject({
+        kind: "decision",
+        retainedSelectionDraft: true,
+        value: { answerKind: "ANSWER", replyText: common.replyText, details: {}, evidenceIds: [] },
+      });
+    }
   });
   it.each([
     "STANDARD",
@@ -701,33 +646,31 @@ describe("application flat terminal finalization", () => {
       "SHIPPING_INFORMATION_UNVERIFIED",
     ]);
   });
-  it("keeps evidence authority explicit and preserves the existing ineligible-evidence referral", () => {
+  it("keeps the model reply when evidence is ineligible or its validator is unavailable", () => {
     const absent = setup();
-    const args = { ...absent.common, evidenceIds: ["a".repeat(64)] };
-    expect(absent.project("recovery_complete_answer", args).kind).toBe(
-      "invalid",
-    );
     const rejected = setup(() => false);
-    expect(rejected.project("recovery_complete_answer", args)).toMatchObject({
-      kind: "decision",
-      value: {
-        answerKind: "REFER_TO_STORE",
-        referralReason: "UNVERIFIABLE_FACTS",
-        evidenceIds: [],
-        details: {},
-      },
+    const failed = setup(() => {
+      throw new Error("eligibility unavailable");
     });
+    const args = { ...absent.common, evidenceIds: ["a".repeat(64)] };
+    for (const fixture of [absent, rejected, failed]) {
+      expect(fixture.project("recovery_complete_answer", args)).toMatchObject({
+        kind: "decision",
+        retainedSelectionDraft: true,
+        value: {
+          answerKind: "ANSWER",
+          referralReason: null,
+          replyText: absent.common.replyText,
+          evidenceIds: [],
+          details: {},
+        },
+      });
+    }
     const accepted = setup(() => true);
     expect(accepted.project("recovery_complete_answer", args)).toMatchObject({
       kind: "decision",
       value: { answerKind: "ANSWER", evidenceIds: args.evidenceIds },
     });
-    const failed = setup(() => {
-      throw new Error("eligibility unavailable");
-    });
-    expect(failed.project("recovery_complete_answer", args).kind).toBe(
-      "invalid",
-    );
   });
   it.each(["recovery_complete_details", "recovery_complete_options"])(
     "accepts only model-selected identity fields for %s",

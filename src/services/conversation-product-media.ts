@@ -7,7 +7,7 @@ import {
   type ConversationProductImageBinding,
   type ConversationVerifiedProducts,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
-import { prepareConversationProductImage } from "@modainteract/moda-interact-shared/commerce/presentation/node";
+import { prepareConversationProductImage, type ConversationProductImageBranding } from "@modainteract/moda-interact-shared/commerce/presentation/node";
 import {
   readR2Configuration,
   readShopBrandPublicMediaConfiguration,
@@ -25,6 +25,7 @@ export async function prepareConversationDelivery(
     deadlineAt: number;
     signal?: AbortSignal | undefined;
     productRow?: boolean;
+    branding?: ConversationProductImageBranding;
   },
   deps = {
     readR2Configuration,
@@ -116,6 +117,7 @@ export async function prepareConversationDelivery(
   const result = await deps.prepareConversationProductImage({
     source,
     ...(row && row.length > 1 ? { additionalSources: row.slice(1) } : {}),
+    ...(input.branding ? { branding: input.branding } : {}),
     ...config,
     ...mediaBudget,
     signal,

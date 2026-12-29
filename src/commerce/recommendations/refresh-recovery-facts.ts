@@ -1,7 +1,6 @@
 import {
   canonicalJson,
   CommerceToolOutputs,
-  isCommerceShippingObservationForSelection,
   productBelongsToDomain,
 } from "@modainteract/moda-interact-shared/commerce";
 import type prisma from "../../lib/db.js";
@@ -18,7 +17,10 @@ import type {
   VerifiedDiscountDetails,
   VerifiedDiscountOptions,
 } from "./offer-terms.js";
-import { selectShippingPresentation } from "./shipping.js";
+import {
+  verifyRefreshedRecoveryShipping,
+  type RecoveryShippingEvidence,
+} from "@modainteract/moda-interact-shared/commerce/presentation";
 
 export type RecoveryVerificationContext = Pick<
   ReturnType<typeof createRecoveryTools>,
@@ -272,12 +274,9 @@ export async function refreshRecoveryDiscountDetails(
   return refreshedDetails;
 }
 
-type ShippingIdentity = { productId: string | null; variantId: string | null };
-
 export async function refreshRecoveryShipping(
   {
     recommendationObservations,
-    recommendationContext,
     available,
     assertCurrent,
     observeMcp,
@@ -285,82 +284,39 @@ export async function refreshRecoveryShipping(
     signal,
     descriptors,
   }: RecoveryVerificationContext,
-  shippingSelection: ShippingIdentity | null | undefined,
-  shippingArgs: ShippingIdentity | null,
+  evidence: RecoveryShippingEvidence | undefined,
   shippingPlanned: boolean,
   calls: VerificationCallBudget,
 ) {
-  let shippingPresentation:
-    ReturnType<typeof selectShippingPresentation> | undefined;
-  if (shippingSelection && shippingArgs) {
-    const args = shippingArgs;
-    const observed = recommendationObservations.latest(
-      "commerce_get_shipping_information",
-      args,
+  if (!evidence || !shippingPlanned || calls.used >= (calls.limit ?? 10)) return;
+  const invocation = (await available()).get("commerce_get_shipping_information");
+  if (!invocation) return;
+  const args = evidence.selection;
+  await assertCurrent();
+  calls.used += 1;
+  const refreshed = await observeMcp(() => client.call(invocation, args, signal));
+  await assertCurrent();
+  if (refreshed.status !== "OK")
+    throw new CommerceHostError(
+      refreshed.code,
+      refreshed.retryable,
+      hostDiagnostic("host.runner_result", "HOST_RUNNER_FAILURE"),
     );
-    const shippingInvocation =
-      shippingPlanned &&
-      observed &&
-      isCommerceShippingObservationForSelection({
-        selection: shippingSelection,
-        observation: observed.output,
-        provider: recommendationContext.provider,
-      }) &&
-      calls.used < (calls.limit ?? 10) &&
-      (await available()).get("commerce_get_shipping_information");
-    if (shippingInvocation) {
-      await assertCurrent();
-      calls.used += 1;
-      const refreshed = await observeMcp(() =>
-        client.call(shippingInvocation, args, signal),
-      );
-      await assertCurrent();
-      if (refreshed.status !== "OK")
-        throw new CommerceHostError(
-          refreshed.code,
-          refreshed.retryable,
-          hostDiagnostic("host.runner_result", "HOST_RUNNER_FAILURE"),
-        );
-      const output =
-        CommerceToolOutputs.commerce_get_shipping_information.safeParse(
-          refreshed.data,
-        );
-      if (!output.success)
-        throw new CommerceHostError(
-          "INCOMPATIBLE_VERSION",
-          false,
-          hostDiagnostic("mcp.tool_result", "MCP_TOOL_RESULT_SCHEMA_INVALID"),
-          output.error,
-        );
-      recommendationObservations.record({
-        toolName: "commerce_get_shipping_information",
-        descriptorIdentity: canonicalJson(
-          descriptors.find(
-            (descriptor) =>
-              descriptor.name === "commerce_get_shipping_information",
-          ),
-        ),
-        arguments: args,
-        output: output.data,
-      });
-      if (
-        "product" in output.data &&
-        isCommerceShippingObservationForSelection({
-          selection: shippingSelection,
-          observation: output.data,
-          provider: recommendationContext.provider,
-        })
-      )
-        shippingPresentation = selectShippingPresentation({
-          selection: shippingSelection,
-          observation: observed.output as ReturnType<
-            typeof CommerceToolOutputs.commerce_get_shipping_information.parse
-          >,
-          refreshed: output.data as ReturnType<
-            typeof CommerceToolOutputs.commerce_get_shipping_information.parse
-          >,
-        });
-    }
-  }
-  return shippingPresentation;
+  const output = CommerceToolOutputs.commerce_get_shipping_information.safeParse(refreshed.data);
+  if (!output.success)
+    throw new CommerceHostError(
+      "INCOMPATIBLE_VERSION",
+      false,
+      hostDiagnostic("mcp.tool_result", "MCP_TOOL_RESULT_SCHEMA_INVALID"),
+      output.error,
+    );
+  recommendationObservations.record({
+    toolName: "commerce_get_shipping_information",
+    descriptorIdentity: canonicalJson(descriptors.find((descriptor) =>
+      descriptor.name === "commerce_get_shipping_information",
+    )),
+    arguments: args,
+    output: output.data,
+  });
+  return verifyRefreshedRecoveryShipping(evidence, output.data);
 }
