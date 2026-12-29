@@ -1,5 +1,7 @@
+import type { ConversationVerifiedProducts } from "@modainteract/moda-interact-shared/commerce/presentation";
 import {
   CommerceConversationProductContextSchema,
+  mergeConversationProductContext,
   recordCommerceProductPresentation,
   type CommerceConversationProductContext,
 } from "@modainteract/moda-interact-shared/commerce";
@@ -30,4 +32,28 @@ export function presentedProductContext(
     platform: context.platform,
     now: now.getTime(),
   });
+}
+
+export function mergeBasketPhotoProductContext(
+  context: CommerceConversationProductContext | null | undefined,
+  photo: ConversationVerifiedProducts,
+  conversationId: string,
+  now: Date,
+) {
+  return mergeConversationProductContext(
+    context ?? null,
+    [
+      {
+        toolName: "commerce_get_product",
+        products: photo.products,
+        observedAt: now.toISOString(),
+      },
+    ],
+    {
+      shopId: photo.shopId,
+      conversationId,
+      platform: photo.platform,
+      now: now.getTime(),
+    },
+  );
 }

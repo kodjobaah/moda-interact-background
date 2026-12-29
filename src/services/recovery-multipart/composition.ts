@@ -195,7 +195,7 @@ export async function composeCommonReply(
   const body = commonLayoutBody(commonLayout);
   if (Array.from(body).length > 4096)
     return refuse("WRAPPER_BODY", "OUTPUT_TOO_LONG");
-  const { multipartPlan, compositeReceipt, brandMediaPolicy } = await prepareRecoveryReplyDelivery(
+  const { multipartPlan, compositeReceipt, brandMediaPolicy, basketPhoto } = await prepareRecoveryReplyDelivery(
     {
       common: commonLayout,
       source: input.source,
@@ -203,6 +203,7 @@ export async function composeCommonReply(
       messageIdentity: input.messageIdentity,
       verifiedProducts: mediaPresentation?.verifiedProducts,
       displayedPairs: presentedPairs,
+      findBasketPhoto: input.commercePresentation?.findBasketPhoto ?? input.findBasketPhoto,
       maxDeliveryParts,
       deadlineAt: input.mediaDeadlineAt ?? input.commercePresentation?.deadlineAt ?? 0,
       signal: input.mediaSignal ?? input.commercePresentation?.signal,
@@ -271,7 +272,10 @@ export async function composeCommonReply(
     recoveryCheckoutUrl: checkout,
     commonLayout,
     multipartPlan,
-    presentedPairs,
+    presentedPairs: basketPhoto
+      ? basketPhoto.products.map(({ productId, variantId }) => ({ productId, variantId }))
+      : presentedPairs,
+    ...(basketPhoto ? { basketPhoto } : {}),
     ...(compositeReceipt ? { compositeReceipt } : {}),
     ...(brandMediaPolicy ? { brandMediaPolicy } : {}),
   };

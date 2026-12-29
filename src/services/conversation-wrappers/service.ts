@@ -22,6 +22,7 @@ import {
   hasPreparedRecoveryCheckoutFooter,
   recoveryReplyContentPreserved,
 } from "./recovery-checkout-footer.js";
+import { prepareReplyProductMedia } from "../recovery-multipart/reply-product-media.js";
 import { prepareConversationDelivery } from "../conversation-product-media.js";
 import {
   ConversationMediaDeliveryPlanSchema,
@@ -520,10 +521,16 @@ export class ConversationWrapperService {
         }
         if (!selected || selected === "invalid")
           return this.refuse("rejected", "DEFINITION_UNAVAILABLE", input);
-        const mediaResult = await prepareConversationDelivery(
-          { ...planInput, binding: prepared?.productImage },
-          this.dependencies.mediaDependencies,
+        const mediaInput = { ...planInput, binding: prepared?.productImage };
+        const prepareMedia = (input: Parameters<typeof prepareConversationDelivery>[0]) =>
+          prepareConversationDelivery(input, this.dependencies.mediaDependencies);
+        const { row, basketPhoto } = await prepareReplyProductMedia(
+          mediaInput, prepareMedia, input.commercePresentation.findBasketPhoto,
         );
+        const mediaResult = row ?? await prepareMedia({ ...mediaInput, displayedPairs: [] });
+        const deliveredPairs = basketPhoto
+          ? basketPhoto.products.map(({ productId, variantId }) => ({ productId, variantId }))
+          : presentedPairs;
         const deliveryPlan = (await prepareRecoveryBrandPlan(
           {
             onPolicy,
@@ -546,8 +553,8 @@ export class ConversationWrapperService {
           omission: mediaResult.mediaOmission,
           stage: mediaResult.mediaStage,
           durationMs: mediaResult.durationMs,
-          productId: presentedPairs[0]?.productId ?? null,
-          variantId: presentedPairs[0]?.variantId ?? null,
+          productId: deliveredPairs[0]?.productId ?? null,
+          variantId: deliveredPairs[0]?.variantId ?? null,
         });
         const responseDigest = digest(
           stableJson({ presentationDigest, deliveryPlan }),
@@ -595,7 +602,8 @@ export class ConversationWrapperService {
           ...(footer.recoveryShopHeader
             ? { recoveryShopHeader: footer.recoveryShopHeader }
             : {}),
-          ...(presentedPairs ? { presentedPairs } : {}),
+          presentedPairs: deliveredPairs,
+          ...(basketPhoto ? { basketPhoto } : {}),
         };
       }
       const slot = chooseSlot(slots, input.source);

@@ -5,6 +5,7 @@ import {
   exampleFinal,
 } from "@modainteract/moda-interact-shared/commerce";
 import {
+  findRecoveryReplyBasketPhoto,
   verifyCommerceProductFacts,
   type PreparedWrapper,
   type WrapperSlot,
@@ -461,6 +462,54 @@ describe("one saved common recovery source production composition", () => {
     expect(
       f.mediaDependencies.prepareConversationProductImage,
     ).not.toHaveBeenCalled();
+  });
+  it.each([true, false])("tries another basket image after media fails (usable: %s)", async (ready) => {
+    const f = harness(undefined, 2);
+    const answer = "Keep every part of the model answer. ".repeat(34).trim();
+    const base = presentation(answer, null);
+    const unavailable = {
+      kind: "OMITTED" as const,
+      reason: "SOURCE_UNAVAILABLE" as const,
+      stage: "SOURCE" as const,
+      durationMs: 1,
+    };
+    // Exercise real media validation by simulating failures at the image loader.
+    const prepareImage = vi.fn(async (input: { source: { productId: string } }) =>
+      ready && input.source.productId === "selected"
+        ? f.mediaDependencies.prepareConversationProductImage()
+        : unavailable);
+    const service = new ConversationWrapperService({
+      repository: f.repository,
+      logoResolver: f.logoResolver,
+      readReplyExecutionLimits: async () => ({ modelSteps: 12, remoteCalls: 10, maxDeliveryParts: 2 }),
+      mediaDependencies: { ...f.mediaDependencies, prepareConversationProductImage: prepareImage } as never,
+    });
+    const result = await service.renderConversationResponse({
+      conversationId: "conversation",
+      messageIdentity: "message",
+      source: "AI",
+      responseBody: answer,
+      commercePresentation: {
+        ...base,
+        envelope: { ...base.envelope, details: {} },
+        verified: { ...base.verified, disposition: "STANDARD", productFacts: [] },
+        productPairs: [],
+        findBasketPhoto: (attempt, options) => findRecoveryReplyBasketPhoto({
+          shopId: "shop", shopDomain: "shop.example", platform: "WOOCOMMERCE",
+          savedAt: "2026-12-27T00:00:00Z",
+          basket: ["broken", "selected"].map((productId) => ({
+            productId, imageUrl: `https://shop.example/${productId}.jpg`,
+          })),
+        }, attempt, { ...options, random: () => 0.99 }),
+      },
+    });
+    expect(result.kind).toBe("rendered");
+    if (result.kind !== "rendered") return;
+    expect(prepareImage.mock.calls.map(([input]) => input.source.productId)).toEqual(["broken", "selected"]);
+    expect(result.multipartPlan?.parts.map(({ plan }) => plan.kind)).toEqual(ready ? ["IMAGE", "TEXT"] : ["TEXT"]);
+    expect(result.body).toContain(answer);
+    expect(result.body).toContain(checkout);
+    expect(result.basketPhoto?.products[0]?.productId).toBe(ready ? "selected" : undefined);
   });
   it("actual AI adapter validates common provenance and replay never re-resolves source/media", async () => {
     const f = harness(),
