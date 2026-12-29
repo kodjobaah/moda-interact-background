@@ -44,9 +44,17 @@ export function exactCommonDecomposition(
   if (!rest.length)
     return header.role === "ANSWER" && header.plan.body === body;
   const answer = rest.at(-1);
-  if (header.role === "PRODUCT")
-    return rest.length === 1 && header.plan.body === "" &&
-      answer?.role === "ANSWER" && answer.plan.body === body;
+  if (header.role === "PRODUCT") {
+    // Prepared replies from before the link labels were added can still be dispatched.
+    const unlabelledAnswer = `${boundaries.body}\n\n${common.variables["shop.websiteUrl"]}\n${common.variables["checkout.url"]}`;
+    return (
+      rest.length === 1 &&
+      header.plan.body === "" &&
+      answer?.role === "ANSWER" &&
+      (answer.plan.body === body ||
+        (answer.plan.kind === "TEXT" && answer.plan.body === unlabelledAnswer))
+    );
+  }
   const products = rest.slice(0, -1);
   if (
     header.role !== "HEADER" ||
