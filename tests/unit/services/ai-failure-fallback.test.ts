@@ -393,7 +393,11 @@ describe("technical-generation failure recovery", () => {
     });
     const result = await f.service.prepare({ ...f.input, mode: "saved-text" });
     expect(result?.replyText).toContain("Saved board · 20% · BOARD20");
-    expect(result?.basketProduct?.products[0]?.imageUrl).toBe("https://shop.example/board.jpg");
+    const saved = await result?.findBasketPhoto?.(
+      async ({ verifiedProducts }) => verifiedProducts.products[0]?.imageUrl ?? undefined,
+      {},
+    );
+    expect(saved?.result).toBe("https://shop.example/board.jpg");
   });
   it.each([
     null,
@@ -683,7 +687,7 @@ describe("actual processor generation recovery path", () => {
         inboundVersion: 1,
       });
       expect(fallback?.replyText).toMatch(expected);
-      expect(fallback?.basketProduct).toBeUndefined();
+      expect(fallback?.findBasketPhoto).toBeUndefined();
       h.prepareFailureFallback.mockResolvedValue(fallback!);
       h.runAgent.mockRejectedValue(error);
       await h.processor.process({

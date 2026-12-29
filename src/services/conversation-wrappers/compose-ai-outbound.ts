@@ -42,6 +42,7 @@ export type AiOutboundComposition =
       recoveryCheckoutUrl?: string;
       brandMediaPolicy?: BrandMediaPolicyRef;
       deliveryPlan?: ConversationMediaDeliveryPlan;
+      basketPhoto?: import("@modainteract/moda-interact-shared/commerce/presentation").ConversationVerifiedProducts;
       presentedPairs?: readonly {
         productId: string;
         variantId: string | null;
@@ -75,6 +76,7 @@ export async function composeAiOutbound(
     hostComposedReplyCandidates?: readonly string[];
     commercePresentation?: CommercePresentationInput;
     basketProduct?: RenderConversationResponseInput["basketProduct"];
+    findBasketPhoto?: RenderConversationResponseInput["findBasketPhoto"];
   }>,
 ): Promise<AiOutboundComposition> {
   const result = await wrapper.renderConversationResponse({
@@ -97,6 +99,7 @@ export async function composeAiOutbound(
         }
       : {}),
     ...(input.basketProduct ? { basketProduct: input.basketProduct } : {}),
+    ...(input.findBasketPhoto ? { findBasketPhoto: input.findBasketPhoto } : {}),
     source: "AI",
   });
   if (result.kind === "rendered") {
@@ -162,6 +165,7 @@ export async function composeAiOutbound(
         ? { brandMediaPolicy: result.brandMediaPolicy }
         : {}),
       ...(result.deliveryPlan ? { deliveryPlan: result.deliveryPlan } : {}),
+      ...(result.basketPhoto ? { basketPhoto: result.basketPhoto } : {}),
       ...(result.presentedPairs
         ? { presentedPairs: result.presentedPairs }
         : {}),

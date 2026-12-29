@@ -12,7 +12,7 @@ import {
   type AiFailureFallbackInput,
 } from "./ai-failure-fallback.js";
 import type { RecoveryShopHeaderReceipt } from "./conversation-wrappers/recovery-shop-header.js";
-import { presentedProductContext } from "../commerce/product-context-write.js";
+import { mergeBasketPhotoProductContext, presentedProductContext } from "../commerce/product-context-write.js";
 import { CommerceHostError } from "../commerce/mcp-client.js";
 import type { CommerceConversationProductContext } from "@modainteract/moda-interact-shared/commerce";
 import type { CommercePresentationInput } from "./conversation-wrappers/contracts.js";
@@ -1142,8 +1142,8 @@ export class ConversationTurnProcessor<TContext, TResult> {
         conversationId,
         messageId: reserved.messageId,
         generatedResponse: agentResult.replyText,
-        ...(isFallback && result.fallback.basketProduct
-          ? { basketProduct: result.fallback.basketProduct }
+        ...(isFallback && result.fallback.findBasketPhoto
+          ? { findBasketPhoto: result.fallback.findBasketPhoto }
           : {}),
         ...(recoveryLanguageFallbackRecipient
           ? { recoveryLanguageFallbackRecipient }
@@ -1212,17 +1212,26 @@ export class ConversationTurnProcessor<TContext, TResult> {
 
       // Carry the proposed snapshot only. The final permit transaction commits it
       // after moderation/control checks, atomically with durable message admission.
+      const stagedProductContext =
+        composed.basketPhoto && agentResult.commercePresentation?.envelope.answerKind === "ANSWER"
+          ? mergeBasketPhotoProductContext(
+              agentResult.productContextUpdate ?? agentResult.commercePresentation.priorProductContext,
+              composed.basketPhoto,
+              conversationId,
+              this.now(),
+            )
+          : agentResult.productContextUpdate;
       const productContextUpdate =
-        agentResult.productContextUpdate &&
+        stagedProductContext &&
         agentResult.commercePresentation &&
         !composed.wrapper?.replayed
           ? composed.presentedPairs
             ? presentedProductContext(
-                agentResult.productContextUpdate,
+                stagedProductContext,
                 composed.presentedPairs,
                 this.now(),
               )
-            : agentResult.productContextUpdate
+            : stagedProductContext
           : undefined;
 
       const agentTextReplay:

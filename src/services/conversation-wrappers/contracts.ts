@@ -5,8 +5,9 @@ export type { RecoveryShopHeaderReceipt };
 import type {
   ConversationMediaDeliveryPlan,
   ConversationVerifiedProducts,
+  FindRecoveryReplyBasketPhoto,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
-import type { CommerceFinalResponse } from "@modainteract/moda-interact-shared/commerce";
+import type { CommerceConversationProductContext, CommerceFinalResponse } from "@modainteract/moda-interact-shared/commerce";
 import type {
   CommerceVerifiedPresentation,
   WrapperSource,
@@ -45,6 +46,8 @@ export type CommercePresentationInput = Readonly<{
   verifiedProducts?: ConversationVerifiedProducts;
   deadlineAt?: number;
   signal?: AbortSignal;
+  findBasketPhoto?: FindRecoveryReplyBasketPhoto;
+  priorProductContext?: CommerceConversationProductContext;
   productPairs?: readonly { productId: string; variantId: string | null }[];
 }>;
 
@@ -78,6 +81,7 @@ export type WrappedResult = Readonly<{
   recoveryShopHeader?: RecoveryShopHeaderReceipt;
   brandMediaPolicy?: BrandMediaPolicyRef;
   deliveryPlan?: ConversationMediaDeliveryPlan;
+  basketPhoto?: ConversationVerifiedProducts;
   presentedPairs?: readonly { productId: string; variantId: string | null }[];
 }>;
 
@@ -106,6 +110,7 @@ export type RenderConversationResponseInput = Readonly<{
   hostComposedReplyCandidates?: readonly string[];
   commercePresentation?: CommercePresentationInput;
   basketProduct?: ConversationVerifiedProducts;
+  findBasketPhoto?: FindRecoveryReplyBasketPhoto;
   languageTag?: string | null;
   /** Trusted turn recipient used only for the AI recovery locale fallback. */
   recoveryLanguageFallbackRecipient?: string;

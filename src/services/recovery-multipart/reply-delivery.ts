@@ -4,6 +4,7 @@ import {
   buildRecoveryMultipartDeliveryPlan,
   recoveryReplyBodyParts,
   type RecoveryCompositeMultipartDeliveryPlanV2,
+  type FindRecoveryReplyBasketPhoto,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { StructuredLogger } from "@modainteract/moda-interact-shared/logging";
 import {
@@ -13,6 +14,7 @@ import {
 } from "../conversation-brand-media.js";
 import { prepareConversationDelivery } from "../conversation-product-media.js";
 import type { RenderConversationResponseInput } from "../conversation-wrappers/contracts.js";
+import { prepareReplyProductMedia } from "./reply-product-media.js";
 import type { CommonLayoutReceipt } from "./common-layout.js";
 import {
   prepareCompositeReply,
@@ -32,6 +34,7 @@ type ReplyDeliveryInput = Pick<
   signal: AbortSignal | undefined;
   displayedPairs: ProductMediaInput["displayedPairs"];
   verifiedProducts: ProductMediaInput["verifiedProducts"] | undefined;
+  findBasketPhoto?: FindRecoveryReplyBasketPhoto | undefined;
 };
 
 export type ReplyDeliveryDependencies = {
@@ -45,6 +48,7 @@ type PreparedReplyDelivery = {
   multipartPlan: RecoveryCompositeMultipartDeliveryPlanV2;
   compositeReceipt?: CompositeReceipt;
   brandMediaPolicy?: BrandMediaPolicyRef;
+  basketPhoto?: NonNullable<ProductMediaInput["verifiedProducts"]> | undefined;
 };
 
 export async function prepareRecoveryReplyDelivery(
@@ -59,6 +63,7 @@ export async function prepareRecoveryReplyDelivery(
     signal,
     displayedPairs,
     verifiedProducts,
+    findBasketPhoto,
   } = input;
   const { shopId, variables, boundaries, commonRef } = common;
   const shopName = variables["shop.name"];
@@ -67,10 +72,10 @@ export async function prepareRecoveryReplyDelivery(
     deps.compositeDependencies?.product ??
     ((mediaInput) =>
       prepareConversationDelivery(mediaInput, deps.mediaDependencies));
-  const row =
-    verifiedProducts &&
+  const { row, basketPhoto } =
+    (verifiedProducts || findBasketPhoto) &&
     (source === "AI" || maxDeliveryParts > MIN_RECOVERY_REPLY_DELIVERY_PARTS)
-      ? await prepareMedia({
+      ? await prepareReplyProductMedia({
           body: shopName,
           binding: {
             variable: "response.productImage",
@@ -83,7 +88,7 @@ export async function prepareRecoveryReplyDelivery(
           deadlineAt,
           signal,
           productRow: true,
-          ...(source === "AI" && displayedPairs.length && !signal?.aborted
+          ...(source === "AI" && (displayedPairs.length || findBasketPhoto) && !signal?.aborted
             ? {
                 branding: {
                   shopName,
@@ -96,11 +101,12 @@ export async function prepareRecoveryReplyDelivery(
                 },
               }
             : {}),
-        }).catch(() => undefined)
-      : undefined;
+        }, prepareMedia, findBasketPhoto)
+      : {};
 
   if (source === "AI") {
     return {
+      ...(basketPhoto ? { basketPhoto } : {}),
       multipartPlan: buildCompactRecoveryReplyDeliveryPlan({
         answer: boundaries.body,
         shopName,

@@ -4,7 +4,7 @@ import { resolveModaConfigurationLocale } from "@modainteract/moda-interact-shar
 import prisma from "../lib/db.js";
 import { CommerceHostError } from "../commerce/mcp-client.js";
 import { mcpAvailabilityCode } from "../commerce/mcp-availability.js";
-import { readFallbackBasketProduct } from "../commerce/fallback-basket-product.js";
+import { createBackgroundBasketPhotoFinder } from "../commerce/fallback-basket-product.js";
 import {
   confirmedRecoveryReplyOffers,
   recoveryReplyOfferAttempts,
@@ -13,8 +13,7 @@ import {
   isRecoverableRecoveryRunnerFailure,
   isRecoveryReplyVerificationUnavailable,
   prepareRecoveryReplyFallback,
-  resolveRecoveryReplyBasketPhoto,
-  type ConversationVerifiedProducts,
+  type FindRecoveryReplyBasketPhoto,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import { PrismaConversationWrapperReadRepository } from "./conversation-wrappers/repository.js";
 import type { WrapperReadPort } from "./conversation-wrappers/contracts.js";
@@ -146,7 +145,7 @@ export function mcpReplyFallbackMode(
 
 export type AiFailureFallback = Readonly<{
   replyText: string;
-  basketProduct?: ConversationVerifiedProducts;
+  findBasketPhoto?: FindRecoveryReplyBasketPhoto;
 }>;
 export type AiFailureFallbackInput = Readonly<{
   conversationId: string;
@@ -161,7 +160,6 @@ export class AiFailureFallbackService {
     private readonly db: Pick<PrismaClient, "conversation"> = prisma,
     private readonly wrappers: WrapperReadPort = new PrismaConversationWrapperReadRepository(),
     private readonly now: () => number = Date.now,
-    private readonly readBasketProduct = readFallbackBasketProduct,
   ) {}
   async prepare(
     input: AiFailureFallbackInput,
@@ -233,54 +231,39 @@ export class AiFailureFallbackService {
     if (!fallback) return null;
     if (input.mode === "acknowledgement")
       return { replyText: fallback.replyText };
-    let basketProduct: ConversationVerifiedProducts | undefined;
     const platform = recovery.shop?.platform;
-    if ((platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
-        Array.isArray(recovery.lineItems) && recovery.updatedAt) {
-      const savedPhoto = await resolveRecoveryReplyBasketPhoto({
-        basket: recovery.lineItems,
-        savedAt: recovery.updatedAt.toISOString(),
-        hasPresentedProducts: false,
-        shopId: input.shopId,
-        shopDomain: recovery.shop.domain,
-        platform,
-      });
-      basketProduct = savedPhoto?.verifiedProducts;
-    }
     const lookupBudget = Math.min(
       2000,
       input.deadlineAt - this.now() - AI_FAILURE_MIN_PREPARATION_SEND_MS,
     );
-    if (
-      !basketProduct &&
-      fallback.includesSavedBasket &&
-      (platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
-      input.mode !== "saved-text" &&
-      input.inboundVersion !== undefined &&
-      lookupBudget > 0
-    ) {
-      try {
-        basketProduct = await this.readBasketProduct(
-          {
-            contractVersion: "commerce.v1",
+    const lookup = fallback.includesSavedBasket && input.mode !== "saved-text" &&
+      input.inboundVersion !== undefined && lookupBudget > 0
+      ? {
+          turn: {
+            contractVersion: "commerce.v1" as const,
             shopId: input.shopId,
             conversationId: input.conversationId,
             checkoutRecoveryId: recovery.id,
             inboundVersion: input.inboundVersion,
           },
-          recovery.lineItems,
+          maxCalls: Array.isArray(recovery.lineItems) ? recovery.lineItems.length : 0,
+          deadlineAt: this.now() + lookupBudget,
+        }
+      : undefined;
+    const findBasketPhoto = (platform === "SHOPIFY" || platform === "WOOCOMMERCE") &&
+      Array.isArray(recovery.lineItems)
+      ? createBackgroundBasketPhotoFinder({
+          basket: recovery.lineItems,
+          savedAt: recovery.updatedAt?.toISOString(),
+          shopId: input.shopId,
+          shopDomain: recovery.shop.domain,
           platform,
-          AbortSignal.timeout(lookupBudget),
-          recovery.shop.domain,
-        );
-      } catch {
-        // Product lookup is optional. Keep the complete saved text.
-      }
-    }
+        }, lookup)
+      : undefined;
     if (input.deadlineAt - this.now() < AI_FAILURE_MIN_PREPARATION_SEND_MS)
       return null;
     return {
-      ...(basketProduct && { basketProduct }),
+      ...(findBasketPhoto && { findBasketPhoto }),
       replyText: fallback.replyText,
     };
   }

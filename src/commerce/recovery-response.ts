@@ -9,11 +9,9 @@ import {
 } from "@modainteract/moda-interact-shared/commerce";
 import {
   CommerceVerifiedPresentationSchema,
-  chooseConversationProductRowSources,
   prepareRecoveryReplyFallback,
   recoveryReplyTextOnlyEnvelope,
   isRecoverableRecoveryFactVerificationFailure,
-  resolveRecoveryReplyBasketPhoto,
   shouldUseRecoveryReplyFallback,
   type CommerceVerifiedPresentation,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
@@ -32,6 +30,7 @@ import {
   type EvidenceExtractor,
   type TurnEvidenceRegistry,
 } from "./evidence.js";
+import { createBackgroundBasketPhotoFinder } from "./fallback-basket-product.js";
 import { projectFinalSelectionShape } from "./final-selection-shape.js";
 import { digest } from "./grants.js";
 import { hostDiagnostic } from "./host-diagnostics.js";
@@ -519,50 +518,17 @@ export async function composeRecoveryResponse({
       JSON.stringify([product.productId, product.variantId]), product,
     ])).values()].slice(0, 3),
   };
-  const basketPhoto = await resolveRecoveryReplyBasketPhoto({
-    hasPresentedProducts: chooseConversationProductRowSources({
-      shopId: turn.shopId,
-      platform: recommendationContext.provider,
-      displayedPairs: photoPairs,
-      verifiedProducts,
-    }).length > 0,
+  const findBasketPhoto = createBackgroundBasketPhotoFinder({
     basket: Array.isArray(recovery.lineItems)
       ? recovery.lineItems
       : recommendationContext.basket?.lines ?? [],
-    ...(recovery.updatedAt ? { savedAt: recovery.updatedAt.toISOString() } : {}),
+    savedAt: recovery.updatedAt?.toISOString(),
     shopId: turn.shopId,
     shopDomain: recovery.shop.domain,
     platform: recommendationContext.provider,
-    readProduct: async (pair) => {
-      if (signal.aborted || usedCalls >= maxRemoteCalls) return undefined;
-      const invocation = (await available()).get("commerce_get_product");
-      if (!invocation) return undefined;
-      await assertCurrent();
-      const remaining = deadlineAt - Date.now() - 1000;
-      if (remaining <= 0) return undefined;
-      usedCalls += 1;
-      const photoSignal = AbortSignal.any([
-        signal,
-        AbortSignal.timeout(remaining),
-      ]);
-      const fresh = await observeMcp(() =>
-        client.call(invocation, pair, photoSignal),
-      );
-      if (fresh.status !== "OK") return null;
-      const parsed = CommerceToolOutputs.commerce_get_product.safeParse(
-        fresh.data,
-      );
-      return parsed.success ? parsed.data.product : null;
-    },
-  });
-  if (basketPhoto) await assertCurrent();
+  }, { turn, maxCalls: maxRemoteCalls - usedCalls, assertCurrent, deadlineAt });
   const deliveredProductObservations = textOnlyReply ? [] : productObservations();
-  if (basketPhoto)
-    deliveredProductObservations.push({
-      toolName: "commerce_get_product",
-      products: basketPhoto.verifiedProducts.products,
-      observedAt: new Date().toISOString(),
-    });
+  const baseProductContext = result.productContextUpdate ?? productContext;
   // Custom details are intentionally not returned to the delivery adapter.
   return {
     answerKind: envelope.answerKind,
@@ -573,15 +539,17 @@ export async function composeRecoveryResponse({
       envelope: deliveredEnvelope,
       verified: commerceVerifiedPresentation,
       resolvedReplyLanguageTag: replyLanguageTag,
-      productPairs: basketPhoto?.displayedPairs ?? photoPairs,
-      verifiedProducts: basketPhoto?.verifiedProducts ?? verifiedProducts,
+      productPairs: photoPairs,
+      verifiedProducts,
+      findBasketPhoto,
+      ...(baseProductContext ? { priorProductContext: baseProductContext } : {}),
       deadlineAt,
       signal,
     },
     ...(envelope.answerKind === "ANSWER" && deliveredProductObservations.length
       ? {
           productContextUpdate: mergeConversationProductContext(
-            result.productContextUpdate ?? productContext,
+            baseProductContext,
             deliveredProductObservations,
             {
               shopId: turn.shopId,
