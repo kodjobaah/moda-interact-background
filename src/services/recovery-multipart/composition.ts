@@ -2,7 +2,6 @@ import { readRecoveryCommonReference } from "./common-layout-policy.js";
 import { prepareRecoveryReplyDelivery, type ReplyDeliveryDependencies } from "./reply-delivery.js";
 import {
   composePublishedRecoveryReplyAnswer,
-  type RecoveryCompositeMultipartDeliveryPlanV2,
   type WrapperSlot,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import {
@@ -24,7 +23,6 @@ import type {
   VerifiedWrapperContext,
   WrappedResult,
 } from "../conversation-wrappers/contracts.js";
-import type { BrandMediaPolicyRef } from "../conversation-brand-media.js";
 import {
   commonLayoutVariables,
   renderCommonLayoutBoundaries,
@@ -33,11 +31,7 @@ import {
   type CommonLayoutReceipt,
 } from "./common-layout.js";
 import { wrapperApplicationKey } from "../conversation-wrappers/application-key.js";
-export type CommonReplyPreparation = Readonly<{
-  commonLayout: CommonLayoutReceipt;
-  multipartPlan: RecoveryCompositeMultipartDeliveryPlanV2;
-  brandMediaPolicy?: BrandMediaPolicyRef;
-}>;
+import { createMerchantBasketPhotoFinder } from "../../commerce/fallback-basket-product.js";
 /** A common-shaped active SHARED revision is the only opt-in. Existing generic
  * audience wrappers remain exact legacy content until coordinated activation. */
 export function selectedCommonLayout(
@@ -195,15 +189,14 @@ export async function composeCommonReply(
   const body = commonLayoutBody(commonLayout);
   if (Array.from(body).length > 4096)
     return refuse("WRAPPER_BODY", "OUTPUT_TOO_LONG");
-  const { multipartPlan, compositeReceipt, brandMediaPolicy, basketPhoto } = await prepareRecoveryReplyDelivery(
+  const recoveryBasket = input.source === "HUMAN" ? context.recoveryBasket : undefined;
+  const { multipartPlan, basketPhoto } = await prepareRecoveryReplyDelivery(
     {
       common: commonLayout,
-      source: input.source,
-      conversationId: input.conversationId,
-      messageIdentity: input.messageIdentity,
       verifiedProducts: mediaPresentation?.verifiedProducts,
       displayedPairs: presentedPairs,
-      findBasketPhoto: input.commercePresentation?.findBasketPhoto ?? input.findBasketPhoto,
+      findBasketPhoto: input.commercePresentation?.findBasketPhoto ?? input.findBasketPhoto ??
+        (recoveryBasket ? createMerchantBasketPhotoFinder(recoveryBasket) : undefined),
       maxDeliveryParts,
       deadlineAt: input.mediaDeadlineAt ?? input.commercePresentation?.deadlineAt ?? 0,
       signal: input.mediaSignal ?? input.commercePresentation?.signal,
@@ -230,14 +223,8 @@ export async function composeCommonReply(
           textBody: input.responseBody,
           body,
           receipt: commonLayout,
-          ...(compositeReceipt
-            ? {
-                composite: {
-                  plan: multipartPlan,
-                  receipt: compositeReceipt,
-                  policyRef: brandMediaPolicy ?? null,
-                },
-              }
+          ...(basketPhoto && multipartPlan.parts.some(({ plan }) => plan.kind === "IMAGE" || plan.kind === "CTA_URL")
+            ? { basketPlan: multipartPlan }
             : {}),
         })
       : wrapperApplicationKey({
@@ -253,7 +240,6 @@ export async function composeCommonReply(
           recoveryCheckoutUrl: checkout,
           commonLayout,
           multipartPlan,
-          ...(compositeReceipt ? { compositeReceipt } : {}),
         });
   return {
     kind: "rendered",
@@ -276,7 +262,5 @@ export async function composeCommonReply(
       ? basketPhoto.products.map(({ productId, variantId }) => ({ productId, variantId }))
       : presentedPairs,
     ...(basketPhoto ? { basketPhoto } : {}),
-    ...(compositeReceipt ? { compositeReceipt } : {}),
-    ...(brandMediaPolicy ? { brandMediaPolicy } : {}),
   };
 }

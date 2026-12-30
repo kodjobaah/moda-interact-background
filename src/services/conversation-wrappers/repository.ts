@@ -139,6 +139,8 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
             status: true,
             expiredAt: true,
             lastExternalActivityAt: true,
+            lineItems: true,
+            updatedAt: true,
             shop: { select: shopFields },
             customer: { select: customerFields },
           },
@@ -269,6 +271,15 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
       );
     return {
       ...(recoveryShopHeader ? { recoveryShopHeader } : {}),
+      ...(checkoutUrl && recovery && (shop.platform === "SHOPIFY" || shop.platform === "WOOCOMMERCE")
+        ? { recoveryBasket: {
+            basket: Array.isArray(recovery.lineItems) ? recovery.lineItems : [],
+            savedAt: recovery.updatedAt?.toISOString(),
+            shopId: shop.id,
+            shopDomain: shop.domain,
+            platform: shop.platform,
+          } }
+        : {}),
       conversationId,
       shopId: shop.id,
       conversationLanguageTag: conversation.languageTag,

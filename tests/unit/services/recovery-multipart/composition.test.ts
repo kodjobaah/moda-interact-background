@@ -6,6 +6,7 @@ import {
 } from "@modainteract/moda-interact-shared/commerce";
 import {
   findRecoveryReplyBasketPhoto,
+  recoveryReplyBodyParts,
   verifyCommerceProductFacts,
   type PreparedWrapper,
   type WrapperSlot,
@@ -22,6 +23,8 @@ import {
   humanMultipartMessageId,
 } from "../../../../src/services/recovery-multipart/frozen.js";
 import { prepareFrozenCommonReply } from "../../../../src/services/recovery-multipart/preparation.js";
+import { prepareCompositeReply } from "../../../../src/services/recovery-multipart/composite.js";
+import { humanCommonLayoutApplicationKey } from "../../../../src/services/recovery-multipart/common-layout.js";
 import { verifiedReadyConversationBrandImage } from "../../../../src/services/shop-brand-media-runtime/resolver.js";
 type CompositeProductPreparer = NonNullable<
   NonNullable<NonNullable<ConstructorParameters<typeof ConversationWrapperService>[0]>["compositeDependencies"]>["product"]
@@ -357,15 +360,10 @@ describe("one saved common recovery source production composition", () => {
       );
       expect(result.body).toContain("Custom hello Saved Shop");
       expect(result.body).not.toContain("──────────");
-      if (source === "AI") {
-        expect(result.multipartPlan?.parts).toMatchObject([
-          { role: "ANSWER", plan: { kind: "TEXT", body: `Saved Shop\n\n${answer}\n\nhttps://shop.example\n${checkout}` } },
-        ]);
-      } else {
-        expect(result.multipartPlan?.parts).toMatchObject([
-          { role: "HEADER", plan: { body: result.commonLayout!.boundaries.header } },
-          { role: "ANSWER", plan: { body: answer + result.commonLayout!.boundaries.footer } },
-        ]);
+      expect(result.multipartPlan?.parts).toMatchObject([
+        { role: "ANSWER", plan: { kind: "TEXT", body: `Saved Shop\n\n${answer}\n\nhttps://shop.example\n${checkout}` } },
+      ]);
+      if (source === "HUMAN") {
         const service = new HumanWrapperPreparationService(f.service);
         expect(
           await service.prepare({
@@ -734,6 +732,7 @@ describe("published recovery reply with branded header", () => {
     const prepareProduct = vi.fn<CompositeProductPreparer>(async (input) => {
           const image = {
             ...f.image,
+            ...input.displayedPairs[0],
             publicUrl: `https://media.example/${f.image.objectKey}`,
           };
           return {
@@ -779,6 +778,39 @@ describe("published recovery reply with branded header", () => {
     });
     if (result.kind !== "rendered") throw Error("fixture");
     return result;
+  }
+  async function renderLegacyHuman(f: ReturnType<typeof fixture>) {
+    const reply = await render(f, "HUMAN");
+    const common = reply.commonLayout!;
+    const legacy = await prepareCompositeReply({
+      common,
+      conversationId: "conversation",
+      messageIdentity: "command",
+      bodyParts: recoveryReplyBodyParts(common.boundaries, undefined, 3),
+      deadlineAt: Date.now() + 15_000,
+    }, {
+      prepare: f.prepare,
+      logoResolver: f.logoResolver,
+      settings: f.mediaDependencies.readShopBrandPublicMediaConfiguration,
+      credentials: f.mediaDependencies.readR2Configuration,
+    });
+    if (!legacy) throw new Error("Expected a saved legacy reply fixture");
+    return {
+      ...reply,
+      applicationKey: humanCommonLayoutApplicationKey({
+        commandId: "command",
+        conversationId: "conversation",
+        shopId: "shop",
+        slotEditVersion: reply.slotEditVersion,
+        textBody: common.boundaries.body,
+        body: reply.body,
+        receipt: common,
+        composite: { plan: legacy.plan, receipt: legacy.receipt, policyRef: legacy.policy },
+      }),
+      multipartPlan: legacy.plan,
+      compositeReceipt: legacy.receipt,
+      brandMediaPolicy: legacy.policy,
+    };
   }
   it("freezes the branded product photo, complete answer and checkout button together", async () => {
     const f = fixture();
@@ -846,38 +878,20 @@ describe("published recovery reply with branded header", () => {
       ];
       locale.localeAst = { schemaVersion: 1, prepared: saved };
       locale.contentHash = digest(stableJson(saved));
-      const result = await render(f, source, source === "AI"),
-        parts = result.multipartPlan!.parts,
-        part = parts.at(-1)!.plan;
-      if (source === "AI") {
-        expect(parts).toMatchObject([{
-          role: "ANSWER",
-          plan: { kind: "CTA_URL", body: result.commonLayout!.boundaries.body, footer: "https://shop.example", checkoutUrl: checkout },
-        }]);
-      } else {
-        expect(parts[0]!.plan).toMatchObject({ kind: "COMPOSITE_IMAGE", body: "" });
-        expect(parts.map(({ role }) => role)).toEqual(
-          ["HEADER", "ANSWER"],
-        );
-        expect(part.body).toBe(
-          result.commonLayout!.boundaries.body +
-            result.commonLayout!.boundaries.footer,
-        );
-        expect(part.body.split("https://shop.example").length - 1).toBe(2); // website and distinct checkout URL, never rewritten
-        expect(part.body).toContain(
-          "Website: https://shop.example\nCheckout:\n" + checkout,
-        );
-        expect(part.body.endsWith(checkout)).toBe(true);
-        expect(f.prepare.mock.calls[0]![0].provenance.headerText).toBe(
-          "Shop: Saved Shop\n──────────\n",
-        );
-        expect(f.prepare.mock.calls[0]![0].provenance.displayName).toBe(
-          "Saved Shop",
-        );
-        expect(f.prepare.mock.calls[0]![0].provenance.headerText).not.toContain(
-          "https://",
-        );
-      }
+      const basketProduct = { productId: "basket-item", variantId: null, title: "Basket item", imageUrl: "https://shop.example/photo.jpg" };
+      f.repository.loadContext.mockResolvedValue({
+        ...f.context,
+        recoveryBasket: { basket: [basketProduct], savedAt: new Date().toISOString(), shopId: "shop", shopDomain: "shop.example", platform: "WOOCOMMERCE" },
+      });
+      const result = await render(f, source, source === "AI");
+      const productId = source === "HUMAN" ? basketProduct.productId : "selected";
+      expect(result.multipartPlan!.parts).toMatchObject([{
+        role: "ANSWER",
+        plan: { kind: "CTA_URL", image: { productId }, body: result.commonLayout!.boundaries.body, footer: "https://shop.example", checkoutUrl: checkout },
+      }]);
+      expect(f.prepareProduct).toHaveBeenCalledWith(expect.objectContaining({
+        branding: { shopName: "Saved Shop", logo: expect.any(Object) },
+      }));
       const sourceId = source === "HUMAN" ? "command" : "message";
       const frozen = prepareFrozenCommonReply({
         common: result.commonLayout!,
@@ -892,10 +906,7 @@ describe("published recovery reply with branded header", () => {
             conversationId: "conversation",
             inboundVersion: 1,
             controlRevision: 2,
-            firstPair:
-              source === "AI"
-                ? { productId: "selected", variantId: null }
-                : null,
+            firstPair: { productId, variantId: null },
           },
         },
         messageId:
@@ -911,6 +922,16 @@ describe("published recovery reply with branded header", () => {
         now: new Date(),
       });
       expect(requireFrozenMultipart(frozen)).toEqual(frozen);
+      if (source === "HUMAN") {
+        expect(result.basketPhoto?.products.map(({ productId }) => productId)).toEqual([productId]);
+        const answer = "Preserve the complete merchant reply. ".repeat(40).trimEnd();
+        const longReply = await render(f, "HUMAN", false, answer);
+        expect(longReply.multipartPlan?.parts).toMatchObject([
+          { role: "PRODUCT", plan: { kind: "IMAGE", image: { productId } } },
+          { role: "ANSWER", plan: { kind: "TEXT", body: expect.stringContaining(answer) } },
+        ]);
+        expect(longReply.multipartPlan?.parts.at(-1)?.plan.body).toContain(checkout);
+      }
     },
   );
   it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
@@ -1050,13 +1071,9 @@ describe("published recovery reply with branded header", () => {
       const answer = "😀".repeat(1100);
       const result = await render(f, source, false, answer);
       expect(result.commonLayout!.boundaries.body).toBe(answer);
-      expect(result.multipartPlan!.parts.map(({ role }) => role)).toEqual(
-        source === "AI" ? ["ANSWER"] : ["HEADER", "ANSWER"],
-      );
+      expect(result.multipartPlan!.parts.map(({ role }) => role)).toEqual(["ANSWER"]);
       expect(result.multipartPlan!.parts.at(-1)!.plan.body).toBe(
-        source === "AI"
-          ? `Saved Shop\n\n${answer}\n\nhttps://shop.example\n${checkout}`
-          : answer + result.commonLayout!.boundaries.footer,
+        `Saved Shop\n\n${answer}\n\nhttps://shop.example\n${checkout}`,
       );
     },
   );
@@ -1080,12 +1097,10 @@ describe("published recovery reply with branded header", () => {
         mediaDeadlineAt: reason === "expired" ? Date.now() - 1 : Date.now() + 15_000,
       });
       if (r.kind !== "rendered") throw Error("fixture");
-      const { header, body, footer } = r.commonLayout!.boundaries;
       expect(r.multipartPlan!.parts).toEqual([
-        { role: "HEADER", plan: { schemaVersion: 1, kind: "TEXT", body: header } },
-        { role: "ANSWER", plan: { schemaVersion: 1, kind: "TEXT", body: body + footer } },
+        { role: "ANSWER", plan: { schemaVersion: 1, kind: "TEXT", body: `Saved Shop\n\nFull answer\n\nhttps://shop.example\n${checkout}` } },
       ]);
-      expect(f.prepare).toHaveBeenCalledTimes(reason === "overflow" ? 1 : 0);
+      expect(f.prepare).not.toHaveBeenCalled();
     },
   );
   it("reuses the ordered reply without repeating media preparation", async () => {
@@ -1113,7 +1128,7 @@ describe("published recovery reply with branded header", () => {
   });
   it("keeps checkout-footer application policy in Background while Shared binds alternate supplied parts safely", async () => {
     const f = fixture(),
-      r = await render(f, "HUMAN"),
+      r = await renderLegacyHuman(f),
       part = r.multipartPlan!.parts[0]!.plan;
     if (part.kind !== "COMPOSITE_IMAGE" || part.image.schemaVersion !== 2)
       throw Error("V2 fixture");
@@ -1157,7 +1172,7 @@ describe("published recovery reply with branded header", () => {
   });
   it("refuses obsolete fixed-composite receipt instead of decoding a second composite format", async () => {
     const f = fixture(),
-      r = await render(f, "HUMAN");
+      r = await renderLegacyHuman(f);
     const { readCompositeReceipt } =
       await import("../../../../src/services/recovery-multipart/composite.js");
     expect(
@@ -1174,7 +1189,7 @@ describe("published recovery reply with branded header", () => {
   });
   it("rejects self-consistent HUMAN output+receipt replacement retaining the original immutable application key", async () => {
     const f = fixture(),
-      r = await render(f, "HUMAN");
+      r = await renderLegacyHuman(f);
     const { readFrozenHumanBody, currentHumanWrapperMatches } =
       await import("../../../../src/services/recovery-conversation/human-prepared-command.service.js");
     const { compositeTrustedContextV2 } =

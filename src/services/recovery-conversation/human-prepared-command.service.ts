@@ -319,6 +319,9 @@ export class HumanPreparedCommandService {
       return { kind: "refused", reason: "prepared_invalid" };
     const common =
       result.kind === "prepared" ? result.application.commonLayout : undefined;
+    const productPairs = result.kind === "prepared" && result.application.basketPhoto &&
+      result.application.multipartPlan?.parts.some(({ plan }) => plan.kind === "IMAGE" || plan.kind === "CTA_URL")
+      ? result.application.presentedPairs : undefined;
     const multipartPreparation =
       common &&
       receipt &&
@@ -328,7 +331,11 @@ export class HumanPreparedCommandService {
             {
               plan: result.application.multipartPlan,
               policyRef: result.application.brandMediaPolicy ?? null,
-              receipt,
+              receipt: productPairs?.length ? {
+                ...receipt,
+                firstPair: productPairs[0]!,
+                productPairs,
+              } : receipt,
               ...(result.application.compositeReceipt
                 ? { compositeReceipt: result.application.compositeReceipt }
                 : {}),
@@ -533,7 +540,9 @@ export function readFrozenHumanBody(
                   policyRef: evidence.multipartPreparation.policyRef,
                 },
               }
-            : {}),
+            : evidence.multipartPreparation?.receipt.productPairs?.length
+              ? { basketPlan: evidence.multipartPreparation.plan }
+              : {}),
         }))
   )
     return { kind: "refused", reason: "prepared_invalid" };
@@ -602,7 +611,9 @@ export async function currentHumanWrapperMatches(
                   policyRef: evidence.multipartPreparation.policyRef,
                 },
               }
-            : {}),
+            : evidence.multipartPreparation?.receipt.productPairs?.length
+              ? { basketPlan: evidence.multipartPreparation.plan }
+              : {}),
         }) &&
       (await currentCommonLayoutMatches(tx, common, body!, {
         shopId: command.shopId,

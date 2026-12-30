@@ -43,6 +43,7 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   buildRecoveryMultipartDeliveryPlan,
   digestRecoveryMultipartDeliveryPlan,
+  type ConversationProductPair,
   type PreparedWrapper,
   type CommonRecoveryLayoutReference,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
@@ -110,8 +111,9 @@ async function fixture(
   producer = false,
   leaseMs = 180000,
   profile?: (typeof profiles)[number],
-  websiteFooter = false,
+  options: { websiteFooter?: boolean; authoredReply?: string } = {},
 ) {
+  const authoredReply = options.authoredReply ?? answer;
   const f = await humanDispatchFixture(`arch075v2-${label}`, {
     checkoutLifetimeDays: 7,
     recipient: "447400123456",
@@ -270,7 +272,7 @@ async function fixture(
         role: "SUPER_ADMIN",
       },
     });
-    const savedPrepared: PreparedWrapper = websiteFooter
+    const savedPrepared: PreparedWrapper = options.websiteFooter
       ? {
           ...prepared,
           header: [
@@ -351,7 +353,7 @@ async function fixture(
     const boundaries = renderCommonLayoutBoundaries(
       commonRef,
       variables,
-      answer,
+      authoredReply,
       f.shopId,
       f.conversationId,
     )!;
@@ -364,7 +366,7 @@ async function fixture(
       boundaries,
     };
     const body = commonLayoutBody(common);
-    const commandId = await f.addCommand({ textBody: answer });
+    const commandId = await f.addCommand({ textBody: authoredReply });
     const initial = await f.db.recoveryOutreachAttempt.findFirstOrThrow({
       where: { checkoutRecoveryId: f.recoveryId, sequence: 1 },
     });
@@ -420,7 +422,7 @@ async function fixture(
           conversationId: f.conversationId,
           shopId: f.shopId,
           slotEditVersion: 1,
-          textBody: answer,
+          textBody: authoredReply,
           body,
           receipt: common,
         }),
@@ -532,6 +534,9 @@ async function fixture(
       sendWhatsAppImage: vi.fn(async () => ({
         providerMessageId: `image-${randomUUID()}`,
       })),
+      sendWhatsAppCheckoutButton: vi.fn(async () => ({
+        providerMessageId: `button-${randomUUID()}`,
+      })),
     };
     const engine = new RecoveryMultipartDeliveryEngine(
       f.db,
@@ -598,6 +603,40 @@ async function fixture(
     throw error;
   }
 }
+
+function basketMediaFixture(shopId: string, pair: ConversationProductPair) {
+  const publicOrigin = "https://media.example";
+  const contentSha256 = "c".repeat(64);
+  const objectKey = `conversation-products/v1/${"a".repeat(64)}/${"b".repeat(64)}/${contentSha256}.jpg`;
+  const image = {
+    schemaVersion: 1 as const,
+    shopId,
+    ...pair,
+    publicUrl: `${publicOrigin}/${objectKey}`,
+    objectKey,
+    contentSha256,
+    contentType: "image/jpeg" as const,
+    byteLength: 100,
+    width: 1125 as const,
+    height: 600 as const,
+  };
+  const dependencies = {
+    readShopBrandPublicMediaConfiguration: async () => ({ publicOrigin, bucketName: "media-bucket" }),
+    readR2Configuration: async () => ({
+      endpoint: "https://fixture.r2.cloudflarestorage.com",
+      accessKeyId: "fixture",
+      secretAccessKey: "fixture",
+    }),
+    prepareConversationProductImage: vi.fn(async () => ({
+      kind: "READY" as const,
+      image,
+      stage: "READY" as const,
+      durationMs: 1,
+    })),
+  };
+  return { image, dependencies };
+}
+
 async function readyLogo(f: Awaited<ReturnType<typeof fixture>>) {
   const domain = new URL(f.common.variables["shop.websiteUrl"]).hostname,
     hash = "d".repeat(64),
@@ -912,7 +951,7 @@ suite(
       vi.unstubAllEnvs();
       vi.restoreAllMocks();
     });
-    it("DEFAULT HUMAN runtime freezes one absent root and preserves ordered delivery across duplicate claims and replay", async () => {
+    it("DEFAULT HUMAN runtime freezes one compact text reply across duplicate claims and replay", async () => {
       const f = await fixture(
         "default-human-runtime",
         "HUMAN",
@@ -948,14 +987,10 @@ suite(
           });
         await service.dispatcher.processClaim(id, lease);
         const original = await list();
-        expect(original.map((p) => p.role)).toEqual(["HEADER", "ANSWER"]);
-        expect(original.map((p) => p.state)).toEqual([
-          "ACKNOWLEDGED",
-          "PREPARED",
-        ]);
+        expect(original.map((p) => [p.role, p.state])).toEqual([["ANSWER", "ACKNOWLEDGED"]]);
         await f.whatsapp.waitForMessageCount(1);
         expect(f.whatsapp.messages).toHaveLength(1);
-        expect((await f.commandState(id))!.state).toBe("DISPATCH_ADMITTED");
+        expect((await f.commandState(id))!.state).toBe("SENT");
         expect(
           await f.db.conversationMessage.count({ where: { id: messageId } }),
         ).toBe(1);
@@ -980,8 +1015,6 @@ suite(
         ).toEqual([]);
         await service.deliver(messageId);
         await service.runtime.recoveryMultipartEngine.continue(messageId);
-        await f.whatsapp.waitForMessageCount(2);
-        expect((await f.commandState(id))!.state).toBe("SENT");
         expect(
           (
             await f.db.conversationMessage.findUniqueOrThrow({
@@ -1003,17 +1036,11 @@ suite(
           (message) => (message.body as { text: { body: string } }).text.body,
         );
         expect(bodies).toEqual([
-          f.common.boundaries.header + f.common.boundaries.footer,
-          answer + f.common.boundaries.footer,
+          `${f.common.variables["shop.name"]}\n\n${answer}\n\n${f.common.variables["shop.websiteUrl"]}\n${f.common.variables["checkout.url"]}`,
         ]);
-        expect(
-          bodies.every((body) =>
-            body.endsWith(f.common.variables["checkout.url"]),
-          ),
-        ).toBe(true);
         await service.dispatcher.processClaim(id, lease);
         await service.runtime.recoveryMultipartEngine.continue(messageId);
-        expect(f.whatsapp.messages).toHaveLength(2);
+        expect(f.whatsapp.messages).toHaveLength(1);
         expect(
           await f.db.usageEvent.count({
             where: { shopId: f.shopId, metric: "OUTBOUND_AUTOMATED_MESSAGE" },
@@ -1107,10 +1134,7 @@ suite(
             ).toBe(0);
           else {
             const parts = await f.list();
-            expect(parts.map((p) => p.state)).toEqual([
-              "CANCELLED",
-              "CANCELLED",
-            ]);
+            expect(parts.map((p) => [p.role, p.state])).toEqual([["ANSWER", "CANCELLED"]]);
             expect(parts.every((p) => p.providerMessageId === null)).toBe(true);
           }
         } finally {
@@ -1131,10 +1155,12 @@ suite(
         const f = await fixture(`media-${kind}`, "AGENT", false, false, true);
         const logo = await readyLogo(f);
         try {
-          const long = kind.endsWith("long");
-          const reply = long
-            ? "Complete grounded answer. ".repeat(70)
-            : "Complete grounded answer.";
+          const long = kind === "long";
+          const reply = "Complete grounded answer.";
+          const longDescription =
+            "The canvas bag has reinforced seams and an adjustable strap. "
+              .repeat(24)
+              .trimEnd();
           const pair = {
             productId: "gid://shopify/Product/1",
             variantId: null,
@@ -1151,38 +1177,13 @@ suite(
             currency: null,
             productType: null,
             vendor: null,
+            ...(long
+              ? { description: { status: "AVAILABLE", text: longDescription } }
+              : {}),
           });
           const facts = verifyCommerceProductFacts([pair], [product]);
           if (facts.kind !== "verified") throw Error("facts");
-          const image = {
-            schemaVersion: 1 as const,
-            shopId: f.shopId,
-            ...pair,
-            publicUrl: "https://media.example/product.jpg",
-            objectKey: `conversation-products/v1/${"a".repeat(64)}/${"b".repeat(64)}/${"c".repeat(64)}.jpg`,
-            contentSha256: "c".repeat(64),
-            contentType: "image/jpeg" as const,
-            byteLength: 100,
-            width: 1125 as const,
-            height: 600 as const,
-          };
-          const mediaDependencies = {
-            readShopBrandPublicMediaConfiguration: async () => ({
-              publicOrigin: "https://media.example",
-              bucketName: "media-bucket",
-            }),
-            readR2Configuration: async () => ({
-              endpoint: "https://fixture.r2.cloudflarestorage.com",
-              accessKeyId: "fixture",
-              secretAccessKey: "fixture",
-            }),
-            prepareConversationProductImage: vi.fn(async () => ({
-              kind: "READY" as const,
-              image,
-              stage: "READY" as const,
-              durationMs: 1,
-            })),
-          };
+          const media = basketMediaFixture(f.shopId, pair);
           const repository = new PrismaConversationWrapperReadRepository(
               f.db,
               undefined,
@@ -1191,7 +1192,12 @@ suite(
             wrapper = new ConversationWrapperService({
               repository,
               logoResolver: logo.resolve,
-              mediaDependencies: mediaDependencies as never,
+              mediaDependencies: media.dependencies as never,
+              readReplyExecutionLimits: async () => ({
+                modelSteps: 12,
+                remoteCalls: 10,
+                maxDeliveryParts: 2,
+              }),
             });
           const composed = await composeAiOutbound(wrapper, {
             conversationId: f.conversationId,
@@ -1223,6 +1229,7 @@ suite(
                 platform: "SHOPIFY",
                 products: [product],
               },
+              productPairs: [pair],
               deadlineAt: Date.now() + 15000,
             },
           });
@@ -1233,16 +1240,49 @@ suite(
           )
             throw Error("producer composition");
           const { boundaries } = composed.commonLayout;
-          expect(composed.multipartPlan.parts.map(({ role }) => role)).toEqual([
-            "HEADER",
-            "PRODUCT",
-            "ANSWER",
-          ]);
-          expect(composed.multipartPlan.parts[0]!.plan.body).toBe(boundaries.header);
-          expect(composed.multipartPlan.parts[1]!.plan.body).toBe("");
-          expect(composed.multipartPlan.parts[2]!.plan.body).toBe(
-            boundaries.body + boundaries.footer,
+          expect(
+            media.dependencies.prepareConversationProductImage,
+          ).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              source: expect.objectContaining(pair),
+              branding: {
+                shopName: "Common Shop Name",
+                logo: (await logo.resolve()).image,
+              },
+            }),
           );
+          const { parts } = composed.multipartPlan;
+          if (long) {
+            expect(boundaries.body).toContain(longDescription);
+            expect(parts).toMatchObject([
+              {
+                role: "PRODUCT",
+                plan: { kind: "IMAGE", body: "", image: media.image },
+              },
+              {
+                role: "ANSWER",
+                plan: { kind: "TEXT", body: expect.stringContaining(boundaries.body) },
+              },
+            ]);
+            expect(parts[1]!.plan.body).toContain(f.common.variables["shop.websiteUrl"]);
+            expect(parts[1]!.plan.body).toContain(f.source.checkoutUrl);
+          } else {
+            expect(parts).toMatchObject([
+              {
+                role: "ANSWER",
+                plan: {
+                  kind: "CTA_URL",
+                  image: media.image,
+                  checkoutUrl: f.source.checkoutUrl,
+                  buttonLabel: "Return to checkout",
+                  body: expect.stringContaining(boundaries.body),
+                },
+              },
+            ]);
+            const plan = parts[0]!.plan;
+            if (plan.kind !== "CTA_URL") throw new Error("Expected the branded checkout button");
+            expect(plan.footer ?? plan.body).toContain(f.common.variables["shop.websiteUrl"]);
+          }
           const provider = {
             ...f.provider,
             resolveSender: async () => f.source.sender,
@@ -1308,6 +1348,8 @@ suite(
               }),
             ).toBe(0);
             expect(f.provider.sendWhatsAppImage).not.toHaveBeenCalled();
+            expect(f.provider.sendWhatsAppCheckoutButton).not.toHaveBeenCalled();
+            expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
             return;
           }
           expect(result).toMatchObject({
@@ -1315,8 +1357,9 @@ suite(
             executionScope: "general",
             deliveryState: "pending",
           });
-          expect(f.provider.sendWhatsAppImage).not.toHaveBeenCalled();
-          expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
+          expect(f.provider.sendWhatsAppImage).toHaveBeenCalledTimes(long ? 1 : 0);
+          expect(f.provider.sendWhatsAppCheckoutButton).toHaveBeenCalledTimes(long ? 0 : 1);
+          expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
           const first =
             await f.db.commerceConversationProductContext.findUniqueOrThrow({
               where: { conversationId: f.conversationId },
@@ -1331,25 +1374,25 @@ suite(
               })
             ).revision,
           ).toBe(1);
-          await f.delivered(0);
-          await f.engine.continue(f.source.messageId);
-          expect(f.provider.sendWhatsAppImage).toHaveBeenCalledOnce();
-          await f.delivered(1);
-          await f.engine.continue(f.source.messageId);
-          expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(2);
+          if (long) {
+            expect((await f.list()).map((part) => part.state)).toEqual(["ACKNOWLEDGED", "PREPARED"]);
+            await f.delivered(0);
+            await f.engine.continue(f.source.messageId);
+            expect(f.provider.sendWhatsAppText).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({ text: parts[1]!.plan.body }),
+            );
+          } else {
+            expect(f.provider.sendWhatsAppCheckoutButton).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({ plan: parts[0]!.plan }),
+            );
+          }
           const root = await f.db.conversationMessage.findUniqueOrThrow({
             where: { id: f.source.messageId },
           });
           expect(root.status).toBe("SENT");
           expect(root.contentType).toBe("TEXT");
           expect(root.content).toBe(composed.text);
-          expect(
-            (await f.list()).filter((part) =>
-              (part.payload as { body: string }).body.endsWith(
-                f.common.variables["checkout.url"],
-              ),
-            ),
-          ).toHaveLength(1);
+          expect(await f.list()).toHaveLength(parts.length);
           expect(
             await f.db.usageEvent.count({
               where: { sourceId: f.source.messageId },
@@ -1705,7 +1748,7 @@ suite(
           true,
           180000,
           profiles[0],
-          true,
+          { websiteFooter: true },
         );
         try {
           await f.db.checkoutRecovery.update({
@@ -1887,7 +1930,7 @@ suite(
       },
       120000,
     );
-    it("actual Free normal contract AI processor composes common source, freezes one logical root and waits for delivery before final answer", async () => {
+    it("actual Free AI processor composes compact text and accounts for one logical reply", async () => {
       const f = await fixture("producer-ai", "AGENT", false, false);
       try {
         const repository = new PrismaConversationWrapperReadRepository(
@@ -1931,19 +1974,10 @@ suite(
             pendingAiControlRevision: 2,
           },
         });
-        const records: unknown[] = [];
-        const logger = createLogger({
-          serviceName: "arch075-producer",
-          environment: "test",
-          sink: (r) => {
-            records.push(r);
-          },
-        });
         const processor = new ConversationTurnProcessor({
           queue: { add: async () => {} },
           conversation: new ConversationService(),
           ownership,
-          logger,
           admission: {
             reserve: async () => ({
               kind: "admitted",
@@ -1994,18 +2028,14 @@ suite(
           observedVersion: 1,
         });
         expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
-        expect((await f.list()).map((p) => p.state)).toEqual([
-          "ACKNOWLEDGED",
-          "PREPARED",
-        ]);
-        expect(
-          (
-            await f.db.conversationMessage.findUniqueOrThrow({
-              where: { id: f.source.messageId },
-            })
-          ).status,
-        ).toBe("PENDING");
-        expect(JSON.stringify(records)).toContain("agent-response-pending");
+        expect(await f.list()).toMatchObject([{
+          role: "ANSWER",
+          state: "ACKNOWLEDGED",
+          payload: {
+            kind: "TEXT",
+            body: `${f.common.variables["shop.name"]}\n\n${answer}\n\n${f.common.variables["shop.websiteUrl"]}\n${f.common.variables["checkout.url"]}`,
+          },
+        }]);
         expect(
           await f.db.usageEvent.count({
             where: { sourceId: f.source.messageId },
@@ -2013,18 +2043,26 @@ suite(
         ).toBe(1);
         await f.delivered(0);
         await f.engine.continue(f.source.messageId);
-        expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(2);
+        expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
         const root = await f.db.conversationMessage.findUniqueOrThrow({
           where: { id: f.source.messageId },
         });
-        expect(root.status).toBe("SENT");
+        expect(root.status).toBe("DELIVERED");
         expect(root.contentType).toBe("TEXT");
         expect(root.content).toBe(f.source.body);
+        const usage = await f.db.usageEvent.findMany({
+          where: { sourceId: f.source.messageId },
+          select: { metric: true, quantity: true },
+        });
+        expect(usage).toHaveLength(2);
         expect(
-          await f.db.usageEvent.count({
-            where: { sourceId: f.source.messageId },
-          }),
-        ).toBe(1);
+          Object.fromEntries(
+            usage.map(({ metric, quantity }) => [metric, quantity.toString()]),
+          ),
+        ).toEqual({
+          OUTBOUND_AUTOMATED_MESSAGE: "1",
+          DELIVERED_WHATSAPP_MESSAGE: "1",
+        });
       } finally {
         await f.close();
       }
@@ -2099,9 +2137,32 @@ suite(
         await f.close();
       }
     }, 120000);
-    it("actual HUMAN common producer freezes authored bytes once and original lease while newer inbound permits the answer tail", async () => {
-      const f = await fixture("producer-human", "HUMAN", false, false, true);
+    it("freezes the basket photo and full HUMAN reply once and sends the reply after a newer inbound message", async () => {
+      const authoredReply = "Complete merchant-authored answer. "
+        .repeat(45)
+        .trimEnd();
+      const f = await fixture(
+        "producer-human",
+        "HUMAN",
+        false,
+        false,
+        true,
+        undefined,
+        undefined,
+        { authoredReply },
+      );
       try {
+        const pair = { productId: "gid://shopify/Product/1", variantId: null };
+        const imageUrl = "https://merchant.example/basket.jpg";
+        await f.db.checkoutRecovery.update({
+          where: { id: f.recoveryId },
+          data: {
+            lineItems: [
+              { ...pair, title: "Verified basket product", quantity: 1, imageUrl },
+            ],
+          },
+        });
+        const media = basketMediaFixture(f.shopId, pair);
         const wrapper = new ConversationWrapperService({
           repository: new PrismaConversationWrapperReadRepository(
             f.db,
@@ -2109,6 +2170,12 @@ suite(
             { read: async () => 7 },
           ),
           logoResolver: async () => null,
+          mediaDependencies: media.dependencies as never,
+          readReplyExecutionLimits: async () => ({
+            modelSteps: 12,
+            remoteCalls: 10,
+            maxDeliveryParts: 2,
+          }),
         });
         const dispatcher = f.dispatcher(
           undefined,
@@ -2133,13 +2200,13 @@ suite(
             where: { id: f.source.command!.id },
           });
         expect(command.state).toBe("DISPATCH_ADMITTED");
-        expect(command!.preparedTextBody).toBe(f.source.body);
-        expect(command!.preparedWrapperEvidence).toMatchObject({
+        expect(command.preparedTextBody).toBe(f.source.body);
+        expect(command.preparedWrapperEvidence).toMatchObject({
           outcome: "RENDERED",
           audience: "SHARED",
           recoveryShopHeader: { schemaVersion: 2 },
           multipartPreparation: {
-            receipt: { controlRevision: 1, inboundVersion: 0 },
+            receipt: { controlRevision: 1, inboundVersion: 0, productPairs: [pair] },
           },
         });
         const root = await f.db.conversationMessage.findUniqueOrThrow({
@@ -2147,7 +2214,21 @@ suite(
         });
         expect(root.contentType).toBe("TEXT");
         expect(root.content).toBe(f.source.body);
-        expect(f.provider.sendWhatsAppText).toHaveBeenCalledOnce();
+        expect(
+          media.dependencies.prepareConversationProductImage,
+        ).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            source: expect.objectContaining({ ...pair, sourceUrl: imageUrl }),
+          }),
+        );
+        expect((await f.list()).map(({ role, state }) => [role, state])).toEqual([
+          ["PRODUCT", "ACKNOWLEDGED"],
+          ["ANSWER", "PREPARED"],
+        ]);
+        expect(f.provider.sendWhatsAppImage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ link: media.image.publicUrl }),
+        );
+        expect(f.provider.sendWhatsAppText).not.toHaveBeenCalled();
         expect(f.providerHttpRequests).toHaveLength(0);
         await f.db.conversation.update({
           where: { id: f.conversationId },
@@ -2155,7 +2236,11 @@ suite(
         });
         await f.delivered(0);
         await f.engine.continue(f.source.messageId);
-        expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(2);
+        expect(f.provider.sendWhatsAppText).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            text: `${authoredReply}\n\nShop: ${f.common.variables["shop.websiteUrl"]}\nReturn to your checkout:\n${f.source.checkoutUrl}`,
+          }),
+        );
         expect((await f.commandState(f.source.command!.id))!.state).toBe(
           "SENT",
         );
@@ -2188,7 +2273,7 @@ suite(
               (x) => (x[0] as { text: string }).text,
             ),
           ).toEqual([
-            f.common.boundaries.header + f.common.boundaries.footer,
+            f.common.boundaries.header,
             answer + f.common.boundaries.footer,
           ]);
           const root = await f.db.conversationMessage.findUniqueOrThrow({
@@ -2325,7 +2410,7 @@ suite(
         expect(assessment.contentSha256).toBe(digest(f.source.body));
         expect(f.provider.sendWhatsAppText).toHaveBeenCalledTimes(1);
         expect(f.provider.sendWhatsAppText.mock.calls[0]?.[0]).toMatchObject({
-          text: f.common.boundaries.header + f.common.boundaries.footer,
+          text: f.common.boundaries.header,
         });
         expect(f.providerHttpRequests).toHaveLength(0);
         expect((await f.commandState(f.source.command!.id))!.state).toBe(

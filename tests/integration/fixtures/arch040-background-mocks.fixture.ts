@@ -6,9 +6,10 @@ import type {
   SendTextInput,
 } from "../../../src/integration/whatsapp/types.js";
 import { platformConsumerConfiguration } from "../../../src/services/platform-configuration/consumers.js";
-import type {
-  BackgroundReadableKey,
-  ConfigurationSnapshot,
+import {
+  RECOVERY_WHATSAPP_DELIVERY_KEY,
+  type BackgroundReadableKey,
+  type ConfigurationSnapshot,
 } from "../../../src/services/platform-configuration/contracts.js";
 import { Arch040Aimock } from "./arch040-aimock.fixture.js";
 import { Arch040WhatsAppEmulator } from "./arch040-whatsapp-emulator.fixture.js";
@@ -44,16 +45,24 @@ export async function startArch040BackgroundMocks(senderConfiguration?: {
   // ARCH-043 makes messaging.sender a sealed database configuration. The
   // disposable HTTP emulator must supply its own sender identity rather than
   // reading developer/production credentials or relying on legacy env vars.
-  // Mock only this configuration key; other reads retain the real reader.
+  // Enable recovery sends for the disposable loopback transport. Other
+  // configuration reads still use the real reader.
   const readConfiguration = platformConsumerConfiguration.read.bind(
     platformConsumerConfiguration,
   );
-  const senderRead = vi
+  const configurationRead = vi
     .spyOn(platformConsumerConfiguration, "read")
     .mockImplementation(
       async <K extends BackgroundReadableKey>(
         key: K,
       ): Promise<ConfigurationSnapshot<K>> => {
+        if (key === RECOVERY_WHATSAPP_DELIVERY_KEY) {
+          return {
+            key,
+            version: 1,
+            value: { enabled: true, manageTemplates: false },
+          } as ConfigurationSnapshot<K>;
+        }
         if (key === "messaging.sender") {
           return {
             key,
@@ -173,7 +182,7 @@ export async function startArch040BackgroundMocks(senderConfiguration?: {
         try {
           await whatsapp.cleanup();
         } finally {
-          senderRead.mockRestore();
+          configurationRead.mockRestore();
           for (const [key, value] of previous) {
             if (value === undefined) delete process.env[key];
             else process.env[key] = value;

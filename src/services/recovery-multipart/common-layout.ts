@@ -188,6 +188,7 @@ export function humanCommonLayoutApplicationKey(input: {
   textBody: string;
   body: string;
   receipt: CommonLayoutReceipt;
+  basketPlan?: import("@modainteract/moda-interact-shared/commerce/presentation").RecoveryCompositeMultipartDeliveryPlanV2;
   composite?: {
     plan: import("@modainteract/moda-interact-shared/commerce/presentation").RecoveryCompositeMultipartDeliveryPlanV2;
     receipt: import("./composite.js").CompositeReceipt;

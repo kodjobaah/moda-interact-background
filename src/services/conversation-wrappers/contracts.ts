@@ -6,6 +6,7 @@ import type {
   ConversationMediaDeliveryPlan,
   ConversationVerifiedProducts,
   FindRecoveryReplyBasketPhoto,
+  RecoveryReplyBasketPhotoInput,
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import type { CommerceConversationProductContext, CommerceFinalResponse } from "@modainteract/moda-interact-shared/commerce";
 import type {
@@ -33,6 +34,7 @@ export type {
 export type VerifiedWrapperContext = SharedVerifiedWrapperContext &
   Readonly<{
     recoveryShopHeader?: RecoveryShopHeaderReceipt;
+    recoveryBasket?: RecoveryReplyBasketPhotoInput;
     customerOutreachLanguage?: {
       languageTag: string;
       languageSource: "SHOPIFY" | "CUSTOMER_EXPLICIT";

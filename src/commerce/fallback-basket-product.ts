@@ -11,6 +11,42 @@ import {
 } from "@modainteract/moda-interact-shared/commerce/presentation";
 import { validateRelease, manifestMatchesGrant, readGrant } from "./grants.js";
 import { CommerceMcpClient, mcpConfiguration } from "./mcp-client.js";
+import { RecoveryOutreachMcpSelectorService } from "../services/recovery-offers/recovery-outreach-mcp-selector.service.js";
+
+/** Use the published recovery media read used by follow-ups for older baskets
+ * whose snapshots contain product IDs but no image URLs. */
+export function createMerchantBasketPhotoFinder(
+  basket: RecoveryReplyBasketPhotoInput,
+): FindRecoveryReplyBasketPhoto {
+  return async (attempt, options) => {
+    let selector: RecoveryOutreachMcpSelectorService | undefined;
+    let ready: Promise<void> | undefined;
+    const readProduct: ReadRecoveryBasketProduct = async (pair, signal) => {
+      if (signal.aborted) return;
+      selector ??= new RecoveryOutreachMcpSelectorService({
+        shopId: basket.shopId,
+        signal: options.signal ?? signal,
+        maxCalls: 3,
+        maxProductDetailReads: 3,
+      });
+      await (ready ??= (async (client) => {
+        await client.connect();
+        await client.tools();
+      })(selector));
+      if (signal.aborted) return;
+      const result = await selector.call("commerce_get_product", pair, signal);
+      const parsed = CommerceToolOutputs.commerce_get_product.safeParse(
+        result.status === "OK" ? result.data : null,
+      );
+      return parsed.success ? parsed.data.product : null;
+    };
+    try {
+      return await findRecoveryReplyBasketPhoto({ ...basket, readProduct }, attempt, options);
+    } finally {
+      await selector?.close().catch(() => undefined);
+    }
+  };
+}
 
 /** Keep the optional catalogue connection inside the media search that needs it. */
 export function createBackgroundBasketPhotoFinder(
