@@ -11,6 +11,7 @@ function makeTransaction(overrides: Record<string, unknown> = {}) {
     checkoutRecoveryId: "recovery-1",
     controlMode: "AI",
     controlRevision: 7,
+    controlChangedAt: null,
     inboundVersion: 4,
     lastProcessedVersion: 4,
     pendingTurnStartedAt: null,
@@ -146,6 +147,7 @@ describe("recordProcessableInbound", () => {
         pendingAiControlRevision: null,
         processingInboundVersion: null,
         processingStartedAt: null,
+        processingLeaseExpiresAt: null,
       },
       select: { inboundVersion: true },
     });
@@ -178,6 +180,34 @@ describe("recordProcessableInbound", () => {
       "pendingAiNotBeforeAt",
     );
   });
+
+  it.each(["HUMAN", "AI"] as const)(
+    "orders an in-flight arrival after the %s control transition with the row locked",
+    async (controlMode) => {
+      const { tx, update } = makeTransaction({
+        controlMode,
+        controlChangedAt: pendingStartedAt,
+        lastInboundAt: new Date(pendingStartedAt.getTime() - 1),
+      });
+      const readyAt = new Date(pendingStartedAt.getTime() + 1);
+      await expect(
+        recordProcessableInbound(
+          tx as never,
+          "conversation-1",
+          new Date(pendingStartedAt.getTime() - 50),
+        ),
+      ).resolves.toEqual({
+        version: 5,
+        scheduleAi: controlMode === "AI",
+        processableAt: readyAt,
+      });
+      expect(update.mock.calls[0]?.[0].data).toMatchObject({
+        lastInboundAt: readyAt,
+        pendingTurnStartedAt: controlMode === "AI" ? readyAt : null,
+        pendingAiControlRevision: controlMode === "AI" ? 7 : null,
+      });
+    },
+  );
   it("allocates a distinct readiness boundary even in the same millisecond or after clock rollback", async () => {
     const later = new Date(pendingStartedAt.getTime() + 1000);
     const { tx, update } = makeTransaction({

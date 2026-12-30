@@ -14,6 +14,7 @@ type LockedConversation = {
   checkoutRecoveryId: string | null;
   controlMode: string;
   controlRevision: number;
+  controlChangedAt: Date | null;
   inboundVersion: number;
   lastProcessedVersion: number;
   pendingTurnStartedAt: Date | null;
@@ -32,6 +33,7 @@ export async function recordProcessableInbound(
   const rows = await tx.$queryRaw<LockedConversation[]>(Prisma.sql`
     SELECT c."id", c."type"::text AS "type", c."checkoutRecoveryId",
       c."controlMode"::text AS "controlMode", c."controlRevision",
+      c."controlChangedAt",
       c."inboundVersion", c."lastProcessedVersion", c."pendingTurnStartedAt",
       c."lastInboundAt", c."lastMessageAt",
       r."id" AS "recoveryId", r."shopId" AS "recoveryShopId"
@@ -57,10 +59,13 @@ export async function recordProcessableInbound(
   // Allocate readiness under the conversation lock. A new admission must be
   // strictly later than the previous one, including equal-millisecond arrivals
   // and a backwards wall clock. This prevents an already completed turn from
-  // being selected again by the next inclusive readiness boundary.
+  // being selected again by the next inclusive readiness boundary. Keep it
+  // later than the handoff too so both merchant surfaces can identify arrivals
+  // that became ready while the merchant held control.
   const pendingStartedAt = new Date(
     Math.max(
       (requestedAt ?? new Date()).getTime(),
+      state.controlChangedAt ? state.controlChangedAt.getTime() + 1 : -Infinity,
       state.lastInboundAt ? state.lastInboundAt.getTime() + 1 : -Infinity,
       state.pendingTurnStartedAt?.getTime() ?? -Infinity,
     ),

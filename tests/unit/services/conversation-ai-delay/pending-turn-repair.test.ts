@@ -112,6 +112,7 @@ describe("PendingTurnRepairService", () => {
       expect.any(String),
       expect.any(Date),
       PENDING_TURN_REPAIR_PAGE_SIZE,
+      expect.any(Date),
     );
     expect(test.log.info).toHaveBeenLastCalledWith(
       "whatsapp.turn.repair.pass_completed",
