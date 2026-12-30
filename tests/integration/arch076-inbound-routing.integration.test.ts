@@ -182,7 +182,7 @@ suite("ARCH076 exact incoming sender generations", () => {
     if (r.kind !== "owned") throw Error("owner");
     return r;
   }
-  it("answers the original Woo reminder after checkout resumes until a new reminder is sent", async () => {
+  it("answers an unquoted Woo question after an unsent cycle is cancelled by reopening checkout", async () => {
     const f = await fixture("447700909068", undefined, "WOOCOMMERCE");
     const recipient = f.sender.canonicalRecipient;
     await db.checkoutRecovery.update({
@@ -209,7 +209,28 @@ suite("ARCH076 exact incoming sender generations", () => {
       },
     });
 
-    const question = event(recipient);
+    expect(await owner(event(recipient))).toMatchObject({
+      mode: "active",
+      evidence: { conversationId: f.c.id },
+    });
+    await db.checkoutRecovery.update({
+      where: { id: newer.id },
+      data: { status: "CANCELLED" },
+    });
+    const cancellation = await db.checkoutRecoveryStatusHistory.create({
+      data: {
+        checkoutRecoveryId: newer.id,
+        fromStatus: "DETECTED",
+        toStatus: "CANCELLED",
+        reason: "CHECKOUT_RESUMED",
+        source: "woocommerce.checkout",
+      },
+    });
+
+    const question = {
+      ...event(recipient),
+      content: { type: "text" as const, text: "What does the Album cost?" },
+    };
     const routed = await owner(question);
     expect(routed).toMatchObject({
       mode: "active",
@@ -219,13 +240,32 @@ suite("ARCH076 exact incoming sender generations", () => {
       mode: "active",
       evidence: { conversationId: f.c.id },
     });
-    const saved = await persistVerifiedInbound(
-      db,
-      question,
-      routed.evidence,
-      "active",
-    );
-    expect(saved.message.processableAt).not.toBeNull();
+    const enqueue = vi.fn(async () => {});
+    const pipeline = {
+      router: new RecoveryRoutingService(db, {
+        isShopExecutionActive: async () => true,
+      }),
+      stop: { handleInbound: async () => false },
+      abuse: { admitRaw: async () => ({ kind: "allowed" as const }) },
+      reachability: { fromRoutedInbound: async () => {} },
+    };
+    const log = createLogger({
+      serviceName: "fixture",
+      environment: "test",
+      sink: () => {},
+    });
+    await processRoutedInboundMessage(question, {}, log, enqueue, pipeline);
+    const saved = await db.conversationMessage.findUniqueOrThrow({
+      where: { providerMessageId: question.providerMessageId },
+    });
+    expect(saved).toMatchObject({
+      conversationId: f.c.id,
+      content: question.content.text,
+      inReplyToProviderId: null,
+      processableAt: expect.any(Date),
+    });
+    const { inboundVersion } = await conversationService.getTurnState(f.c.id);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(f.c.id, inboundVersion);
     expect(await canProcessConversation(db, f.c.id)).toBe(true);
     expect(
       await db.checkoutRecovery.findUniqueOrThrow({ where: { id: f.r.id } }),
@@ -240,10 +280,10 @@ suite("ARCH076 exact incoming sender generations", () => {
       recoveryId: f.r.id,
       recipient,
       expectedControlRevision: 0,
-      expectedInboundVersion: saved.version,
+      expectedInboundVersion: inboundVersion,
       turnLease: {
         conversationId: f.c.id,
-        inboundVersion: saved.version,
+        inboundVersion,
         claimedAt: now(),
       },
       now: now(),
@@ -297,9 +337,95 @@ suite("ARCH076 exact incoming sender generations", () => {
       ).toMatchObject({ kind: "suppressed", reason: "terminal-recovery" });
     });
 
-    await db.checkoutRecovery.update({
-      where: { id: newer.id },
-      data: { status: "MESSAGE_SENT", messageSentAt: new Date() },
+    const answer = "The Album costs £15.";
+    const reserved = {
+      kind: "admitted" as const,
+      shopId: f.shop.id,
+      conversationId: f.c.id,
+      messageId: randomUUID(),
+      terminal: false,
+      executionScope: "recovery" as const,
+    };
+    const sendToWhatsApp = vi.fn(
+      async (_recipient: string, _text: string) => reserved,
+    );
+    const turn = new ConversationTurnProcessor({
+      queue: { add: async () => {} },
+      currentRouteActive: (id) => canProcessConversation(db, id),
+      conversation: conversationService,
+      admission: {
+        reserve: async () => reserved,
+        sendPreparedText: async ({ to, text, turnLease }) => {
+          if (!turnLease) throw new Error("Reply was prepared without a turn lease");
+          const result = await db.$transaction((tx) =>
+            lockEligibleRecoveryContext(tx, { ...reply, turnLease }, now),
+          );
+          expect(result).toMatchObject({
+            kind: "ready",
+            resumedWooReply: true,
+          });
+          return sendToWhatsApp(to, text);
+        },
+        failPrepared: async () => {
+          throw new Error("Reply delivery failed");
+        },
+      },
+      abuseAdmission: { admitSettledTurn: async () => ({ kind: "allowed" }) },
+      loadTurn: async () => ({
+        shopId: f.shop.id,
+        to: recipient,
+        customerPhone: recipient,
+        conversationType: "RECOVERY",
+        checkoutRecoveryId: f.r.id,
+        hasReplyContext: true,
+        context: {},
+        languageMessage: saved.content,
+      }),
+      runAgent: async () => ({
+        replyText: answer,
+        detectedLanguageTag: null,
+        detectedLanguageConfidence: null,
+      }),
+      getResult: (result) => result,
+      aiWrapper: {
+        renderConversationResponse: async ({ responseBody }) => ({
+          kind: "no-wrapper",
+          body: responseBody,
+          reason: "NOT_CONFIGURED",
+        }),
+      },
+      runtimeConfig: {
+        current: () => ({
+          conversationQuietWindowMs: 0,
+          conversationMaxSettleWindowMs: 0,
+        }),
+      } as never,
+      logger: log,
+    });
+    await turn.process({ conversationId: f.c.id, observedVersion: inboundVersion });
+    expect(sendToWhatsApp).toHaveBeenCalledExactlyOnceWith(recipient, answer);
+
+    await db.checkoutRecoveryStatusHistory.update({
+      where: { id: cancellation.id },
+      data: { reason: "MERCHANT_CANCELLED" },
+    });
+    expect(await resolveSenderInbound(db, event(recipient))).toEqual({
+      kind: "invalid",
+    });
+    await db.checkoutRecoveryStatusHistory.update({
+      where: { id: cancellation.id },
+      data: { reason: "CHECKOUT_RESUMED" },
+    });
+
+    await db.checkoutRecovery.create({
+      data: {
+        shopId: f.shop.id,
+        checkoutToken: f.r.checkoutToken,
+        generation: newer.generation + 1,
+        status: "MESSAGE_SENT",
+        messageSentAt: new Date(),
+        lastExternalActivityAt: new Date(),
+      },
     });
     const blocked = await db.$transaction((tx) =>
       lockEligibleRecoveryContext(tx, multipartContinuation, now),
@@ -315,6 +441,16 @@ suite("ARCH076 exact incoming sender generations", () => {
       mode: "historical",
     });
     expect(await canProcessConversation(db, f.c.id)).toBe(false);
+    enqueue.mockClear();
+    await processRoutedInboundMessage(
+      event(recipient),
+      {},
+      log,
+      enqueue,
+      pipeline,
+    );
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(sendToWhatsApp).toHaveBeenCalledTimes(1);
   });
   it("drained sender remains exact owner, unrelated WABA/recipient/phone refuse", async () => {
     const f = await fixture("447700900001");

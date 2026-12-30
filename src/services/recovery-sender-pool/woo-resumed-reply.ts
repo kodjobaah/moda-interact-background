@@ -39,6 +39,17 @@ export async function canReplyToResumedWooCheckout(
           WHERE successor."shopId" = r."shopId"
             AND successor."checkoutToken" = r."checkoutToken"
             AND successor.generation > r.generation
+            -- A checkout reopen can cancel a cycle before it sends anything.
+            -- The guard below still checks every successor for send or terminal evidence.
+            AND NOT (
+              successor.status = 'CANCELLED'
+              AND COALESCE((
+                SELECT h.reason = 'CHECKOUT_RESUMED' AND h.source = 'woocommerce.checkout'
+                FROM commerce."CheckoutRecoveryStatusHistory" h
+                WHERE h."checkoutRecoveryId" = successor.id AND h."toStatus" = 'CANCELLED'
+                ORDER BY h."occurredAt" DESC, h.id DESC LIMIT 1
+              ), FALSE)
+            )
           ORDER BY successor.generation DESC LIMIT 1
         ), TRUE)
         AND NOT EXISTS (
