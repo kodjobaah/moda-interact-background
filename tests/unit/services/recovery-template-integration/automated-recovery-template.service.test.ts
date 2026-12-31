@@ -1,5 +1,7 @@
 import { observedContentHash } from "../../../../src/services/meta-template-management/contracts.js";
 import { readyEvaluation } from "../../fixtures/initial-outreach-evaluation.js";
+import { exactProduct, ok, outreachContext } from "../../fixtures/outreach-context.js";
+import type { CommerceDiscountDetails } from "@modainteract/moda-interact-shared/commerce";
 import { InitialOutreachEvaluationResultSchema } from "@modainteract/moda-interact-shared/commerce/outreach";
 import { createHash } from "node:crypto";
 import type { OutreachAttemptIdentity } from "../../../../src/domain/recovery-outreach-identity.js";
@@ -22,7 +24,15 @@ import { CheckoutRecoveryLifetimePolicyUnavailableError } from "../../../../src/
 import { CommerceHostError } from "../../../../src/commerce/mcp-client.js";
 import { LiveBudgetPolicyError } from "../../../../src/commerce/live-budget.js";
 import { hostDiagnostic } from "../../../../src/commerce/host-diagnostics.js";
-import { InitialOfferEnrichmentError } from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
+import {
+  InitialOfferEnrichmentError,
+  InitialOutreachOfferSelectionService,
+} from "../../../../src/services/recovery-offers/initial-outreach-offer-selection.service.js";
+import { CurrentOutreachOfferRevalidationService } from "../../../../src/services/recovery-offers/current-outreach-offer-revalidation.service.js";
+import { InitialOutreachAgentContextSchema } from "../../../../src/agents/initial-outreach-offer.types.js";
+import { runInitialOutreachOfferAgent } from "../../../../src/agents/initial-outreach-offer.agent.js";
+import { InitialNoOfferFallbackService } from "../../../../src/services/recovery-template-integration/initial-no-offer-fallback.service.js";
+import { outboundWhatsAppAdmissionService } from "../../../../src/services/outbound-whatsapp-admission.service.js";
 import type {
   AssignedVariantRow,
   RecoveryTemplateRepository,
@@ -380,26 +390,34 @@ function stableJson(value: unknown): string {
     .join(",")}}`;
 }
 
-function approvedCodeVariant(
-  binding: "offer.code" | "offer.codes",
+function approvedInitialVariant(
+  binding: "offer.code" | "offer.codes" | null,
   image = false,
+  includeCheckoutUrl = false,
 ): AssignedVariantRow {
   const suffix =
-    (binding === "offer.code" ? "single" : "plural") + (image ? "_image" : "");
-  const providerTemplateName = `approved_${suffix}_code`;
+    (binding === "offer.code" ? "single" : binding === "offer.codes" ? "plural" : "no_offer") +
+    (image ? "_image" : "");
+  const providerTemplateName = binding ? `approved_${suffix}_code` : "approved_initial_no_offer";
+  const variables = [
+    ...(binding ? [binding] : []),
+    "shop.name",
+    "checkout.itemsSummary",
+    ...(includeCheckoutUrl ? ["checkout.url"] : []),
+  ];
+  const bodyText = binding ? "Use {{1}} from {{2}} with {{3}}" : "{{1}} saved {{2}}";
   const components = [
     ...(image ? [{ type: "HEADER", format: "IMAGE" }] : []),
-    { type: "BODY", text: "Use {{1}} from {{2}} with {{3}}" },
+    {
+      type: "BODY",
+      text: includeCheckoutUrl ? `${bodyText}. Continue {{${variables.length}}}` : bodyText,
+    },
   ];
   const parameterBindings = {
     promotionTarget: "CHECKOUT",
     ...(image ? { schemaVersion: 1, headerMediaRole: "LOGO" } : {}),
     header: [],
-    body: [
-      { position: 1, variable: binding },
-      { position: 2, variable: "shop.name" },
-      { position: 3, variable: "checkout.itemsSummary" },
-    ],
+    body: variables.map((variable, index) => ({ position: index + 1, variable })),
     buttons: [],
   };
   const contentHash = createHash("sha256")
@@ -417,7 +435,7 @@ function approvedCodeVariant(
     id: `definition-${suffix}`,
     kind: "META_RECOVERY",
     purpose: "INITIAL",
-    offerType: "CODE_OFFER",
+    offerType: binding ? "CODE_OFFER" : "NO_OFFER",
     status: "PUBLISHED",
     category: "MARKETING",
     providerTemplateName,
@@ -456,7 +474,7 @@ function approvedCodeVariant(
     id: `variant-${suffix}`,
     shopId: "shop-1",
     providerAccountId: "waba-1",
-    purpose: "INITIAL_CODE_OFFER",
+    purpose: binding ? "INITIAL_CODE_OFFER" : "INITIAL_NO_OFFER",
     languageTag: "en-GB",
     providerLanguageCode: "en_GB",
     providerTemplateName,
@@ -473,9 +491,9 @@ function createRealPreparer(
   logger: { warn: () => void; error: () => void },
 ) {
   const repository: RecoveryTemplateRepository = {
-    readCatalogue: async () => ({
+    readCatalogue: async ({ purpose }) => ({
       shop: { id: "shop-1", status: "ACTIVE", defaultLanguageTag: "en-GB" },
-      variants,
+      variants: variants.filter((variant) => variant.purpose === purpose),
     }),
     readShopBrand: async () => null,
     readShopCategory: async () => null,
@@ -493,6 +511,190 @@ function createRealPreparer(
 beforeEach(() => vi.clearAllMocks());
 
 describe("ARCH-047 shared automated recovery offer/template coordinator", () => {
+  it.each([
+    ["SHOPIFY", true],
+    ["SHOPIFY", false],
+    ["WOOCOMMERCE", true],
+    ["WOOCOMMERCE", false],
+  ] as const)(
+    "prepares the same approved basket reminder as Studio for %s (coupon item verified: %s)",
+    async (platform, couponItemVerified) => {
+      const savedBasketSummary = "1 × Shirt, 1 × Hat, 1 × Socks and +1";
+      const baseContext = outreachContext(platform);
+      const items = ["Shirt", "Hat", "Socks", "Shoes"].map((title, index) => ({
+        ...baseContext.basket.items[0]!,
+        title,
+        quantity: 1,
+        variantId: null,
+        productId: platform === "SHOPIFY" ? `gid://shopify/Product/${index + 1}` : String(index + 1),
+        lineKey: `line-000${index + 1}`,
+        checkoutUnitPrice: "12.00",
+        lineTotalMinor: 1200,
+      }));
+      const shirt = items[0]!;
+      const shoes = items[3]!;
+      const pendingAttempt = {
+        ...initialAttempt,
+        status: "PENDING" as const,
+        sentAt: null,
+        outboundMessageId: null,
+        outboundMessage: null,
+        followUpDueAt: null,
+      };
+      const recovery = {
+        ...recovered,
+        lineItems: items.map((item) => ({
+          ...item,
+          price: item.checkoutUnitPrice,
+          variantTitle: "Default title",
+        })),
+        shop: { ...recovered.shop, platform },
+        outreachAttempts: [pendingAttempt],
+      };
+      const f = fixture(recovery);
+      const details: CommerceDiscountDetails = {
+        offer: {
+          offerId: "offer-1", title: "Save ten percent", method: "CODE", code: "SAVE10",
+          startsAt: null, endsAt: null, support: "SUPPORTED", reasonCodes: [],
+        },
+        providerDiscountId: "provider-1",
+        facts: {
+          provider: platform, completeness: "COMPLETE", observedAt: now.toISOString(),
+          providerStatus: "ACTIVE", unavailableAt: null, discountKind: "PERCENTAGE",
+          discountValue: "10", discountCurrency: "GBP",
+          targeting: {
+            kind: "PRODUCTS",
+            includedProductIds: [(couponItemVerified ? shirt : shoes).productId],
+            includedVariantIds: [], includedCategoryIds: [], includedCollectionIds: [],
+            excludedProductIds: [], excludedVariantIds: [], excludedCategoryIds: [], excludedCollectionIds: [],
+          },
+          minimumSubtotal: null, maximumSubtotal: null, subtotalRequirementCurrency: null,
+          minimumQuantity: null, usageLimit: 10, usageCount: 0, perCustomerLimit: 0,
+          customerScope: "ALL", excludesSaleItems: false,
+          individualUse: platform === "WOOCOMMERCE" ? false : null,
+          combination: {
+            discountClasses: platform === "SHOPIFY" ? ["PRODUCT"] : null,
+            shopifyPlus: null,
+            combinesWith: { orderDiscounts: true, productDiscounts: true, shippingDiscounts: true },
+            discountTags: [], allowedSameLineProductTags: [],
+          },
+          unrepresentedConditions: [],
+        },
+      };
+      const authorisedDiscountIds = [details.offer.offerId];
+      const context = InitialOutreachAgentContextSchema.parse({
+        ...baseContext,
+        checkoutUrl: recovered.checkoutUrl,
+        mode: "FIXED",
+        authorisedDiscountIds,
+        basket: { ...baseContext.basket, ...f.context.basket, items, totalMinor: 4800 },
+      });
+      const selector = {
+        connect: async () => {},
+        tools: async () => [
+          { name: "commerce_get_product" },
+          { name: "commerce_get_discount_details" },
+        ],
+        call: vi.fn(async (name: string, args: { productId?: string; offerId?: string }) => {
+          if (name === "commerce_get_discount_details") {
+            expect(args.offerId).toBe(details.offer.offerId);
+            return ok({ details });
+          }
+          expect(name).toBe("commerce_get_product");
+          const item = items.find(({ productId }) => productId === args.productId);
+          if (!item || item === shoes) return ok({ product: null });
+          return ok({ product: {
+            ...exactProduct(baseContext),
+            productId: item.productId,
+            variantId: null,
+            title: item.title,
+            observedAt: now.toISOString(),
+          } });
+        }),
+        close: async () => {},
+      };
+      const contextBuilder = { build: async () => context };
+      const readFence = vi.fn(async () => ({
+        kind: "AVAILABLE" as const,
+        fence: {
+          shopId: context.shopId,
+          platform,
+          syncGeneration: 1,
+          selectedOfferIds: authorisedDiscountIds,
+          snapshotDigest: hash,
+        },
+      }));
+      const revalidator = new CurrentOutreachOfferRevalidationService({
+        contextBuilder,
+        createSelector: () => selector as never,
+        readFence,
+        clock: () => now,
+      });
+      const selection = new InitialOutreachOfferSelectionService({
+        environment: "TEST",
+        logger: { info: vi.fn(), ...f.logger },
+        contextBuilder,
+        createSelector: () => selector as never,
+        agent: (input, deps) => runInitialOutreachOfferAgent(input, { ...deps, now: () => now }),
+        revalidator,
+      });
+      const preparer = createRealPreparer([
+        approvedInitialVariant("offer.code", false, true),
+        approvedInitialVariant(null, false, true),
+      ], f.logger);
+      const database = {
+        ...f.database,
+        recoveryOutreachAttempt: { findFirst: async () => pendingAttempt },
+      };
+      const resolveSender = async () => "waba-1";
+      const fallback = new InitialNoOfferFallbackService(
+        database as never, preparer, resolveSender, () => now, f.logger,
+      );
+      const service = new AutomatedRecoveryTemplateService(
+        f.offers as never, preparer, database as never, resolveSender, () => now, f.logger,
+        undefined,
+        { resolve: (request) => selection.resolve({ ...request, signal: new AbortController().signal }) },
+        undefined,
+        fallback,
+      );
+      const inspect = vi.spyOn(outboundWhatsAppAdmissionService, "inspectInitialOutreachAdmission")
+        .mockResolvedValue({ kind: "absent" });
+      try {
+        const result = await service.prepare({
+          shopId: "shop-1",
+          recoveryId: "recovery-1",
+          outreachAttemptId: "attempt-1",
+          stage: "INITIAL",
+          policy: { ...policy, recoveryOfferMode: "FIXED", authorisedDiscountIds } as never,
+          conversationLanguageTag: null,
+        });
+        expect(result.kind, JSON.stringify({ result, warnings: f.logger.warn.mock.calls })).toBe("prepared");
+        const body = [...(couponItemVerified ? ["SAVE10"] : []), "shop.test", savedBasketSummary, recovered.checkoutUrl];
+        expect(result).toMatchObject({
+          kind: "prepared",
+          prepared: {
+            purpose: couponItemVerified ? "INITIAL_CODE_OFFER" : "INITIAL_NO_OFFER",
+            template: {
+              name: couponItemVerified ? "approved_single_code" : "approved_initial_no_offer",
+              language: { code: "en_GB" },
+              components: [{ type: "body", parameters: body.map((text) => ({ type: "text", text })) }],
+            },
+          },
+          send: {
+            bodyParameters: body,
+            recoveryPromise: couponItemVerified
+              ? { kind: "CHECKOUT_DISCOUNT", offerSet: { offers: [{ offerId: "offer-1", code: "SAVE10" }] } }
+              : { kind: "NO_OFFER" },
+          },
+        });
+        expect(readFence).toHaveBeenCalledTimes(couponItemVerified ? 2 : 0);
+        expect(inspect).toHaveBeenCalledTimes(couponItemVerified ? 0 : 1);
+      } finally {
+        inspect.mockRestore();
+      }
+    },
+  );
+
   it("prefers the Woo checkout first name over an older profile name", async () => {
     const recovery = {
       ...recovered,
@@ -954,10 +1156,10 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
       } as never);
       const realPreparer = createRealPreparer(
         [
-          approvedCodeVariant("offer.code"),
-          approvedCodeVariant("offer.code", true),
-          approvedCodeVariant("offer.codes"),
-          approvedCodeVariant("offer.codes", true),
+          approvedInitialVariant("offer.code"),
+          approvedInitialVariant("offer.code", true),
+          approvedInitialVariant("offer.codes"),
+          approvedInitialVariant("offer.codes", true),
         ],
         f.logger,
       );
@@ -1070,7 +1272,7 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
       },
     } as never);
     const realPreparer = createRealPreparer(
-      [approvedCodeVariant("offer.code")],
+      [approvedInitialVariant("offer.code")],
       f.logger,
     );
     const service = new AutomatedRecoveryTemplateService(
@@ -1693,6 +1895,16 @@ describe("ARCH-047 shared automated recovery offer/template coordinator", () => 
         retryable: false,
       },
       "MCP_UNAVAILABLE",
+    ],
+    [
+      {
+        kind: "FAILURE",
+        code: "INVALID_RESULT",
+        reasonCode: "OUTREACH_EVALUATION_PRICE_UNAVAILABLE",
+        optionalEnrichmentFailure: "PRICE_UNVERIFIABLE",
+        retryable: false,
+      },
+      "PRICE_UNVERIFIABLE",
     ],
     [
       {

@@ -199,6 +199,7 @@ function fixture(
     platform?: "SHOPIFY" | "WOOCOMMERCE";
     mode?: "NONE";
     productCurrency?: string | null;
+    productUnitPrice?: string | null;
     incompleteDiscountOptions?: boolean;
     availableTools?: OutreachMcpToolDescriptor[];
     genericData?: Record<string, unknown>;
@@ -224,7 +225,7 @@ function fixture(
     profile: vi.fn(() => ({
       behaviourPrompt: options.behaviourPrompt ?? "Trusted profile behavior.",
     })),
-    call: vi.fn(async (name: string) => {
+    call: vi.fn(async (name: string, _arguments: unknown) => {
       if (options.toolError?.name === name) throw options.toolError.error;
       if (name === "commerce_get_discount_options")
         return success({
@@ -262,7 +263,9 @@ function fixture(
             ...alternativeProduct,
             productId: trustedContext.basket.items[0]!.productId,
             variantId: trustedContext.basket.items[0]!.variantId,
-            unitPrice: "12.00",
+            unitPrice: options.productUnitPrice === undefined
+              ? "12.00"
+              : options.productUnitPrice,
             currency:
               options.productCurrency === undefined
                 ? "GBP"
@@ -276,6 +279,7 @@ function fixture(
     close: vi.fn(async () => undefined),
   };
   const requests: ModelRequest[] = [];
+  const diagnostics = vi.fn();
   let step = 0;
   const modelInvoker: CommerceModelInvoker = {
     async invoke(request) {
@@ -306,6 +310,7 @@ function fixture(
       : {}),
     selector: selector as never,
     modelInvoker,
+    onDiagnostic: diagnostics,
     ...(options.onVerbose ? { onVerbose: options.onVerbose } : {}),
     signal: new AbortController().signal,
     startedAt: (
@@ -313,10 +318,29 @@ function fixture(
     ).getTime(),
     now: () => options.evaluatedAt ?? new Date("2026-10-31T12:00:00.000Z"),
   });
-  return { graph, selector, requests };
+  return { graph, selector, requests, diagnostics };
 }
 
 describe("InitialOutreachOffer shared evaluator facade", () => {
+  it.each(["SHOPIFY", "WOOCOMMERCE"] as const)(
+    "allows the saved-basket fallback when the only %s item has no live price",
+    async (platform) => {
+      const { graph, requests, selector } = fixture([], {
+        platform,
+        productUnitPrice: null,
+      });
+      expect((await graph.invoke()).finalDecision).toMatchObject({
+        kind: "FAILURE",
+        reasonCode: "OUTREACH_EVALUATION_PRICE_UNAVAILABLE",
+        optionalEnrichmentFailure: "PRICE_UNVERIFIABLE",
+      });
+      expect(requests).toHaveLength(0);
+      expect(selector.call.mock.calls.map(([name]) => name)).toEqual([
+        "commerce_get_product",
+      ]);
+    },
+  );
+
   it.each([null, "EUR"])(
     "uses the WooCommerce product amount with source currency %s",
     async (productCurrency) => {
@@ -481,7 +505,6 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
     expect(selector.call.mock.calls.map(([name]) => name)).toEqual([
       "commerce_get_product",
       "commerce_get_discount_options",
-      "commerce_get_product",
       "commerce_get_product",
     ]);
   });
@@ -739,11 +762,11 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
       reasonCode: "OUTREACH_EVALUATION_OUTSIDE_CHECKOUT",
     });
   });
-  it("rejects model-authored coupon codes and provider IDs rather than treating them as source facts", async () => {
-    const { graph } = fixture([
+  it("logs invalid offer inputs and prepares no discount after applying first-page defaults", async () => {
+    const { graph, selector, diagnostics } = fixture([
       {
         name: "commerce_get_discount_options",
-        arguments: { limit: 10, cursor: null },
+        arguments: { limit: 100, cursor: "unexpected-cursor" },
       },
       {
         name: "commerce_get_discount_details",
@@ -761,9 +784,28 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
     ]);
     const result = (await graph.invoke()).finalDecision;
     expect(result).toMatchObject({
-      kind: "FAILURE",
-      reasonCode: "OUTREACH_EVALUATION_INVALID_RESULT",
+      kind: "NO_VERIFIED_OFFER",
+      reason: OPTIONAL_ENRICHMENT_FALLBACK,
+      evaluation: { kind: "ready" },
     });
+    expect(selector.call.mock.calls[1]?.[1]).toEqual({ limit: 20, cursor: null });
+    expect(diagnostics).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "commerce_get_discount_options",
+      offerRequest: expect.objectContaining({
+        action: "USE_FIRST_PAGE_DEFAULTS",
+        reason: "INVALID_ARGUMENTS",
+        issues: [{ field: "limit", code: "too_big" }],
+      }),
+    }), undefined);
+    expect(diagnostics).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "submitInitialOutreachOffer",
+      offerRequest: expect.objectContaining({
+        action: "PREPARE_NO_OFFER",
+        reason: "INVALID_ARGUMENTS",
+        omittedVerifiedOfferIds: ["offer-1"],
+        requestedArguments: expect.objectContaining({ code: "INVENTED" }),
+      }),
+    }), undefined);
     expect(JSON.stringify(result)).not.toMatch(/INVENTED|invented-provider-id/);
   });
   it("rejects discount details that do not match the observed option identity", async () => {
@@ -795,7 +837,7 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
       "commerce_get_discount_details",
     ]);
   });
-  it("blocks final decisions before the mandatory discount-options call, after required product verification", async () => {
+  it("revalidates the basket and prepares no discount if a model submits before reading options", async () => {
     const { graph, selector } = fixture([
       {
         name: "submitInitialOutreachOffer",
@@ -803,10 +845,12 @@ describe("InitialOutreachOffer shared evaluator facade", () => {
       },
     ]);
     expect((await graph.invoke()).finalDecision).toMatchObject({
-      kind: "FAILURE",
-      reasonCode: "OUTREACH_EVALUATION_INVALID_RESULT",
+      kind: "NO_VERIFIED_OFFER",
+      reason: OPTIONAL_ENRICHMENT_FALLBACK,
+      evaluation: { kind: "ready" },
     });
     expect(selector.call.mock.calls.map(([name]) => name)).toEqual([
+      "commerce_get_product",
       "commerce_get_product",
     ]);
   });

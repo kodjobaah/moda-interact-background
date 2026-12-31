@@ -252,7 +252,8 @@ export function createInitialOutreachOfferGraph(
           ].includes(evaluation.reasonCode);
         const enrichmentFailure = mcpEnrichmentUnavailable
           ? "MCP_UNAVAILABLE"
-          : evaluation.basketVerification?.verifiedProductCount
+          : evaluation.reasonCode === "PRICE_UNAVAILABLE" ||
+              evaluation.basketVerification?.verifiedProductCount
             ? "PRICE_UNVERIFIABLE"
             : undefined;
         const code =
