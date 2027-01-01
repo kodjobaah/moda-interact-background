@@ -188,6 +188,49 @@ suite("ARCH076 exact incoming sender generations", () => {
     if (r.kind !== "owned") throw Error("owner");
     return r;
   }
+  it("asks for the intended reminder when a live Shopify and released WooCommerce basket overlap", async () => {
+    const recipient = "447700909070";
+    const woo = await fixture(recipient, undefined, "WOOCOMMERCE");
+    await db.checkoutRecovery.update({
+      where: { id: woo.r.id },
+      data: { status: "CANCELLED", messageSentAt: past },
+    });
+    await db.checkoutRecoveryStatusHistory.create({
+      data: {
+        checkoutRecoveryId: woo.r.id,
+        fromStatus: "MESSAGE_SENT",
+        toStatus: "CANCELLED",
+        reason: "CHECKOUT_RESUMED",
+        source: "woocommerce.checkout",
+      },
+    });
+    await woo.pool.release(woo.c.id);
+    const question = event(recipient);
+    const initialOwner = await owner(question);
+    const shopify = await fixture(recipient);
+    const router = new RecoveryRoutingService(db, {
+      isShopExecutionActive: async () => true,
+    });
+    expect(await router.resolveInboundMessage(question)).toEqual({
+      kind: "guidance",
+      reason: "AMBIGUOUS_REMINDER",
+    });
+    await expect(
+      persistVerifiedInbound(db, question, initialOwner.evidence, "active"),
+    ).rejects.toThrow("INBOUND_REMINDER_REFERENCE_REQUIRED");
+    expect(
+      await db.conversationMessage.findUnique({
+        where: { providerMessageId: question.providerMessageId },
+      }),
+    ).toBeNull();
+
+    expect(await owner(event(recipient, woo.m.providerMessageId))).toMatchObject({
+      evidence: { conversationId: woo.c.id },
+    });
+    expect(await owner(event(recipient, shopify.m.providerMessageId))).toMatchObject({
+      evidence: { conversationId: shopify.c.id },
+    });
+  });
   it.each([
     { platform: "WOOCOMMERCE", recipient: "447700909068", source: "woocommerce.checkout" },
     { platform: "SHOPIFY", recipient: "447700909069", source: "shopify.checkout" },

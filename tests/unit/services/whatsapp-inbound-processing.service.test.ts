@@ -187,6 +187,19 @@ describe("processRoutedInboundMessage generation safety", () => {
     expect(h.receive).not.toHaveBeenCalled();
   });
 
+  it("asks for the intended reminder without reopening the live chooser or starting a merchant turn", async () => {
+    const unquoted = { ...event, contextMessageId: null };
+    h.route.mockResolvedValue({ kind: "guidance", reason: "AMBIGUOUS_REMINDER" });
+    const enqueue = vi.fn();
+    await processRoutedInboundMessage(unquoted, {}, logger, enqueue);
+    expect(h.guidance).toHaveBeenCalledExactlyOnceWith(unquoted, "AMBIGUOUS_REMINDER");
+    expect(h.receivingScope).not.toHaveBeenCalled();
+    expect(h.routingAccept).not.toHaveBeenCalled();
+    expect(h.createMessage).not.toHaveBeenCalled();
+    expect(h.receive).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it("persists a historical text reply without activity or a turn", async () => {
     h.route.mockResolvedValue(historicalRoute);
     const enqueue = vi.fn();

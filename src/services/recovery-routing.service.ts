@@ -18,6 +18,7 @@ import { shopExecutionEligibilityService } from "./shop-execution-eligibility.se
 
 export type RoutingGuidanceReason =
   | "MULTIPLE_RECOVERIES"
+  | "AMBIGUOUS_REMINDER"
   | "NO_RECOVERY"
   | "INVALID_REFERENCE"
   | "SHOP_UNAVAILABLE";
@@ -72,6 +73,8 @@ export class RecoveryRoutingService {
         return { kind: "ignored" };
       }
       if (pooled.kind === "routing") return pooled;
+      if (pooled.kind === "ambiguous")
+        return { kind: "guidance", reason: "AMBIGUOUS_REMINDER" };
       const { evidence, mode } = pooled;
       if (
         !(await this.executionEligibility.isShopExecutionActive(

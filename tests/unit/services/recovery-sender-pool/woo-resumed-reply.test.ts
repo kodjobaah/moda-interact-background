@@ -31,18 +31,47 @@ const archivedOwner = {
   contacted: true,
   initialAccepted: true,
 };
+const openOwner = {
+  ...archivedOwner,
+  conversationId: "shopify-conversation",
+  checkoutRecoveryId: "shopify-recovery",
+  routeId: "shopify-route",
+  threadId: "open-thread",
+  shopId: "shopify-shop",
+  status: "MESSAGE_SENT",
+  releasedAt: null,
+  routeClosedAt: null,
+  threadClosedAt: null,
+  lastExternalActivityAt: now,
+  isLatest: true,
+  completedAt: null,
+  expiredAt: null,
+};
 
 function archivedDatabase(
   owners: (typeof archivedOwner)[],
   lastExternalActivityAt: Date | null,
   openThread = false,
+  openOwners: (typeof openOwner)[] = [],
 ) {
-  const read = vi.fn(async (sql: string, ..._params: unknown[]) => {
+  const read = vi.fn(async (sql: string, ...params: unknown[]) => {
     if (sql.includes('"verifiedAt" FROM whatsapp."WhatsAppPoolSender"'))
       return [{ ...sender, verifiedAt: now }];
     if (sql.includes('a."releasedAt" IS NOT NULL')) return owners;
+    if (sql.includes('a."releasedAt" IS NULL')) return openOwners;
     if (sql.includes('SELECT id FROM whatsapp."RecoverySenderThread"'))
-      return openThread ? [{ id: "unsent-thread" }] : [];
+      return openThread ? [{ id: openOwner.threadId }] : [];
+    if (sql.includes('m.direction=\'OUTBOUND\'') && params[0] === "woo-reminder")
+      return [{
+        conversationId: archivedOwner.conversationId,
+        recipient,
+        account: sender.providerAccountId,
+        phone: sender.providerPhoneNumberId,
+      }];
+    if (sql.includes("AND c.id=$1") && params[0] === archivedOwner.conversationId)
+      return [archivedOwner];
+    if (sql.includes('SELECT "checkoutRecoveryLifetimeDays"'))
+      return [{ checkoutRecoveryLifetimeDays: 21 }];
     if (sql.includes('commerce."CheckoutRecoveryStatusHistory"'))
       return lastExternalActivityAt
         ? [{ lastExternalActivityAt, checkoutRecoveryLifetimeDays: 21 }]
@@ -78,12 +107,11 @@ describe("unquoted WooCommerce replies after checkout resumes", () => {
     });
   });
 
-  it("ignores an ineligible, expired, or ambiguous archived conversation", async () => {
+  it("ignores an ineligible, expired, or ambiguous same-shop archived conversation", async () => {
     const otherOwner = {
       ...archivedOwner,
       conversationId: "other-conversation",
       checkoutRecoveryId: "other-recovery",
-      shopId: "other-shop",
     };
     for (const { db } of [
       archivedDatabase([archivedOwner], null),
@@ -94,5 +122,34 @@ describe("unquoted WooCommerce replies after checkout resumes", () => {
         kind: "invalid",
       });
     }
+  });
+
+  it("requires a reminder reference when open Shopify and released WooCommerce both qualify", async () => {
+    const { db } = archivedDatabase([archivedOwner], now, true, [openOwner]);
+    expect(await resolveSenderInbound(db, question, now)).toEqual({ kind: "ambiguous" });
+    expect(await resolveSenderInbound(db, {
+      ...question,
+      contextMessageId: "woo-reminder",
+    }, now)).toMatchObject({
+      kind: "owned",
+      mode: "active",
+      evidence: { conversationId: archivedOwner.conversationId },
+    });
+  });
+
+  it("does not let a superseded released reminder interrupt a unique live route", async () => {
+    const { db } = archivedDatabase([archivedOwner], null, true, [openOwner]);
+    expect(await resolveSenderInbound(db, question, now)).toMatchObject({
+      kind: "owned",
+      evidence: { conversationId: openOwner.conversationId },
+    });
+  });
+
+  it("requires a reminder reference when eligible released reminders span shops", async () => {
+    const { db } = archivedDatabase([
+      archivedOwner,
+      { ...archivedOwner, shopId: "other-shop", conversationId: "other-conversation" },
+    ], now);
+    expect(await resolveSenderInbound(db, question, now)).toEqual({ kind: "ambiguous" });
   });
 });

@@ -1,5 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import type { WhatsAppInboundEvent } from "../../../src/integration/whatsapp/types.js";
+import type { RoutingGuidanceReason } from "../../../src/services/recovery-routing.service.js";
+
 const mocks = vi.hoisted(() => ({
   set: vi.fn(),
   eval: vi.fn(),
@@ -10,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   info: vi.fn(),
   error: vi.fn(),
   senderPermit: vi.fn(),
+  resolveInbound: vi.fn(),
 }));
 vi.mock(
   "../../../src/services/whatsapp-contact-opt-out/local-no-contact.js",
@@ -48,6 +52,13 @@ vi.mock(
     checkDispatchSender: mocks.senderPermit,
   }),
 );
+vi.mock(
+  import("../../../src/services/recovery-sender-pool/inbound-authority.js"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    resolveSenderInbound: mocks.resolveInbound,
+  }),
+);
 import { sendRoutingGuidance } from "../../../src/services/routing-guidance.service.js";
 
 const event = {
@@ -65,15 +76,8 @@ const identify =
   "This number sends messages for different stores. For help with a basket, find the message from that store and use WhatsApp's Reply option on that message. Then type your question or send a voice note (up to 2 minutes).";
 const logger = { info: mocks.info, error: mocks.error };
 
-function send(
-  reason:
-    | "MULTIPLE_RECOVERIES"
-    | "NO_RECOVERY"
-    | "INVALID_REFERENCE"
-    | "SHOP_UNAVAILABLE",
-  input = event,
-) {
-  return sendRoutingGuidance(input as never, reason, { logger });
+function send(reason: RoutingGuidanceReason, input: WhatsAppInboundEvent = event) {
+  return sendRoutingGuidance(input, reason, { logger });
 }
 
 beforeEach(() => {
@@ -86,6 +90,7 @@ beforeEach(() => {
   });
   mocks.noContact.mockResolvedValue(false);
   mocks.query.mockResolvedValue([{ acquired: 1 }]);
+  mocks.resolveInbound.mockResolvedValue({ kind: "ambiguous" });
   mocks.transaction.mockImplementation(
     async (run: (tx: unknown) => Promise<unknown>) =>
       run({ $queryRawUnsafe: mocks.query }),
@@ -139,6 +144,62 @@ it.each([
     );
   },
 );
+
+it("asks the shopper to quote the intended reminder from the phone they contacted", async () => {
+  const input = {
+    ...event,
+    providerPhoneNumberId: "receiving-pool-phone",
+    occurredAt: new Date().toISOString(),
+  };
+
+  await expect(send("AMBIGUOUS_REMINDER", input)).resolves.toEqual({ kind: "sent" });
+  expect(mocks.query).toHaveBeenCalledWith(
+    expect.stringContaining('whatsapp."WhatsAppPoolSender"'),
+    "fixture",
+    "test",
+    1,
+    "waba",
+    "receiving-pool-phone",
+    expect.any(Date),
+  );
+  expect(mocks.resolveInbound).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    input,
+    expect.any(Date),
+  );
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+    {
+      to: input.customerPhone,
+      text: identify,
+      expectedSender: {
+        providerAccountId: input.providerAccountId,
+        providerPhoneNumberId: input.providerPhoneNumberId,
+      },
+    },
+    expect.any(AbortSignal),
+  );
+  expect(mocks.senderPermit).not.toHaveBeenCalled();
+});
+
+it("suppresses the prompt if attribution changes or the shopper opted out", async () => {
+  const input = { ...event, occurredAt: new Date().toISOString() };
+  mocks.resolveInbound.mockResolvedValueOnce({ kind: "owned" });
+  expect((await send("AMBIGUOUS_REMINDER", input)).kind).toBe("suppressed");
+  expect(mocks.noContact).not.toHaveBeenCalled();
+
+  mocks.noContact.mockResolvedValueOnce(true);
+  expect((await send("AMBIGUOUS_REMINDER", input)).kind).toBe("suppressed");
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it("keeps ambiguity guidance inside the WhatsApp customer reply window", async () => {
+  const occurredAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+  await expect(send("AMBIGUOUS_REMINDER", { ...event, occurredAt })).resolves.toEqual({
+    kind: "suppressed",
+    reason: "WINDOW_CLOSED",
+  });
+  expect(mocks.send).not.toHaveBeenCalled();
+});
 
 it("allows only one concurrent winner and retains guard after ambiguous send failure", async () => {
   let used = false;

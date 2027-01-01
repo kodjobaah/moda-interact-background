@@ -40,6 +40,7 @@ export type SenderResolution =
       kind: "routing";
       scope: SenderHandoff;
     }
+  | { kind: "ambiguous" }
   | {
       kind: "invalid";
     };
@@ -220,14 +221,33 @@ function evidence(row: OwnedRow): InboundOwnerEvidence {
     providerPhoneNumberId: row.providerPhoneNumberId,
   };
 }
-async function archivedReplyOwner(
+async function readOpenReplyOwners(
   db: Reader,
   sender: WhatsAppSenderIdentity,
   canonicalRecipient: string,
   now: Date,
-): Promise<OwnedRow | undefined> {
-  // An unquoted reply can use a released assignment only when this exact
-  // sender and recipient have a single eligible, previously contacted basket.
+): Promise<OwnedRow[]> {
+  const rows = await db.$queryRawUnsafe<OwnedRow[]>(
+    ownerSql +
+      `
+ AND p."canonicalRecipient"=$1 AND p."providerPhoneNumberId"=$2
+ AND s."providerAccountId"=$3 AND a."releasedAt" IS NULL
+ AND p."closedAt" IS NULL AND t."closedAt" IS NULL`,
+    canonicalRecipient,
+    sender.providerPhoneNumberId,
+    sender.providerAccountId,
+  );
+  const eligible = [];
+  for (const row of rows) if (await active(db, row, now)) eligible.push(row);
+  return eligible;
+}
+
+async function readArchivedReplyOwners(
+  db: Reader,
+  sender: WhatsAppSenderIdentity,
+  canonicalRecipient: string,
+  now: Date,
+): Promise<OwnedRow[]> {
   const archived = await db.$queryRawUnsafe<OwnedRow[]>(
     ownerSql +
       `
@@ -238,13 +258,21 @@ async function archivedReplyOwner(
     sender.providerPhoneNumberId,
     sender.providerAccountId,
   );
-  let soleOwner: OwnedRow | undefined;
+  const eligible = [];
   for (const row of archived) {
-    if (!row.contacted || !(await active(db, row, now))) continue;
-    if (soleOwner) return undefined;
-    soleOwner = row;
+    if (row.contacted && (await active(db, row, now))) eligible.push(row);
   }
-  return soleOwner;
+  return eligible;
+}
+
+function hasCrossStoreReleasedChoice(
+  open: OwnedRow[],
+  archived: OwnedRow[],
+): boolean {
+  return (
+    archived.length > 0 &&
+    new Set([...open, ...archived].map(({ shopId }) => shopId)).size > 1
+  );
 }
 /** Exact confirmed historical source. Presentation geometry is not ownership. */
 export async function quotedOwner(
@@ -492,9 +520,15 @@ export async function resolveSenderInbound(
     event.providerPhoneNumberId,
   );
   if (!thread) {
-    const soleOwner = await archivedReplyOwner(db, sender, canonicalRecipient, now);
-    return soleOwner
-      ? { kind: "owned", evidence: evidence(soleOwner), mode: "active" }
+    const archived = await readArchivedReplyOwners(
+      db,
+      sender,
+      canonicalRecipient,
+      now,
+    );
+    if (hasCrossStoreReleasedChoice([], archived)) return { kind: "ambiguous" };
+    return archived.length === 1
+      ? { kind: "owned", evidence: evidence(archived[0]!), mode: "active" }
       : { kind: "invalid" };
   }
   const prompts = await db.$queryRawUnsafe<
@@ -524,21 +558,23 @@ export async function resolveSenderInbound(
       },
     };
   }
-  const rows = await db.$queryRawUnsafe<OwnedRow[]>(
-    ownerSql +
-      `
- AND p."threadId"=$1
- AND a."releasedAt" IS NULL
- AND p."closedAt" IS NULL
- AND t."closedAt" IS NULL`,
-    thread.id,
+  const candidates = await readOpenReplyOwners(
+    db,
+    sender,
+    canonicalRecipient,
+    now,
   );
-  const candidates = [];
-  for (const row of rows) if (await active(db, row, now)) candidates.push(row);
-  if (!candidates.length) {
-    const archived = await archivedReplyOwner(db, sender, canonicalRecipient, now);
-    if (archived) candidates.push(archived);
-  }
+  const archived = await readArchivedReplyOwners(
+    db,
+    sender,
+    canonicalRecipient,
+    now,
+  );
+  // The chooser is scoped to a physical thread. A still-replyable reminder
+  // at another store cannot be resolved by that chooser or a single live route.
+  if (hasCrossStoreReleasedChoice(candidates, archived))
+    return { kind: "ambiguous" };
+  if (!candidates.length && archived.length === 1) candidates.push(archived[0]!);
   if (candidates.length === 1)
     return {
       kind: "owned",
@@ -612,6 +648,19 @@ export async function verifyInboundOwner(
       message.dispatchProviderPhoneNumberId !== e.providerPhoneNumberId)
   )
     throw new Error("INBOUND_REPLAY_OWNER_CHANGED");
+  if (requireActive && !turn && !message && !e.referenceProviderMessageId) {
+    const archived = await readArchivedReplyOwners(
+      tx,
+      e,
+      e.canonicalRecipient,
+      now,
+    );
+    const open = row.releasedAt
+      ? await readOpenReplyOwners(tx, e, e.canonicalRecipient, now)
+      : [row];
+    if (hasCrossStoreReleasedChoice(open, archived))
+      throw new Error("INBOUND_REMINDER_REFERENCE_REQUIRED");
+  }
   if (requireActive && row.status !== "CANCELLED")
     await tx.$executeRawUnsafe(
       `UPDATE commerce."CheckoutRecovery" SET "lastExternalActivityAt"=GREATEST("lastExternalActivityAt",$2)

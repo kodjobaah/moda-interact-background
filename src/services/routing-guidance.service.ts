@@ -4,6 +4,12 @@ import {
   readDispatchSenderSnapshot,
   type DispatchSenderSnapshot,
 } from "./recovery-sender-pool/dispatch-sender.js";
+import {
+  lockInboundProviderIdentity,
+  resolveSenderInbound,
+} from "./recovery-sender-pool/inbound-authority.js";
+import { lockRecoverySenderRecipient } from "./recovery-sender-pool/recipient-lock.js";
+import { customerWindow } from "./recovery-conversation/recovery-follow-up-policy.service.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import {
@@ -24,6 +30,7 @@ const identify =
   "This number sends messages for different stores. For help with a basket, find the message from that store and use WhatsApp's Reply option on that message. Then type your question or send a voice note (up to 2 minutes).";
 export const routingGuidanceText: Record<RoutingGuidanceReason, string> = {
   MULTIPLE_RECOVERIES: identify,
+  AMBIGUOUS_REMINDER: identify,
   NO_RECOVERY: `${identify} If you cannot find the message, contact the store directly.`,
   INVALID_REFERENCE: `${identify} If you cannot find the message, contact the store directly.`,
   SHOP_UNAVAILABLE:
@@ -34,7 +41,7 @@ export type RoutingGuidanceOutcome =
   | { kind: "sent" }
   | {
       kind: "suppressed";
-      reason: "DUPLICATE" | "NO_CONTACT" | "INVALID_SENDER" | "UNSUPPORTED";
+      reason: "DUPLICATE" | "NO_CONTACT" | "INVALID_SENDER" | "UNSUPPORTED" | "WINDOW_CLOSED";
     }
   | {
       kind: "failed";
@@ -198,6 +205,31 @@ function logFailure(
   });
 }
 
+async function checkAmbiguousReminderSender(
+  tx: Prisma.TransactionClient,
+  event: WhatsAppInboundEvent,
+  canonical: string,
+  snapshot: DispatchSenderSnapshot,
+): Promise<boolean> {
+  const now = new Date();
+  if (!customerWindow(new Date(event.occurredAt), now).open) return false;
+  await lockInboundProviderIdentity(tx, event.providerMessageId);
+  await lockRecoverySenderRecipient(tx, canonical);
+  const [permit] = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+    `SELECT c.id FROM public."PlatformConfiguration" c
+    JOIN whatsapp."WhatsAppPoolSender" s ON s."providerAccountId"=$4
+    WHERE c.id=$1 AND c.environment=$2 AND c.key='messaging.sender' AND c.version=$3
+      AND s."providerPhoneNumberId"=$5 AND s."verifiedAt"<=$6 FOR SHARE OF c,s`,
+    snapshot.rowId,
+    snapshot.environment,
+    snapshot.version,
+    snapshot.providerAccountId,
+    event.providerPhoneNumberId,
+    now,
+  );
+  return !!permit && (await resolveSenderInbound(tx, event, now)).kind === "ambiguous";
+}
+
 // Called only after canonical inbound parsing and raw abuse admission. This
 // platform reply has no merchant conversation, reservation, grant or usage.
 export async function sendRoutingGuidance(
@@ -215,16 +247,28 @@ export async function sendRoutingGuidance(
     return { kind: "suppressed", reason: "UNSUPPORTED" };
   }
 
+  const pooledClarification = reason === "AMBIGUOUS_REMINDER";
+  if (pooledClarification && !customerWindow(new Date(event.occurredAt), new Date()).open) {
+    logSuppressed(log, event, "WINDOW_CLOSED");
+    return { kind: "suppressed", reason: "WINDOW_CLOSED" };
+  }
+
   let sender: Awaited<ReturnType<typeof provider.resolveSender>>;
   let senderSnapshot: DispatchSenderSnapshot;
   try {
-    sender = await provider.resolveSender();
+    sender = pooledClarification
+      ? {
+          providerAccountId: event.providerAccountId,
+          providerPhoneNumberId: event.providerPhoneNumberId,
+        }
+      : await provider.resolveSender();
     senderSnapshot = await readDispatchSenderSnapshot();
   } catch (error) {
     logFailure(log, event, "sender-resolution", "SENDER_UNAVAILABLE", error);
     return { kind: "failed", reason: "SENDER_UNAVAILABLE" };
   }
   if (
+    (pooledClarification && senderSnapshot.providerAccountId !== sender.providerAccountId) ||
     event.providerAccountId !== sender.providerAccountId ||
     event.providerPhoneNumberId !== sender.providerPhoneNumberId
   ) {
@@ -258,13 +302,15 @@ export async function sendRoutingGuidance(
     // PostgreSQL transaction acquires the same canonical recipient lock as STOP.
     admitted = await database.$transaction(
       async (tx) => {
-        const permittedSender = await checkDispatchSender(tx, {
-          snapshot: senderSnapshot,
-          conversationId: "",
-          recipient: event.customerPhone,
-          recovery: false,
-          expectedSender: sender,
-        });
+        const permittedSender = pooledClarification
+          ? await checkAmbiguousReminderSender(tx, event, canonical, senderSnapshot)
+          : await checkDispatchSender(tx, {
+              snapshot: senderSnapshot,
+              conversationId: "",
+              recipient: event.customerPhone,
+              recovery: false,
+              expectedSender: sender,
+            });
         if (!permittedSender) return false;
         await lockWhatsAppStopRecipient(tx, canonical);
         return !(await hasLocalNoContact(tx, {

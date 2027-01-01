@@ -151,7 +151,10 @@ async function processRoutedInboundMessageInternal(
     return;
   }
   if (route.kind === "guidance") {
-    const pooledScope = await dependencies.routing.receivingScope(event);
+    // A cross-thread choice cannot be resolved by the open thread's chooser.
+    const pooledScope = route.reason === "AMBIGUOUS_REMINDER"
+      ? null
+      : await dependencies.routing.receivingScope(event);
     if (pooledScope) {
       const outcome = await dependencies.routing.accept(
         event,

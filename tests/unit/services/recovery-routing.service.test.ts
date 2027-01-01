@@ -76,6 +76,15 @@ describe("verified sender-pool router", () => {
     });
     expect(f.execution.isShopExecutionActive).not.toHaveBeenCalled();
   });
+  it("requests a reminder reference before assigning a cross-thread ambiguity to a shop", async () => {
+    const f = fixture();
+    authority.resolve.mockResolvedValue({ kind: "ambiguous" });
+    expect(await f.service.resolveInboundMessage(event)).toEqual({
+      kind: "guidance",
+      reason: "AMBIGUOUS_REMINDER",
+    });
+    expect(f.execution.isShopExecutionActive).not.toHaveBeenCalled();
+  });
   it("unregistered or foreign sender cannot acquire conversation ownership even with a quote", async () => {
     const f = fixture();
     expect(
