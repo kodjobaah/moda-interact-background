@@ -56,7 +56,7 @@ export type CommercePresentationInput = Readonly<{
 export type WrapperReadPort = Readonly<{
   loadContext(
     conversationId: string,
-    includeResumedWooCheckout?: boolean,
+    includeResumedCheckout?: boolean,
   ): Promise<VerifiedWrapperContext | "TENANT_MISMATCH" | null>;
   loadSlots(): Promise<readonly WrapperSlot[]>;
 }>;

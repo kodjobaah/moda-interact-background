@@ -4,9 +4,9 @@ import {
   parseCheckoutRecoveryLifetimeDays,
 } from "../recovery-lifetime/checkout-recovery-lifetime.js";
 
-/** Allow replies to a sent Woo reminder after checkout resumes without
+/** Allow replies to a sent reminder after checkout resumes without
  * reopening the recovery or a released sender assignment. */
-export async function canReplyToResumedWooCheckout(
+export async function canReplyToResumedCheckout(
   db: Pick<PrismaClient, "$queryRawUnsafe">,
   recoveryId: string,
   now: Date,
@@ -22,13 +22,14 @@ export async function canReplyToResumedWooCheckout(
       JOIN commerce."Shop" shop ON shop.id = r."shopId"
       JOIN public."BackgroundRuntimeConfig" config ON config.id = 'default'
       WHERE r.id = $1
-        AND shop.platform = 'WOOCOMMERCE'
+        AND shop.platform IN ('SHOPIFY', 'WOOCOMMERCE')
         AND r.status = 'CANCELLED'
         AND r."messageSentAt" IS NOT NULL
         AND r."completedAt" IS NULL
         AND r."expiredAt" IS NULL
         AND (
-          SELECT h.reason = 'CHECKOUT_RESUMED' AND h.source = 'woocommerce.checkout'
+          SELECT h.reason = 'CHECKOUT_RESUMED'
+            AND h.source = lower(shop.platform::text) || '.checkout'
           FROM commerce."CheckoutRecoveryStatusHistory" h
           WHERE h."checkoutRecoveryId" = r.id AND h."toStatus" = 'CANCELLED'
           ORDER BY h."occurredAt" DESC, h.id DESC LIMIT 1
@@ -44,7 +45,8 @@ export async function canReplyToResumedWooCheckout(
             AND NOT (
               successor.status = 'CANCELLED'
               AND COALESCE((
-                SELECT h.reason = 'CHECKOUT_RESUMED' AND h.source = 'woocommerce.checkout'
+                SELECT h.reason = 'CHECKOUT_RESUMED'
+                  AND h.source = lower(shop.platform::text) || '.checkout'
                 FROM commerce."CheckoutRecoveryStatusHistory" h
                 WHERE h."checkoutRecoveryId" = successor.id AND h."toStatus" = 'CANCELLED'
                 ORDER BY h."occurredAt" DESC, h.id DESC LIMIT 1

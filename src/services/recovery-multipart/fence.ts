@@ -98,7 +98,7 @@ export async function admitMultipartPart(
             shopId: context.shopId,
             conversationId: context.id,
             recoveryId: context.recoveryId,
-            allowResumedWooReply: source.actor === "AGENT",
+            allowResumedCheckoutReply: source.actor === "AGENT",
             now,
           },
         )

@@ -3,7 +3,7 @@ import { resolveDeploymentEnvironmentName } from "../../runtime/deployment-envir
 import prisma from "../../lib/db.js";
 import type { WhatsAppSenderIdentity } from "../../integration/whatsapp/types.js";
 import { readAssignedOwner } from "./inbound-authority.js";
-import { canReplyToResumedWooCheckout } from "./woo-resumed-reply.js";
+import { canReplyToResumedCheckout } from "./resumed-checkout-reply.js";
 import {
   first,
   type SqlTransaction,
@@ -37,7 +37,7 @@ export async function readDispatchSenderSnapshot(): Promise<DispatchSenderSnapsh
 export async function readRecoveryDispatchSender(
   conversationId: string,
   recipient?: string,
-  resumedWooRecoveryId?: string,
+  resumedRecoveryId?: string,
 ): Promise<WhatsAppSenderIdentity> {
   const rows = await prisma.$queryRawUnsafe<WhatsAppSenderIdentity[]>(
     `SELECT s."providerAccountId",r."providerPhoneNumberId"
@@ -47,14 +47,14 @@ export async function readRecoveryDispatchSender(
     conversationId,
   );
   if (rows.length === 1) return rows[0]!;
-  if (!rows.length && recipient && resumedWooRecoveryId) {
+  if (!rows.length && recipient && resumedRecoveryId) {
     const owner = await readAssignedOwner(prisma, conversationId);
     if (
-      owner?.checkoutRecoveryId === resumedWooRecoveryId &&
+      owner?.checkoutRecoveryId === resumedRecoveryId &&
       owner.canonicalRecipient === canonicalDispatchRecipient(recipient) &&
-      (await canReplyToResumedWooCheckout(
+      (await canReplyToResumedCheckout(
         prisma,
-        resumedWooRecoveryId,
+        resumedRecoveryId,
         new Date(),
       ))
     ) {
@@ -75,7 +75,7 @@ export async function checkDispatchSender(
     recipient: string;
     recovery: boolean;
     expectedSender?: WhatsAppSenderIdentity | undefined;
-    /** Only supplied after the final fence verifies a resumed Woo customer turn. */
+    /** Only supplied after the final fence verifies a resumed checkout reply. */
     allowReleasedReply?: true;
   },
 ): Promise<WhatsAppSenderIdentity | null> {

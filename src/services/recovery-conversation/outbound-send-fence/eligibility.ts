@@ -11,7 +11,7 @@ import {
   followUpDue,
 } from "../recovery-follow-up-policy.service.js";
 import { hasLocalNoContact } from "../../whatsapp-contact-opt-out/local-no-contact.js";
-import { canReplyToResumedWooCheckout } from "../../recovery-sender-pool/woo-resumed-reply.js";
+import { canReplyToResumedCheckout } from "../../recovery-sender-pool/resumed-checkout-reply.js";
 import {
   logFinalTemplateDenial,
   type FinalTemplateEligibility,
@@ -124,7 +124,7 @@ export async function lockEligibleRecoveryContext(
     context.recoveryId !== input.recoveryId
   )
     return { kind: "suppressed", reason: "shop-mismatch" } as const;
-  const resumedWooReply =
+  const resumedCheckoutReply =
     context.recoveryStatus === "CANCELLED" &&
     input.senderType === "AGENT" &&
     input.expectedInboundVersion !== undefined &&
@@ -137,8 +137,8 @@ export async function lockEligibleRecoveryContext(
     !input.initialOutreach &&
     !input.scheduledFollowUp &&
     !input.followUpRetry &&
-    (await canReplyToResumedWooCheckout(tx, context.recoveryId, now));
-  if (terminalRecovery(context.recoveryStatus) && !resumedWooReply)
+    (await canReplyToResumedCheckout(tx, context.recoveryId, now));
+  if (terminalRecovery(context.recoveryStatus) && !resumedCheckoutReply)
     return { kind: "suppressed", reason: "terminal-recovery" } as const;
   if (context.revision !== input.expectedControlRevision)
     return {
@@ -199,7 +199,7 @@ export async function lockEligibleRecoveryContext(
     now,
     shop,
     restriction,
-    resumedWooReply,
+    resumedCheckoutReply,
   } as const;
 }
 

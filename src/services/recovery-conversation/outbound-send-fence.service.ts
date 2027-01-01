@@ -114,7 +114,8 @@ export class OutboundSendFenceService {
             readClock,
           );
           if (locked.kind === "suppressed") return locked;
-          const { context, now, shop, restriction, resumedWooReply } = locked;
+          const { context, now, shop, restriction, resumedCheckoutReply } =
+            locked;
           if (
             input.turnLease &&
             (input.turnLease.conversationId !== context.id ||
@@ -211,7 +212,7 @@ export class OutboundSendFenceService {
             recipient: input.recipient,
             recovery: true,
             expectedSender: retrySender ?? input.expectedSender,
-            ...(resumedWooReply ? { allowReleasedReply: true } : {}),
+            ...(resumedCheckoutReply ? { allowReleasedReply: true } : {}),
           });
           if (
             !sender ||

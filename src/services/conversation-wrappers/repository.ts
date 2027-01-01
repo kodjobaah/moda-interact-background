@@ -1,6 +1,6 @@
 import { verifiedRecoveryShopHeader } from "./recovery-shop-header.js";
 import { recoveryContactFirstName } from "../checkout-recovery/recovery-contact.js";
-import { canReplyToResumedWooCheckout } from "../recovery-sender-pool/woo-resumed-reply.js";
+import { canReplyToResumedCheckout } from "../recovery-sender-pool/resumed-checkout-reply.js";
 import type { PrismaClient } from "@prisma/client";
 import {
   createLogger,
@@ -97,7 +97,7 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
 
   async loadContext(
     conversationId: string,
-    includeResumedWooCheckout = false,
+    includeResumedCheckout = false,
   ): Promise<VerifiedWrapperContext | "TENANT_MISMATCH" | null> {
     const shopFields = {
       id: true,
@@ -241,19 +241,22 @@ export class PrismaConversationWrapperReadRepository implements WrapperReadPort 
     );
     let checkoutUrl = checkoutActive ? storedCheckoutUrl : null;
     if (
-      includeResumedWooCheckout &&
-      shop.platform === "WOOCOMMERCE" &&
+      includeResumedCheckout &&
       recovery?.status === "CANCELLED" &&
       (!conversation.customerId ||
         conversation.customerId === recovery.customerId) &&
       storedCheckoutUrl
     ) {
       const restore = new URL(storedCheckoutUrl).searchParams;
+      const ownsRestoreLink =
+        shop.platform === "SHOPIFY" ||
+        (shop.platform === "WOOCOMMERCE" &&
+          restore.get("moda_interact_resume") === "1" &&
+          restore.get("r") === recovery.id &&
+          Boolean(restore.get("t")));
       if (
-        restore.get("moda_interact_resume") === "1" &&
-        restore.get("r") === recovery.id &&
-        restore.get("t") &&
-        (await canReplyToResumedWooCheckout(this.db, recovery.id, current))
+        ownsRestoreLink &&
+        (await canReplyToResumedCheckout(this.db, recovery.id, current))
       ) {
         checkoutUrl = storedCheckoutUrl;
       }

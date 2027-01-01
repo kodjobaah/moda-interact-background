@@ -14,7 +14,7 @@ import {
   sha256,
 } from "../recovery-multipart/frozen.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
-import { canReplyToResumedWooCheckout } from "./woo-resumed-reply.js";
+import { canReplyToResumedCheckout } from "./resumed-checkout-reply.js";
 type Reader = Pick<Prisma.TransactionClient, "$queryRawUnsafe">;
 export type InboundOwnerEvidence = WhatsAppSenderIdentity & {
   canonicalRecipient: string;
@@ -173,7 +173,7 @@ async function active(
     return (
       row.initialAccepted &&
       (row.contacted || directContact) &&
-      (await canReplyToResumedWooCheckout(db, row.checkoutRecoveryId, now))
+      (await canReplyToResumedCheckout(db, row.checkoutRecoveryId, now))
     );
   const [policy] = await db.$queryRawUnsafe<
     Array<{
@@ -220,7 +220,7 @@ function evidence(row: OwnedRow): InboundOwnerEvidence {
     providerPhoneNumberId: row.providerPhoneNumberId,
   };
 }
-async function archivedWooReplyOwner(
+async function archivedReplyOwner(
   db: Reader,
   sender: WhatsAppSenderIdentity,
   canonicalRecipient: string,
@@ -492,7 +492,7 @@ export async function resolveSenderInbound(
     event.providerPhoneNumberId,
   );
   if (!thread) {
-    const soleOwner = await archivedWooReplyOwner(db, sender, canonicalRecipient, now);
+    const soleOwner = await archivedReplyOwner(db, sender, canonicalRecipient, now);
     return soleOwner
       ? { kind: "owned", evidence: evidence(soleOwner), mode: "active" }
       : { kind: "invalid" };
@@ -536,7 +536,7 @@ export async function resolveSenderInbound(
   const candidates = [];
   for (const row of rows) if (await active(db, row, now)) candidates.push(row);
   if (!candidates.length) {
-    const archived = await archivedWooReplyOwner(db, sender, canonicalRecipient, now);
+    const archived = await archivedReplyOwner(db, sender, canonicalRecipient, now);
     if (archived) candidates.push(archived);
   }
   if (candidates.length === 1)

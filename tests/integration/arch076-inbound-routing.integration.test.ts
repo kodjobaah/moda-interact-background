@@ -2,6 +2,7 @@ import { processRoutedInboundMessage } from "../../src/services/whatsapp-inbound
 import { ConversationTurnProcessor } from "../../src/services/conversation-turn-processor.service.js";
 import { ModerationTurnGate } from "../../src/services/conversation-moderation/moderation-turn-gate.js";
 import { conversationService } from "../../src/services/conversation.service.js";
+import { PrismaConversationWrapperReadRepository } from "../../src/services/conversation-wrappers/repository.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import { sha256 } from "../../src/services/recovery-multipart/frozen.js";
 import { WhatsAppProviderStatusService } from "../../src/services/whatsapp-provider-status.service.js";
@@ -12,7 +13,10 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { beforeAll, afterAll, describe, it, expect, vi } from "vitest";
 import { RecoverySenderPoolService } from "../../src/services/recovery-sender-pool/sender-pool.service.js";
-import { checkDispatchSender } from "../../src/services/recovery-sender-pool/dispatch-sender.js";
+import {
+  checkDispatchSender,
+  readRecoveryDispatchSender,
+} from "../../src/services/recovery-sender-pool/dispatch-sender.js";
 import {
   checkDispatchWindow,
   lockEligibleRecoveryContext,
@@ -113,6 +117,7 @@ suite("ARCH076 exact incoming sender generations", () => {
     recipient: string,
     shopId?: string,
     platform: "SHOPIFY" | "WOOCOMMERCE" = "SHOPIFY",
+    lineage?: { checkoutToken: string; generation: number },
   ) {
     const shop = shopId
       ? await db.shop.findUniqueOrThrow({ where: { id: shopId } })
@@ -122,7 +127,8 @@ suite("ARCH076 exact incoming sender generations", () => {
     const r = await db.checkoutRecovery.create({
       data: {
         shopId: shop.id,
-        checkoutToken: randomUUID(),
+        checkoutToken: lineage?.checkoutToken ?? randomUUID(),
+        generation: lineage?.generation ?? 1,
         status: "MESSAGE_SENT",
         lastExternalActivityAt: past,
       },
@@ -182,12 +188,18 @@ suite("ARCH076 exact incoming sender generations", () => {
     if (r.kind !== "owned") throw Error("owner");
     return r;
   }
-  it("answers an unquoted Woo question after an unsent cycle is cancelled by reopening checkout", async () => {
-    const f = await fixture("447700909068", undefined, "WOOCOMMERCE");
-    const recipient = f.sender.canonicalRecipient;
+  it.each([
+    { platform: "WOOCOMMERCE", recipient: "447700909068", source: "woocommerce.checkout" },
+    { platform: "SHOPIFY", recipient: "447700909069", source: "shopify.checkout" },
+  ] as const)("answers $platform checkout replies until the next reminder is sent", async ({ platform, recipient, source }) => {
+    const f = await fixture(recipient, undefined, platform);
+    const checkoutUrl = platform === "SHOPIFY"
+      ? `https://${f.shop.domain}/checkouts/demo/recover?key=fixture`
+      : `https://${f.shop.domain}/?moda_interact_resume=1&r=${f.r.id}&t=fixture`;
+    const wrapper = new PrismaConversationWrapperReadRepository(db);
     await db.checkoutRecovery.update({
       where: { id: f.r.id },
-      data: { status: "CANCELLED", messageSentAt: past },
+      data: { status: "CANCELLED", messageSentAt: past, checkoutUrl },
     });
     await db.checkoutRecoveryStatusHistory.create({
       data: {
@@ -195,7 +207,7 @@ suite("ARCH076 exact incoming sender generations", () => {
         fromStatus: "MESSAGE_SENT",
         toStatus: "CANCELLED",
         reason: "CHECKOUT_RESUMED",
-        source: "woocommerce.checkout",
+        source,
       },
     });
     await f.pool.release(f.c.id);
@@ -223,7 +235,7 @@ suite("ARCH076 exact incoming sender generations", () => {
         fromStatus: "DETECTED",
         toStatus: "CANCELLED",
         reason: "CHECKOUT_RESUMED",
-        source: "woocommerce.checkout",
+        source,
       },
     });
 
@@ -239,6 +251,17 @@ suite("ARCH076 exact incoming sender generations", () => {
     expect(await owner(event(recipient, f.m.providerMessageId))).toMatchObject({
       mode: "active",
       evidence: { conversationId: f.c.id },
+    });
+    expect(await wrapper.loadContext(f.c.id, true)).toMatchObject({
+      checkoutAvailable: true,
+      variables: { "checkout.url": checkoutUrl },
+    });
+    expect(await wrapper.loadContext(f.c.id)).toMatchObject({
+      checkoutAvailable: false,
+    });
+    expect(await readRecoveryDispatchSender(f.c.id, recipient, f.r.id)).toEqual({
+      providerAccountId: account,
+      providerPhoneNumberId: phone,
     });
     const enqueue = vi.fn(async () => {});
     const pipeline = {
@@ -300,13 +323,13 @@ suite("ARCH076 exact incoming sender generations", () => {
     };
     await db.$transaction(async (tx) => {
       const eligible = await lockEligibleRecoveryContext(tx, reply, now);
-      expect(eligible).toMatchObject({ kind: "ready", resumedWooReply: true });
+      expect(eligible).toMatchObject({ kind: "ready", resumedCheckoutReply: true });
       if (eligible.kind !== "ready") throw Error("reply eligibility");
       expect(await checkDispatchWindow(tx, reply, eligible.context, null, now))
         .toMatchObject({ kind: "ready" });
       expect(
         await lockEligibleRecoveryContext(tx, multipartContinuation, now),
-      ).toMatchObject({ kind: "ready", resumedWooReply: true });
+      ).toMatchObject({ kind: "ready", resumedCheckoutReply: true });
       expect(await lockEligibleRecoveryContext(tx, replyIdentity, now))
         .toMatchObject({ kind: "suppressed", reason: "terminal-recovery" });
       const senderInput = {
@@ -362,7 +385,7 @@ suite("ARCH076 exact incoming sender generations", () => {
           );
           expect(result).toMatchObject({
             kind: "ready",
-            resumedWooReply: true,
+            resumedCheckoutReply: true,
           });
           return sendToWhatsApp(to, text);
         },
@@ -417,15 +440,13 @@ suite("ARCH076 exact incoming sender generations", () => {
       data: { reason: "CHECKOUT_RESUMED" },
     });
 
-    await db.checkoutRecovery.create({
-      data: {
-        shopId: f.shop.id,
-        checkoutToken: f.r.checkoutToken,
-        generation: newer.generation + 1,
-        status: "MESSAGE_SENT",
-        messageSentAt: new Date(),
-        lastExternalActivityAt: new Date(),
-      },
+    const successor = await fixture(recipient, f.shop.id, platform, {
+      checkoutToken: f.r.checkoutToken,
+      generation: newer.generation + 1,
+    });
+    await db.checkoutRecovery.update({
+      where: { id: successor.r.id },
+      data: { messageSentAt: past },
     });
     const blocked = await db.$transaction((tx) =>
       lockEligibleRecoveryContext(tx, multipartContinuation, now),
@@ -434,16 +455,22 @@ suite("ARCH076 exact incoming sender generations", () => {
       kind: "suppressed",
       reason: "terminal-recovery",
     });
-    expect(await resolveSenderInbound(db, event(recipient))).toMatchObject({
-      kind: "invalid",
+    expect(await owner(event(recipient))).toMatchObject({
+      mode: "active",
+      evidence: { conversationId: successor.c.id },
     });
     expect(await owner(event(recipient, f.m.providerMessageId))).toMatchObject({
       mode: "historical",
     });
     expect(await canProcessConversation(db, f.c.id)).toBe(false);
+    expect(await wrapper.loadContext(f.c.id, true)).toMatchObject({
+      checkoutAvailable: false,
+    });
+    await expect(readRecoveryDispatchSender(f.c.id, recipient, f.r.id))
+      .rejects.toThrow("RECOVERY_DISPATCH_ASSIGNMENT_UNAVAILABLE");
     enqueue.mockClear();
     await processRoutedInboundMessage(
-      event(recipient),
+      event(recipient, f.m.providerMessageId),
       {},
       log,
       enqueue,

@@ -1,6 +1,6 @@
 import { failedChecks } from "../recovery-template-integration/final-check-diagnostics.js";
 import { readRecoveryCommonReference } from "./common-layout-policy.js";
-import { canReplyToResumedWooCheckout } from "../recovery-sender-pool/woo-resumed-reply.js";
+import { canReplyToResumedCheckout } from "../recovery-sender-pool/resumed-checkout-reply.js";
 import { canonicalJson } from "@modainteract/moda-interact-shared/commerce";
 import {
   renderPublishedRecoveryReplyBoundaries,
@@ -215,7 +215,7 @@ export async function currentCommonLayoutMatches(
     conversationId: string;
     recoveryId?: string;
     slotEditVersion?: number;
-    allowResumedWooReply?: boolean;
+    allowResumedCheckoutReply?: boolean;
     now?: Date;
   },
   report?: (...checks: string[]) => void,
@@ -269,15 +269,15 @@ export async function currentCommonLayoutMatches(
   if (!shop) return reject("commonLayoutShopMissing");
   if (shop.status !== "ACTIVE") return reject("commonLayoutShopInactive");
   if (!recovery) return reject("commonLayoutRecoveryMissing");
-  const resumedWooReply =
-    input.allowResumedWooReply &&
+  const resumedCheckoutReply =
+    input.allowResumedCheckoutReply &&
     recovery.status === "CANCELLED" &&
-    (await canReplyToResumedWooCheckout(tx, recovery.id, now));
+    (await canReplyToResumedCheckout(tx, recovery.id, now));
   const recoveryFailures = failedChecks({
     commonLayoutRecoveryIdMismatch:
       input.recoveryId !== undefined && recovery.id !== input.recoveryId,
     commonLayoutRecoveryStatusInvalid:
-      !resumedWooReply &&
+      !resumedCheckoutReply &&
       !["DETECTED", "MESSAGE_SENT", "ENGAGED"].includes(recovery.status),
     commonLayoutRecoveryExpired:
       recovery.expiredAt !== null && recovery.expiredAt <= now,
