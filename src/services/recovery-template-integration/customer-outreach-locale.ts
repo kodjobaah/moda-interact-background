@@ -59,9 +59,9 @@ export function storedShopperLanguage(
     : null;
 }
 
-function phoneRegionLanguage(
+export function phoneRegionLanguage(
   recipient: string | null | undefined,
-): string | null {
+): ModaSupportedLanguageTag | null {
   if (!recipient || !/^\+?[1-9][0-9]{1,14}$/.test(recipient)) return null;
   const e164 = recipient.startsWith("+") ? recipient : `+${recipient}`;
   const phone = parsePhoneNumberFromString(e164, { extract: false });

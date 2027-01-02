@@ -13,6 +13,7 @@ export async function persistVerifiedInbound(
   event: WhatsAppInboundEvent,
   evidence: InboundOwnerEvidence,
   mode: "active" | "historical",
+  routingCandidates?: readonly string[],
 ) {
   if (
     event.providerAccountId !== evidence.providerAccountId ||
@@ -28,6 +29,7 @@ export async function persistVerifiedInbound(
       new Date(),
       mode === "active",
       new Date(event.occurredAt),
+      routingCandidates,
     );
     const existing = await tx.conversationMessage.findUnique({
       where: { providerMessageId: event.providerMessageId },

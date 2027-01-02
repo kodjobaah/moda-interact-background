@@ -11,6 +11,7 @@ import { checkoutRecoveryService } from "./checkout-recovery.service.js";
 import { persistVerifiedInbound } from "./recovery-sender-pool/inbound-writer.js";
 
 import { routingRuntime } from "./recovery-sender-pool/routing-runtime.js";
+import { crossStoreRouting } from "./recovery-sender-pool/cross-store-routing.js";
 import {
   agentResponseRetryDisposition,
   temporaryAgentReservationRefusal,
@@ -27,6 +28,7 @@ export class RetryableInboundReplyError extends Error {}
 
 export type RoutedInboundDependencies = {
   routing: Pick<typeof routingRuntime, "accept" | "receivingScope">;
+  crossStore: Pick<typeof crossStoreRouting, "handleQuestion" | "handleSelection">;
   stop: Pick<typeof whatsAppContactOptOutService, "handleInbound">;
   abuse: Pick<typeof inboundWhatsAppAbuseAdmissionService, "admitRaw">;
   router: Pick<
@@ -59,6 +61,7 @@ export async function processRoutedInboundMessage(
       messageDigest,
       {
         routing: routingRuntime,
+        crossStore: crossStoreRouting,
         stop: whatsAppContactOptOutService,
         abuse: inboundWhatsAppAbuseAdmissionService,
         router: recoveryRoutingService,
@@ -106,6 +109,10 @@ async function processRoutedInboundMessageInternal(
     return;
   }
 
+  if (await dependencies.crossStore.handleSelection(event, enqueueTurn)) {
+    log.info("whatsapp.routing.store_choice_processed", { messageDigest });
+    return;
+  }
   let route = await dependencies.router.resolveInboundMessage(event, log);
 
   if (
@@ -151,7 +158,13 @@ async function processRoutedInboundMessageInternal(
     return;
   }
   if (route.kind === "guidance") {
-    // A cross-thread choice cannot be resolved by the open thread's chooser.
+    if (
+      route.reason === "AMBIGUOUS_REMINDER" &&
+      (await dependencies.crossStore.handleQuestion(event, enqueueTurn))
+    ) {
+      log.info("whatsapp.routing.cross_store_question_processed", { messageDigest });
+      return;
+    }
     const pooledScope = route.reason === "AMBIGUOUS_REMINDER"
       ? null
       : await dependencies.routing.receivingScope(event);

@@ -274,6 +274,31 @@ function hasCrossStoreReleasedChoice(
     new Set([...open, ...archived].map(({ shopId }) => shopId)).size > 1
   );
 }
+
+export async function readEligibleReplyOwners(
+  db: Reader,
+  sender: WhatsAppSenderIdentity,
+  canonicalRecipient: string,
+  now = new Date(),
+): Promise<InboundOwnerEvidence[]> {
+  const open = await readOpenReplyOwners(db, sender, canonicalRecipient, now);
+  const released = await readArchivedReplyOwners(
+    db, sender, canonicalRecipient, now,
+  );
+  return [...open, ...released].map(evidence);
+}
+
+export function sameEligibleReplyOwners(
+  expected: readonly string[],
+  actual: readonly InboundOwnerEvidence[],
+): boolean {
+  const ids = new Set(expected);
+  return (
+    ids.size === expected.length &&
+    ids.size === actual.length &&
+    actual.every(({ conversationId }) => ids.has(conversationId))
+  );
+}
 /** Exact confirmed historical source. Presentation geometry is not ownership. */
 export async function quotedOwner(
   db: Reader,
@@ -574,6 +599,8 @@ export async function resolveSenderInbound(
   // at another store cannot be resolved by that chooser or a single live route.
   if (hasCrossStoreReleasedChoice(candidates, archived))
     return { kind: "ambiguous" };
+  if (new Set(candidates.map(({ shopId }) => shopId)).size > 1)
+    return { kind: "ambiguous" };
   if (!candidates.length && archived.length === 1) candidates.push(archived[0]!);
   if (candidates.length === 1)
     return {
@@ -601,6 +628,7 @@ export async function verifyInboundOwner(
   now = new Date(),
   requireActive = true,
   activityAt = now,
+  routingCandidates?: readonly string[],
 ) {
   await lockInboundProviderIdentity(tx, id);
   await lockRecoverySenderRecipient(tx, e.canonicalRecipient);
@@ -649,17 +677,16 @@ export async function verifyInboundOwner(
   )
     throw new Error("INBOUND_REPLAY_OWNER_CHANGED");
   if (requireActive && !turn && !message && !e.referenceProviderMessageId) {
-    const archived = await readArchivedReplyOwners(
-      tx,
-      e,
-      e.canonicalRecipient,
-      now,
-    );
-    const open = row.releasedAt
-      ? await readOpenReplyOwners(tx, e, e.canonicalRecipient, now)
-      : [row];
-    if (hasCrossStoreReleasedChoice(open, archived))
+    const current = await readEligibleReplyOwners(tx, e, e.canonicalRecipient, now);
+    if (routingCandidates) {
+      if (
+        !routingCandidates.includes(e.conversationId) ||
+        !sameEligibleReplyOwners(routingCandidates, current)
+      )
+        throw new Error("INBOUND_ROUTING_CANDIDATES_CHANGED");
+    } else if (new Set(current.map(({ shopId }) => shopId)).size > 1) {
       throw new Error("INBOUND_REMINDER_REFERENCE_REQUIRED");
+    }
   }
   if (requireActive && row.status !== "CANCELLED")
     await tx.$executeRawUnsafe(

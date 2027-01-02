@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   guidance: vi.fn(),
   routingAccept: vi.fn(),
   receivingScope: vi.fn(),
+  crossStoreQuestion: vi.fn(),
+  crossStoreSelection: vi.fn(),
   activity: vi.fn(),
   audioReserve: vi.fn(),
   audioProcess: vi.fn(),
@@ -50,6 +52,15 @@ vi.mock(
     routingRuntime: {
       accept: h.routingAccept,
       receivingScope: h.receivingScope,
+    },
+  }),
+);
+vi.mock(
+  "../../../src/services/recovery-sender-pool/cross-store-routing.js",
+  () => ({
+    crossStoreRouting: {
+      handleQuestion: h.crossStoreQuestion,
+      handleSelection: h.crossStoreSelection,
     },
   }),
 );

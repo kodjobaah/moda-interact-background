@@ -79,7 +79,7 @@ export type RoutingRuntimeDependencies = {
   senderSnapshot: typeof readDispatchSenderSnapshot;
   shopActive: (id: string) => Promise<boolean>;
 };
-async function moderateRoutingText(
+export async function moderateRoutingText(
   text: string,
 ): Promise<RoutingAllowedAssessment | null> {
   const operation = await readModerationOperation();
@@ -125,17 +125,19 @@ async function moderateRoutingText(
     providerRequestId: result.requestId,
   };
 }
-const defaults: RoutingRuntimeDependencies = {
-  audio: prepareRoutingAudio,
-  readPolicy: readRoutingPolicy,
-  currentPolicy: assertCurrentRoutingPolicy,
-  classify: async (input, policy) =>
+export const classifyConfiguredRouting: RoutingRuntimeDependencies["classify"] =
+  async (input, policy) =>
     classifyRouting(input, policy, {
       credentialResolver: createOpenRouterCredentialResolver({
         db: prisma,
         keyring: await readCanonicalCredentialKeyring(),
       }),
-    }),
+    });
+const defaults: RoutingRuntimeDependencies = {
+  audio: prepareRoutingAudio,
+  readPolicy: readRoutingPolicy,
+  currentPolicy: assertCurrentRoutingPolicy,
+  classify: classifyConfiguredRouting,
   moderate: moderateRoutingText,
   readPrompt: readRoutingPrompt,
   sendPrompt: sendRoutingPrompt,

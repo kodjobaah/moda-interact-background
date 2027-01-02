@@ -6,7 +6,9 @@ import {
 } from "./recovery-sender-pool/dispatch-sender.js";
 import {
   lockInboundProviderIdentity,
+  readEligibleReplyOwners,
   resolveSenderInbound,
+  sameEligibleReplyOwners,
 } from "./recovery-sender-pool/inbound-authority.js";
 import { lockRecoverySenderRecipient } from "./recovery-sender-pool/recipient-lock.js";
 import { customerWindow } from "./recovery-conversation/recovery-follow-up-policy.service.js";
@@ -38,7 +40,7 @@ export const routingGuidanceText: Record<RoutingGuidanceReason, string> = {
 };
 
 export type RoutingGuidanceOutcome =
-  | { kind: "sent" }
+  | { kind: "sent"; providerMessageId?: string }
   | {
       kind: "suppressed";
       reason: "DUPLICATE" | "NO_CONTACT" | "INVALID_SENDER" | "UNSUPPORTED" | "WINDOW_CLOSED";
@@ -57,6 +59,7 @@ type GuidanceDependencies = {
   cache?: Pick<typeof connectionRedis, "set" | "eval">;
   provider?: Pick<typeof whatsAppService, "resolveSender" | "sendWhatsAppText">;
   logger?: Pick<StructuredLogger, "info" | "error">;
+  choicePrompt?: { text: string; candidateIds: readonly string[] };
 };
 
 const logger = createLogger({
@@ -210,6 +213,7 @@ async function checkAmbiguousReminderSender(
   event: WhatsAppInboundEvent,
   canonical: string,
   snapshot: DispatchSenderSnapshot,
+  candidateIds?: readonly string[],
 ): Promise<boolean> {
   const now = new Date();
   if (!customerWindow(new Date(event.occurredAt), now).open) return false;
@@ -227,7 +231,12 @@ async function checkAmbiguousReminderSender(
     event.providerPhoneNumberId,
     now,
   );
-  return !!permit && (await resolveSenderInbound(tx, event, now)).kind === "ambiguous";
+  if (!permit) return false;
+  if (candidateIds) {
+    const current = await readEligibleReplyOwners(tx, event, canonical, now);
+    return sameEligibleReplyOwners(candidateIds, current);
+  }
+  return (await resolveSenderInbound(tx, event, now)).kind === "ambiguous";
 }
 
 // Called only after canonical inbound parsing and raw abuse admission. This
@@ -240,6 +249,7 @@ export async function sendRoutingGuidance(
     cache = connectionRedis,
     provider = whatsAppService,
     logger: log = logger,
+    choicePrompt,
   }: GuidanceDependencies = {},
 ): Promise<RoutingGuidanceOutcome> {
   if (event.content.type === "unsupported") {
@@ -303,7 +313,9 @@ export async function sendRoutingGuidance(
     admitted = await database.$transaction(
       async (tx) => {
         const permittedSender = pooledClarification
-          ? await checkAmbiguousReminderSender(tx, event, canonical, senderSnapshot)
+          ? await checkAmbiguousReminderSender(
+              tx, event, canonical, senderSnapshot, choicePrompt?.candidateIds,
+            )
           : await checkDispatchSender(tx, {
               snapshot: senderSnapshot,
               conversationId: "",
@@ -341,17 +353,19 @@ export async function sendRoutingGuidance(
   }
 
   try {
-    await provider.sendWhatsAppText(
+    const result = await provider.sendWhatsAppText(
       {
         to: event.customerPhone,
-        text: routingGuidanceText[reason],
+        text: choicePrompt?.text ?? routingGuidanceText[reason],
         expectedSender: sender,
       },
       AbortSignal.timeout(
         await readDeliveryTimeout("routingGuidanceSendTimeoutMs"),
       ),
     );
-    return { kind: "sent" };
+    return choicePrompt
+      ? { kind: "sent", providerMessageId: result.providerMessageId }
+      : { kind: "sent" };
   } catch (error) {
     // Keep the guard after an ambiguous provider failure: never auto-resend.
     logFailure(log, event, "meta-send", "PROVIDER_SEND_FAILED", error);

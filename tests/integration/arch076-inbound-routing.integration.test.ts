@@ -28,6 +28,8 @@ import {
   type InboundOwnerEvidence,
 } from "../../src/services/recovery-sender-pool/inbound-authority.js";
 import { persistVerifiedInbound } from "../../src/services/recovery-sender-pool/inbound-writer.js";
+import { CrossStoreRouting } from "../../src/services/recovery-sender-pool/cross-store-routing.js";
+import type { RoutingPolicySnapshot } from "../../src/services/recovery-sender-pool/routing-policy.js";
 import {
   persistRoutingHandoff,
   type RoutingPersistencePolicy,
@@ -188,7 +190,7 @@ suite("ARCH076 exact incoming sender generations", () => {
     if (r.kind !== "owned") throw Error("owner");
     return r;
   }
-  it("asks for the intended reminder when a live Shopify and released WooCommerce basket overlap", async () => {
+  it("routes a clear question or offers numbered choices across live and released baskets", async () => {
     const recipient = "447700909070";
     const woo = await fixture(recipient, undefined, "WOOCOMMERCE");
     await db.checkoutRecovery.update({
@@ -230,6 +232,71 @@ suite("ARCH076 exact incoming sender generations", () => {
     expect(await owner(event(recipient, shopify.m.providerMessageId))).toMatchObject({
       evidence: { conversationId: shopify.c.id },
     });
+
+    await db.checkoutRecovery.update({
+      where: { id: woo.r.id },
+      data: { lineItems: [{ title: "Beanie", quantity: 1 }] },
+    });
+    await db.checkoutRecovery.update({
+      where: { id: shopify.r.id },
+      data: { lineItems: [{ title: "Ski Wax", quantity: 1 }] },
+    });
+    const classify = vi.fn();
+    classify.mockResolvedValueOnce({
+      kind: "decision",
+      decision: {
+        role: "NEW_QUESTION",
+        selectedConversationId: woo.c.id,
+        selectedRouteId: woo.sender.routeId,
+      },
+    }).mockResolvedValueOnce({ kind: "decision", decision: { role: "CLARIFY" } });
+    const send = vi.fn(async () => ({ kind: "sent" as const, providerMessageId: randomUUID() }));
+    const enqueue = vi.fn(async () => {});
+    const crossStore = new CrossStoreRouting(db, {
+      classify,
+      send,
+      activeShop: async () => true,
+      moderate: async () => true,
+      recordReachability: async () => undefined,
+      policy: async () => ({
+        decisionTTLms: 60_000,
+        environment: "test",
+        verifiedShopId: null,
+        policy: {
+          enabled: true,
+          modelBinding: { kind: "FIXED_CATALOGUE" },
+          input: { maxCandidates: 8, maxHistoryMessages: 8 },
+        },
+      }) as RoutingPolicySnapshot,
+    });
+    const beanieQuestion = {
+      ...event(recipient),
+      content: { type: "text" as const, text: "How many beanies are left?" },
+    };
+    expect(await crossStore.handleQuestion(beanieQuestion, enqueue)).toBe(true);
+    expect(classify.mock.calls[0]?.[0].candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ conversationId: woo.c.id, facts: expect.objectContaining({
+        lineItems: [{ title: "Beanie", quantity: 1 }],
+      }) }),
+      expect.objectContaining({ conversationId: shopify.c.id }),
+    ]));
+    expect(send).not.toHaveBeenCalled();
+    expect(await db.conversationMessage.findUnique({
+      where: { providerMessageId: beanieQuestion.providerMessageId },
+    })).toMatchObject({ conversationId: woo.c.id });
+
+    const unclear = event(recipient);
+    expect(await crossStore.handleQuestion(unclear, enqueue)).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
+    const domains = [woo.shop.domain, shopify.shop.domain].sort((a, b) => a.localeCompare(b));
+    const number = String(domains.indexOf(shopify.shop.domain) + 1);
+    expect(await crossStore.handleSelection({
+      ...event(recipient),
+      content: { type: "text", text: number },
+    }, enqueue)).toBe(true);
+    expect(await db.conversationMessage.findUnique({
+      where: { providerMessageId: unclear.providerMessageId },
+    })).toMatchObject({ conversationId: shopify.c.id });
   });
   it.each([
     { platform: "WOOCOMMERCE", recipient: "447700909068", source: "woocommerce.checkout" },
@@ -559,10 +626,7 @@ suite("ARCH076 exact incoming sender generations", () => {
       db,
       event(f.sender.canonicalRecipient),
     );
-    expect(handoff).toMatchObject({
-      kind: "routing",
-      scope: { threadId: f.sender.threadId, routeId: null },
-    });
+    expect(handoff).toEqual({ kind: "ambiguous" });
     const g = await fixture("447700900003");
     await fixture(g.sender.canonicalRecipient, g.shop.id);
     expect(
