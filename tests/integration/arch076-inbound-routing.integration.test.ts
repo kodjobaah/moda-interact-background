@@ -241,15 +241,10 @@ suite("ARCH076 exact incoming sender generations", () => {
       where: { id: shopify.r.id },
       data: { lineItems: [{ title: "Ski Wax", quantity: 1 }] },
     });
-    const classify = vi.fn();
-    classify.mockResolvedValueOnce({
+    const classify = vi.fn().mockResolvedValue({
       kind: "decision",
-      decision: {
-        role: "NEW_QUESTION",
-        selectedConversationId: woo.c.id,
-        selectedRouteId: woo.sender.routeId,
-      },
-    }).mockResolvedValueOnce({ kind: "decision", decision: { role: "CLARIFY" } });
+      decision: { role: "CLARIFY" },
+    });
     const send = vi.fn(async () => ({ kind: "sent" as const, providerMessageId: randomUUID() }));
     const enqueue = vi.fn(async () => {});
     const crossStore = new CrossStoreRouting(db, {
@@ -274,12 +269,7 @@ suite("ARCH076 exact incoming sender generations", () => {
       content: { type: "text" as const, text: "How many beanies are left?" },
     };
     expect(await crossStore.handleQuestion(beanieQuestion, enqueue)).toBe(true);
-    expect(classify.mock.calls[0]?.[0].candidates).toEqual(expect.arrayContaining([
-      expect.objectContaining({ conversationId: woo.c.id, facts: expect.objectContaining({
-        lineItems: [{ title: "Beanie", quantity: 1 }],
-      }) }),
-      expect.objectContaining({ conversationId: shopify.c.id }),
-    ]));
+    expect(classify).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(await db.conversationMessage.findUnique({
       where: { providerMessageId: beanieQuestion.providerMessageId },
@@ -287,6 +277,12 @@ suite("ARCH076 exact incoming sender generations", () => {
 
     const unclear = event(recipient);
     expect(await crossStore.handleQuestion(unclear, enqueue)).toBe(true);
+    expect(classify.mock.calls[0]?.[0].candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ conversationId: woo.c.id, facts: expect.objectContaining({
+        lineItems: [{ title: "Beanie", quantity: 1 }],
+      }) }),
+      expect.objectContaining({ conversationId: shopify.c.id }),
+    ]));
     expect(send).toHaveBeenCalledOnce();
     const domains = [woo.shop.domain, shopify.shop.domain].sort((a, b) => a.localeCompare(b));
     const number = String(domains.indexOf(shopify.shop.domain) + 1);

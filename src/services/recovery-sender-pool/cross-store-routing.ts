@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import prisma from "../../lib/db.js";
 import { connectionRedis } from "../../lib/redis.js";
@@ -48,7 +48,11 @@ const promptSchema = z.object({
 type Question = z.infer<typeof questionSchema>;
 type Option = z.infer<typeof optionSchema>;
 type Prompt = z.infer<typeof promptSchema>;
-type Candidate = RoutingCandidate & { shopLabel: string; basketLabel: string };
+type Candidate = RoutingCandidate & {
+  shopLabel: string;
+  basketLabel: string;
+  facts: Prisma.JsonObject & { lineItems: Prisma.JsonValue };
+};
 type Enqueue = (conversationId: string, version: number) => Promise<unknown>;
 const CUSTOMER_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
@@ -81,6 +85,63 @@ const defaults: Dependencies = {
 
 function cleanLabel(value: string): string {
   return value.replace(/[\s\u0000-\u001f\u007f]+/gu, " ").trim().slice(0, 128);
+}
+
+function savedProductTitles(lineItems: Prisma.JsonValue): string[] {
+  if (!Array.isArray(lineItems)) return [];
+  return lineItems.flatMap((item) =>
+    item && typeof item === "object" && !Array.isArray(item) &&
+    typeof item.title === "string" ? [item.title] : [],
+  );
+}
+
+function productWords(value: string): string[] {
+  return value.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
+
+function regularPlural(word: string): string {
+  if (!/^[a-z]{3,}$/.test(word)) return word;
+  if (/[^aeiou]y$/.test(word)) return word.slice(0, -1) + "ies";
+  return word + (/(?:[sxz]|ch|sh)$/.test(word) ? "es" : "s");
+}
+
+function matchingBaskets(text: string, candidates: readonly Candidate[]): Candidate[] {
+  const words = productWords(text.replace(/https?:\/\/[^\s<>"']+/giu, " "));
+  const matches = new Map<number, { end: number; ids: Set<string> }>();
+  for (const candidate of candidates) {
+    for (const title of savedProductTitles(candidate.facts.lineItems)) {
+      const titleWords = productWords(title);
+      if (!titleWords.length) continue;
+      for (let start = 0; start + titleWords.length <= words.length; start++) {
+        const matchesTitle = titleWords.every((word, offset) => {
+          const spoken = words[start + offset]!;
+          return (
+            word === spoken ||
+            regularPlural(word) === spoken ||
+            regularPlural(spoken) === word
+          );
+        });
+        if (!matchesTitle) continue;
+        const end = start + titleWords.length;
+        const previous = matches.get(start);
+        if (!previous || end > previous.end)
+          matches.set(start, { end, ids: new Set([candidate.conversationId]) });
+        else if (end === previous.end)
+          previous.ids.add(candidate.conversationId);
+      }
+    }
+  }
+
+  const ids = new Set<string>();
+  let previousEnd = 0;
+  // Keep a complete name such as "Navy Beanie" ahead of a shorter name
+  // inside the same mention. Separate product mentions still count.
+  for (const [, match] of [...matches.entries()].sort(([a], [b]) => a - b)) {
+    if (match.end <= previousEnd) continue;
+    previousEnd = match.end;
+    for (const id of match.ids) ids.add(id);
+  }
+  return candidates.filter(({ conversationId }) => ids.has(conversationId));
 }
 
 function choiceOptions(candidates: readonly Candidate[]): Option[] {
@@ -184,12 +245,7 @@ export class CrossStoreRouting {
       )
         return [];
       const lineItems = safeRoutingItems(recovery.lineItems);
-      const titles = Array.isArray(lineItems)
-        ? lineItems.flatMap((item) =>
-            item && typeof item === "object" && !Array.isArray(item) &&
-            typeof item.title === "string" ? [item.title] : [],
-          )
-        : [];
+      const titles = savedProductTitles(lineItems);
       const shopLabel = cleanLabel(recovery.shop.domain);
       return [{
         optionKey: row.id,
@@ -348,14 +404,17 @@ export class CrossStoreRouting {
       question, policy?.policy.input.maxHistoryMessages ?? 0,
     );
     if (candidates.length === 0) return false;
-    const match = owners.length === 1
-      ? candidates[0]
-      : policy ? await this.compare(question, candidates, policy) : undefined;
+    const productMatches = matchingBaskets(question.content.text, candidates);
+    const match = productMatches.length === 1 || owners.length === 1
+      ? (productMatches[0] ?? candidates[0])
+      : !productMatches.length && policy
+        ? await this.compare(question, candidates, policy)
+        : undefined;
     if (match) {
       await this.deliver(question, match, owners, enqueue);
       return true;
     }
-    const options = choiceOptions(candidates);
+    const options = choiceOptions(productMatches.length ? productMatches : candidates);
     if (options.length < 2) return false;
     await this.offer(
       question, event, options, owners.map(({ conversationId }) => conversationId),
@@ -385,9 +444,11 @@ export class CrossStoreRouting {
     const { owners, candidates } = await this.readCandidates(prompt.question, 0);
     if (!sameEligibleReplyOwners(prompt.candidateIds, owners)) {
       await this.deps.cache.eval(UPDATE_PROMPT, 1, key, encoded, "");
-      if (candidates.length > 1)
+      const productMatches = matchingBaskets(prompt.question.content.text, candidates);
+      const options = choiceOptions(productMatches.length ? productMatches : candidates);
+      if (options.length > 1)
         await this.offer(
-          prompt.question, event, choiceOptions(candidates), owners.map(({ conversationId }) => conversationId),
+          prompt.question, event, options, owners.map(({ conversationId }) => conversationId),
           prompt.expiresAt,
         );
       return true;

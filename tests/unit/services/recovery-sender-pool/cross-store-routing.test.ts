@@ -33,20 +33,28 @@ function setup(maxHistoryMessages = 8, customerPhone = "447700900001") {
   const canonical = customerPhone.replace(/^\+/, "");
   const live = owner("ski-conversation", "northline", "open-thread", canonical);
   const released = owner("beanie-conversation", "moda", "released-thread", canonical);
-  readOwners.mockResolvedValue([live, released]);
+  const baskets = [
+    { basket: live, domain: "northline.example", titles: ["Ski Wax"], history: "I asked about a beanie earlier." },
+    { basket: released, domain: "moda.example", titles: ["Beanie"], history: "I meant the navy one." },
+  ];
+  const owners = [live, released];
+  readOwners.mockResolvedValue(owners);
+  function addBasket(id: string, shopId: string, domain: string, titles: string[]) {
+    const basket = owner(id, shopId, "older-thread", canonical);
+    baskets.push({ basket, domain, titles, history: "" });
+    owners.push(basket);
+    return basket;
+  }
   const db = {
     conversation: {
       findMany: vi.fn(async () =>
-        [
-          { basket: live, domain: "northline.example", title: "Ski Wax", history: "Will this work on snow?" },
-          { basket: released, domain: "moda.example", title: "Beanie", history: "I meant the navy one." },
-        ].map(({ basket, domain, title, history }) => ({
+        baskets.map(({ basket, domain, titles, history }) => ({
           id: basket.conversationId,
           checkoutRecovery: {
             id: basket.checkoutRecoveryId,
             shopId: basket.shopId,
             shop: { domain },
-            lineItems: [{ title, quantity: 1, customerNote: "excluded" }],
+            lineItems: titles.map((title) => ({ title, quantity: 1, customerNote: "excluded" })),
             lastExternalActivityAt: new Date(),
           },
           messages: [{ direction: "INBOUND", content: history }],
@@ -92,7 +100,7 @@ function setup(maxHistoryMessages = 8, customerPhone = "447700900001") {
       },
     }) as RoutingPolicySnapshot,
   });
-  const event: WhatsAppInboundEvent = {
+  const event = {
     schemaVersion: 1,
     provider: "whatsapp",
     providerAccountId: "waba",
@@ -101,12 +109,111 @@ function setup(maxHistoryMessages = 8, customerPhone = "447700900001") {
     customerPhone,
     contextMessageId: null,
     occurredAt: new Date(Date.now() - 1_000).toISOString(),
-    content: { type: "text", text: "How many of the beanies do you have left?" },
+    content: { type: "text", text: "Do you still have the navy one in stock?" },
+  } satisfies WhatsAppInboundEvent;
+  return { db, live, released, routing, event, classify, send, persist, enqueue, addBasket, owners };
+}
+
+function reply(event: WhatsAppInboundEvent, id: string, text: string): WhatsAppInboundEvent {
+  return {
+    ...event,
+    occurredAt: new Date().toISOString(),
+    providerMessageId: id,
+    content: { type: "text", text },
   };
-  return { db, live, released, routing, event, classify, send, persist, enqueue };
 }
 
 describe("cross-store basket routing", () => {
+  it("routes a plural product reference only to the basket with that saved product", async () => {
+    const f = setup();
+    const question = reply(f.event, "beanies-question", "How many of the BEANIES do you have left?");
+
+    expect(await f.routing.handleQuestion(question, f.enqueue)).toBe(true);
+    expect(f.classify).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.persist).toHaveBeenCalledExactlyOnceWith(
+      f.db, question, f.released, "active", f.owners.map((basket) => basket.conversationId),
+    );
+    expect(f.enqueue).toHaveBeenCalledExactlyOnceWith(f.released.conversationId, 4);
+  });
+
+  it("offers only matching baskets when they belong to the same store", async () => {
+    const f = setup();
+    const logo = f.addBasket("logo-basket", f.released.shopId, "moda.example", ["Beanie", "Beanie with Logo"]);
+    f.addBasket("cap-basket", f.released.shopId, "moda.example", ["Cap"]);
+    const question = reply(f.event, "beanies-question", "How many beanies are left?");
+    const ids = f.owners.map((basket) => basket.conversationId);
+
+    expect(await f.routing.handleQuestion(question, f.enqueue)).toBe(true);
+    expect(f.classify).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(question, "AMBIGUOUS_REMINDER", {
+      choicePrompt: {
+        text: [
+          "Which store or basket is your question about?",
+          "1. Beanie",
+          "2. Beanie, Beanie with Logo",
+          "Reply with the number. I’ll use your original question.",
+        ].join("\n"),
+        candidateIds: ids,
+      },
+    });
+    expect(f.persist).not.toHaveBeenCalled();
+
+    expect(await f.routing.handleSelection(reply(f.event, "pick-logo", "2"), f.enqueue)).toBe(true);
+    expect(f.persist).toHaveBeenCalledExactlyOnceWith(f.db, question, logo, "active", ids);
+    expect(f.enqueue).toHaveBeenCalledExactlyOnceWith(logo.conversationId, 4);
+  });
+
+  it("offers only matching stores and then only matching baskets at the selected store", async () => {
+    const f = setup();
+    const logo = f.addBasket("logo-basket", f.released.shopId, "moda.example", ["Beanie", "Beanie with Logo"]);
+    f.addBasket("cap-basket", f.released.shopId, "moda.example", ["Cap"]);
+    f.addBasket("other-beanie-basket", "other-shop", "other.example", ["Beanie"]);
+    const question = reply(f.event, "beanies-question", "How many beanies are left?");
+    const ids = f.owners.map((basket) => basket.conversationId);
+
+    expect(await f.routing.handleQuestion(question, f.enqueue)).toBe(true);
+    expect(f.classify).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenNthCalledWith(1, question, "AMBIGUOUS_REMINDER", {
+      choicePrompt: {
+        text: [
+          "Which store or basket is your question about?",
+          "1. moda.example",
+          "2. other.example",
+          "Reply with the number. I’ll use your original question.",
+        ].join("\n"),
+        candidateIds: ids,
+      },
+    });
+    const storeChoice = reply(f.event, "pick-store", "1");
+    expect(await f.routing.handleSelection(storeChoice, f.enqueue)).toBe(true);
+    expect(f.send).toHaveBeenNthCalledWith(2, storeChoice, "AMBIGUOUS_REMINDER", {
+      choicePrompt: {
+        text: [
+          "Which store or basket is your question about?",
+          "1. Beanie",
+          "2. Beanie, Beanie with Logo",
+          "Reply with the number. I’ll use your original question.",
+        ].join("\n"),
+        candidateIds: ids,
+      },
+    });
+    expect(f.persist).not.toHaveBeenCalled();
+
+    expect(await f.routing.handleSelection(reply(f.event, "pick-basket", "2"), f.enqueue)).toBe(true);
+    expect(f.persist).toHaveBeenCalledExactlyOnceWith(f.db, question, logo, "active", ids);
+  });
+
+  it("uses the complete product name when a shorter title is inside the same mention", async () => {
+    const f = setup();
+    const navy = f.addBasket("navy-basket", "other-shop", "other.example", ["Navy Beanie"]);
+    const question = reply(f.event, "navy-question", "Do you have Navy Beanies left?");
+
+    expect(await f.routing.handleQuestion(question, f.enqueue)).toBe(true);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.enqueue).toHaveBeenCalledExactlyOnceWith(navy.conversationId, 4);
+  });
+
   it.each([
     {
       number: "+33612345678",
@@ -165,13 +272,13 @@ describe("cross-store basket routing", () => {
   it("compares recent history and product titles from both threads and routes to the released basket", async () => {
     const f = setup();
     f.classify.mockImplementation(async (input: RoutingClassifierInput) => {
-      expect(input.text).toBe("How many of the beanies do you have left?");
+      expect(input.text).toBe(f.event.content.text);
       expect(input.verifiedShopId).toBeNull();
       expect(input.basketComparison).toBe("platform");
       expect(input.candidates).toMatchObject([
         { conversationId: "ski-conversation", facts: {
           lineItems: [{ title: "Ski Wax" }],
-          recentMessages: [{ role: "user", content: "Will this work on snow?" }],
+          recentMessages: [{ role: "user", content: "I asked about a beanie earlier." }],
         } },
         { conversationId: "beanie-conversation", facts: {
           lineItems: [{ title: "Beanie" }],
