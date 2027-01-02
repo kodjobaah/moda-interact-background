@@ -1308,7 +1308,9 @@ export class ConversationTurnProcessor<TContext, TResult> {
                   -1,
                 firstPair: composed.presentedPairs?.[0] ?? null,
                 ...(composed.multipartPlan?.parts.some(
-                  ({ role }) => role === "PRODUCT",
+                  ({ role, plan }) =>
+                    role === "PRODUCT" ||
+                    (plan.kind === "CTA_URL" && Boolean(plan.image)),
                 ) &&
                 composed.presentedPairs
                   ? { productPairs: composed.presentedPairs }

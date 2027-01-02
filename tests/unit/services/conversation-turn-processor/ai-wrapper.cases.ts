@@ -1,4 +1,17 @@
+import {
+  buildCompactRecoveryReplyDeliveryPlan,
+  type PreparedWrapper,
+} from "@modainteract/moda-interact-shared/commerce/presentation";
+import { messageBrandReceipt } from "../../../../src/services/conversation-delivery-plan.js";
+import type { ConversationTurnProcessorDependencies } from "../../../../src/services/conversation-turn-processor.service.js";
 import { wrapperApplicationKey } from "../../../../src/services/conversation-wrappers/application-key.js";
+import { digest, stableJson } from "../../../../src/services/conversation-wrappers/projection.js";
+import {
+  commonLayoutBody,
+  renderCommonLayoutBoundaries,
+  type CommonLayoutReceipt,
+} from "../../../../src/services/recovery-multipart/common-layout.js";
+import { readCommonMultipartPreparation } from "../../../../src/services/recovery-multipart/preparation.js";
 import { expect, it, vi } from "vitest";
 import type { ConversationTurnFacadeContext } from "../conversation-turn-processor.service.test.js";
 
@@ -35,6 +48,138 @@ export function registerAiWrapperCases(context: ConversationTurnFacadeContext) {
     }),
     responseDigest: "response-hash",
     replayed: false,
+  });
+
+  it("validates all verified products in a single checkout-button reply on the first attempt", async () => {
+    const test = harness();
+    test.conversation.getTurnState.mockResolvedValue(
+      state({ controlMode: "AI", controlRevision: 0, pendingAiControlRevision: 0 }),
+    );
+    const pairs = [
+      { productId: "gid://shopify/Product/101", variantId: null },
+      { productId: "gid://shopify/Product/102", variantId: null },
+    ];
+    const answer = "Both coats are in stock.";
+    const shopUrl = "https://shop.example";
+    const checkoutUrl = `${shopUrl}/checkouts/resume`;
+    const prepared: PreparedWrapper = {
+      schemaVersion: 1,
+      family: "MODA_CONVERSATION_WRAPPER",
+      responseSlot: "response.body",
+      header: [
+        { kind: "variable", name: "shop.name" },
+        { kind: "text", value: "\n" },
+        { kind: "variable", name: "shop.websiteUrl" },
+      ],
+      body: [{ kind: "responseSlot", name: "response.body" }],
+      footer: [],
+      conditionals: [{
+        when: "checkout.available",
+        tokens: [
+          { kind: "text", value: "\nReturn to checkout\n" },
+          { kind: "variable", name: "checkout.url" },
+        ],
+      }],
+    };
+    const commonRef: CommonLayoutReceipt["commonRef"] = {
+      schemaVersion: 1,
+      definitionId: "published-ai",
+      sourceHash: digest("fixture-wrapper"),
+      localeId: "locale-en",
+      languageTag: "en",
+      contentHash: digest(stableJson(prepared)),
+      prepared,
+    };
+    const variables = {
+      "shop.name": "Shop",
+      "shop.websiteUrl": shopUrl,
+      "checkout.url": checkoutUrl,
+    };
+    const boundaries = renderCommonLayoutBoundaries(
+      commonRef, variables, answer, "shop-1", "conversation-1",
+    );
+    if (!boundaries) throw new Error("Could not render the fixture reply");
+    const commonLayout: CommonLayoutReceipt = {
+      schemaVersion: 2,
+      kind: "RECOVERY_COMMON_LAYOUT",
+      shopId: "shop-1",
+      commonRef,
+      variables,
+      boundaries,
+    };
+    const multipartPlan = buildCompactRecoveryReplyDeliveryPlan({
+      answer,
+      shopName: "Shop",
+      shopUrl,
+      checkoutUrl,
+      locale: "en",
+      maxDeliveryParts: 2,
+      image: {
+        schemaVersion: 1,
+        shopId: "shop-1",
+        ...pairs[0]!,
+        productPairs: pairs,
+        publicUrl: "https://media.example/coats.jpg",
+        objectKey: `conversation-products/v1/${"a".repeat(64)}/${"b".repeat(64)}/${"c".repeat(64)}.jpg`,
+        contentSha256: "c".repeat(64),
+        contentType: "image/jpeg",
+        byteLength: 100,
+        width: 1125,
+        height: 600,
+      },
+    });
+    expect(multipartPlan.parts).toMatchObject([
+      { role: "ANSWER", plan: { kind: "CTA_URL", image: { productPairs: pairs } } },
+    ]);
+    const wrapper = rendered(commonLayoutBody(commonLayout));
+    test.aiWrapper.renderConversationResponse.mockResolvedValue({
+      ...wrapper,
+      audience: "SHARED",
+      contentHash: commonRef.contentHash,
+      commonLayout,
+      multipartPlan,
+      presentedPairs: pairs,
+      applicationKey: wrapperApplicationKey({
+        conversationId: "conversation-1",
+        messageIdentity: wrapper.messageIdentity,
+        source: wrapper.source,
+        wrapperDefinitionId: wrapper.wrapperDefinitionId,
+        localeId: wrapper.localeId,
+        contentHash: commonRef.contentHash,
+        editVersion: wrapper.slotEditVersion,
+        responseDigest: wrapper.responseDigest,
+        body: wrapper.body,
+        commonLayout,
+        multipartPlan,
+      }),
+    });
+    const sendPreparedConversation = vi.fn<NonNullable<
+      ConversationTurnProcessorDependencies<unknown, unknown>["admission"]["sendPreparedConversation"]
+    >>(async (input) => {
+      if (!input.commonLayout || !input.presentationReceipt)
+        throw new Error("Missing checkout reply evidence");
+      const prepared = readCommonMultipartPreparation(
+        {
+          plan: input.multipartPlan,
+          policyRef: null,
+          receipt: messageBrandReceipt(input.presentationReceipt),
+        },
+        input.commonLayout,
+      );
+      expect(prepared?.receipt.productPairs).toEqual(pairs);
+      return { ...input, deliveryState: "pending" };
+    });
+    const processor = new ConversationTurnProcessor({
+      ...test,
+      admission: { ...test.admission, sendPreparedConversation },
+      getResult: (result) => result,
+      now: () => new Date(first.getTime() + 20_000),
+    });
+
+    await processor.process({ conversationId: "conversation-1", observedVersion: 3 });
+
+    expect(sendPreparedConversation).toHaveBeenCalledOnce();
+    expect(test.conversation.completeTurn).toHaveBeenCalledOnce();
   });
 
   it("carries only retained rendered pairs to presentation metadata while preserving omitted observed knowledge", async () => {

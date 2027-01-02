@@ -144,6 +144,10 @@ export async function startArch040BackgroundMocks(senderConfiguration?: {
     sendWhatsAppImage: vi.fn((input: SendImageInput) =>
       realProvider.sendWhatsAppImage(input),
     ),
+    sendWhatsAppCheckoutButton: vi.fn(
+      (input: Parameters<WhatsAppService["sendWhatsAppCheckoutButton"]>[0]) =>
+        realProvider.sendWhatsAppCheckoutButton(input),
+    ),
     getProviderAccountId: () => values.WHATSAPP_BUSINESS_ACCOUNT_ID,
   };
 

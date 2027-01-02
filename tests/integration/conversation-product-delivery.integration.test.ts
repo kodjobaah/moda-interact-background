@@ -6,6 +6,8 @@ import sharp from "sharp";
 import { ConversationWrapperService } from "../../src/services/conversation-wrappers/service.js";
 import { PrismaConversationWrapperReadRepository } from "../../src/services/conversation-wrappers/repository.js";
 import { composeAiOutbound } from "../../src/services/conversation-wrappers/compose-ai-outbound.js";
+import { ConversationTurnProcessor } from "../../src/services/conversation-turn-processor.service.js";
+import { conversationService } from "../../src/services/conversation.service.js";
 import { OutboundAdmissionReservationService } from "../../src/services/outbound-whatsapp-admission/outbound-admission-reservation.service.js";
 import { OutboundMessageDeliveryService } from "../../src/services/outbound-whatsapp-admission/outbound-message-delivery.service.js";
 import { AiTurnOwnershipService } from "../../src/services/recovery-conversation/ai-turn-ownership.service.js";
@@ -13,6 +15,8 @@ import { OutboundSendFenceService } from "../../src/services/recovery-conversati
 import { recoveryRuntimeEligibility } from "../../src/services/recovery-conversation/recovery-runtime-eligibility.service.js";
 import { RecoveryMultipartDeliveryEngine } from "../../src/services/recovery-multipart/engine.js";
 import { readFrozenMultipart } from "../../src/services/recovery-multipart/frozen.js";
+import { canProcessConversation } from "../../src/services/recovery-sender-pool/inbound-authority.js";
+import { RecoverySenderPoolService } from "../../src/services/recovery-sender-pool/sender-pool.service.js";
 import { writeLocalStop } from "../../src/services/whatsapp-contact-opt-out/stop-writer.js";
 import {
   createFollowUpWorkerHarness,
@@ -62,6 +66,117 @@ integration("Conversation product delivery lifecycle", () => {
       }
     }
   }, 60_000);
+
+  it("sends a quoted Shopify reply with multiple product photos on its first attempt", async () => {
+    const { f, before } = await harness.establishInitial("SHOPIFY");
+    await db.checkoutRecovery.update({
+      where: { id: f.recovery.id },
+      data: { status: "CANCELLED" },
+    });
+    await db.checkoutRecoveryStatusHistory.create({
+      data: {
+        checkoutRecoveryId: f.recovery.id,
+        fromStatus: "MESSAGE_SENT",
+        toStatus: "CANCELLED",
+        reason: "CHECKOUT_RESUMED",
+        source: "shopify.checkout",
+      },
+    });
+    await new RecoverySenderPoolService(db).release(f.conversation.id);
+    const turn = await openCustomerTurn(db, f, harness);
+    const media = await conversationMedia(db, f, "multiple-products");
+    const selected = recommendation(f, "SHOPIFY", "multiple-products");
+    const ownership = new AiTurnOwnershipService(db);
+    const fence = new OutboundSendFenceService(db, recoveryRuntimeEligibility);
+    const engine = new RecoveryMultipartDeliveryEngine(
+      db,
+      harness.provider.provider,
+      fence,
+    );
+    const delivery = new OutboundMessageDeliveryService(
+      db,
+      harness.provider.provider as never,
+      undefined,
+      ownership,
+      fence,
+      turn.moderation,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      engine,
+    );
+    const reservation = new OutboundAdmissionReservationService(db);
+    const sendPreparedConversation = vi.spyOn(delivery, "sendPreparedConversation");
+    const processor = new ConversationTurnProcessor({
+      queue: { add: async () => {} },
+      currentRouteActive: (id) => canProcessConversation(db, id),
+      conversation: conversationService,
+      ownership,
+      admission: {
+        reserve: (input) => reservation.reserve(input),
+        sendPreparedText: (input) => delivery.sendPreparedText(input),
+        sendPreparedConversation: (input) => delivery.sendPreparedConversation(input),
+        failPrepared: (id, lease) => delivery.failPrepared(id, undefined, lease),
+      },
+      abuseAdmission: { admitSettledTurn: async () => ({ kind: "allowed" }) },
+      loadTurn: async () => ({
+        shopId: f.shop.id,
+        to: recipient,
+        customerPhone: recipient,
+        conversationType: "RECOVERY",
+        checkoutRecoveryId: f.recovery.id,
+        hasReplyContext: true,
+        context: {},
+        languageMessage: "Which coat would you recommend?",
+      }),
+      runAgent: async () => ({
+        replyText: selected.replyText,
+        detectedLanguageTag: null,
+        detectedLanguageConfidence: null,
+        commercePresentation: selected.presentation,
+      }),
+      getResult: (result) => result,
+      aiWrapper: new ConversationWrapperService({
+        repository: new PrismaConversationWrapperReadRepository(db),
+        compositeDependencies: media.compositeDependencies,
+      }),
+      runtimeConfig: {
+        current: () => ({
+          conversationQuietWindowMs: 0,
+          conversationMaxSettleWindowMs: 0,
+        }),
+      } as never,
+    });
+
+    await processor.process({
+      conversationId: f.conversation.id,
+      observedVersion: turn.current.inboundVersion,
+    });
+
+    expect(sendPreparedConversation).toHaveBeenCalledOnce();
+    const { messageId } = sendPreparedConversation.mock.calls[0]![0];
+    const outbound = await db.conversationMessage.findUniqueOrThrow({
+      where: { id: messageId },
+    });
+    expect(readFrozenMultipart(outbound.outboundPresentation)).toMatchObject({
+      receipt: { productPairs: selected.pairs },
+      plan: {
+        parts: [{
+          role: "ANSWER",
+          plan: { kind: "CTA_URL", image: { productPairs: selected.pairs } },
+        }],
+      },
+    });
+    expect(
+      await db.conversationDeliveryPart.findMany({ where: { messageId } }),
+    ).toMatchObject([{ state: "ACKNOWLEDGED", providerMessageId: expect.any(String) }]);
+    expect(harness.provider.requests.slice(before)).toEqual([
+      { type: "interactive" },
+    ]);
+  }, 120_000);
 
   it.each(
     platforms.flatMap((platform) =>
